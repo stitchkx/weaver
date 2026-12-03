@@ -17,7 +17,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory)
-        app = base / 'Roundtable'
+        app = base / 'Weaver'
         runtime = app / 'runtime'
         with zipfile.ZipFile(args.embed_zip) as archive:
             archive.extractall(runtime)
@@ -34,9 +34,9 @@ def main():
         shutil.rmtree(runtime / 'packages' / 'Scripts', ignore_errors=True)
         for name in ('LICENSE.md', 'NOTICE'):
             shutil.copyfile(ROOT / name, app / name)
-        (app / 'Roundtable.cmd').write_bytes(b'@echo off\r\n"%~dp0runtime\\python.exe" -m server local %*\r\nif errorlevel 1 pause\r\n')
-        (app / '使用说明.txt').write_text('织雀 Weaver · Windows 网页版\n\n完整解压 ZIP，双击 Roundtable.cmd。请保留启动窗口，结束时按 Ctrl+C。\n模型连接：打开「设置 → 供应商」，选择官方 API、第三方中转或支持直连的订阅套餐，再到「成员与路由」选择模型。已有 Magpie 的用户也可以使用本机网关。\n左侧「导入对话」可预览并导入文本聊天记录。在 AI 回复下点「保存为作品」即可从作品架打开、下载或查看历史版本。默认历史目录为用户目录下的 .agent-roundtable。\n更新时关闭旧版，解压新版到独立目录后启动。\n', encoding='utf-8-sig')
-        dest = args.output / f'agent-roundtable-{version}-windows-x64.zip'
+        (app / 'Weaver.cmd').write_bytes(b'@echo off\r\n"%~dp0runtime\\python.exe" -m server local %*\r\nif errorlevel 1 pause\r\n')
+        (app / '使用说明.txt').write_text('织雀 Weaver · Windows 网页版\n\n完整解压 ZIP，双击 Weaver.cmd。请保留启动窗口，结束时按 Ctrl+C。\n模型连接：打开「设置 → 供应商」，选择官方 API、第三方中转或支持直连的订阅套餐，再到「成员与路由」选择模型。已有 Magpie 的用户也可以使用本机网关。\n左侧「导入对话」可预览并导入文本聊天记录。在 AI 回复下点「保存为作品」即可从作品架打开、下载或查看历史版本。默认历史目录为用户目录下的 .agent-roundtable。\n更新时关闭旧版，解压新版到独立目录后启动。\n', encoding='utf-8-sig')
+        dest = args.output / f'weaver-{version}-windows-x64.zip'
         with zipfile.ZipFile(dest, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             for path in sorted(app.rglob('*')):
                 if path.is_file() and '__pycache__' not in path.parts:

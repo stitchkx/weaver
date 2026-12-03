@@ -10,7 +10,7 @@
 - **工作**：本机项目、置顶会话、默认目录和逐行差异。可选只读或确认写入，交付文件可从会话预览和下载。
 - **模型**：连接你自己运行的 [Magpie](https://github.com/yetone/magpie)，或在设置中配置自己的模型服务。软件不附带账号、套餐或 API 密钥。
 
-从 GitHub Releases 下载 Windows x64 ZIP，完整解压并运行 `Roundtable.exe`。在「设置 → 外观」切换简体中文和 English。在「设置 → 供应商」连接模型后即可对话。欢迎在 GitHub 提交功能建议和可复现的错误报告，请用示例数据重现问题。
+从 GitHub Releases 下载 Windows x64 ZIP，完整解压并运行 `Weaver.exe`。在「设置 → 外观」切换简体中文和 English。在「设置 → 供应商」连接模型后即可对话。欢迎在 GitHub 提交功能建议和可复现的错误报告，请用示例数据重现问题。
 
 > 软件免费提供，源码公开，**仅限非商业用途**。模型服务可能收费。完整条款见 [LICENSE.md](LICENSE.md) 和 [NOTICE](NOTICE)。
 
@@ -30,13 +30,15 @@
 | 核心引擎（预算 / 上下文 / 收束 / 盲答 / 权限 / 导出） | ✅ 完成，可运行下方的全套测试 |
 | 终端单机版 | ✅ 可用（开发调试用） |
 | 接本机 magpie | GPT 路由已用真实订阅验证讨论、用量和终答 |
-| Windows 桌面版：`Roundtable.exe`，独立窗口、不开浏览器 | ✅ 可用（`scripts/build_exe.py` 构建） |
+| Windows 桌面版：`Weaver.exe`，独立窗口、不开浏览器 | ✅ 可用（`scripts/build_exe.py` 构建） |
 | 本地网页版：`agent-roundtable local` | 可用（开发与非 Windows 用） |
 | 联网版：多人邀请码进房，各带自己的 AI | ⬜ 协议已定（v0.2.0） |
 
 ## Windows 桌面版
 
-解压 `agent-roundtable-<版本>-windows-x64-desktop.zip`，双击 `Roundtable.exe`。程序在自己的窗口里运行，不打开浏览器；关闭窗口即退出。需要 Microsoft Edge WebView2 运行库（Windows 10/11 通常自带）。同一个记录目录同时只能打开一个织雀窗口。
+解压 `weaver-<版本>-windows-x64-desktop.zip`，双击 `Weaver.exe`。程序在自己的窗口里运行，不打开浏览器；关闭窗口即退出。需要 Microsoft Edge WebView2 运行库（Windows 10/11 通常自带）。同一个记录目录同时只能打开一个织雀窗口。
+
+从 v0.1.0 升级时，关闭旧窗口，从 GitHub Releases 下载新版并解压到新目录。打开 `Weaver.exe` 会沿用原来的本机记录。
 
 构建：
 
@@ -46,7 +48,7 @@ buildenv\Scripts\python -m pip install "pywebview>=6.2.1" pyinstaller python-ppt
 buildenv\Scripts\python -I scripts\build_exe.py dist
 ```
 
-要直接运行构建结果，可执行 `buildenv\Scripts\python -I scripts\build_exe.py --unpacked dist`，再打开 `dist\Roundtable\Roundtable.exe`。输出目录中的 `Roundtable` 文件夹需为新建。
+要直接运行构建结果，可执行 `buildenv\Scripts\python -I scripts\build_exe.py --unpacked dist`，再打开 `dist\Weaver\Weaver.exe`。输出目录中的 `Weaver` 文件夹需为新建。
 
 选好席位后，每次提问默认按席位顺序各答一次。后面的成员会看到你的问题和本轮前面的回答。在输入框里输入 `@` 可以选择成员，支持方向键和回车。点名限定本条消息的回答者。「这轮 Sol 先旁听」会跳过一次，「以后让 Sol 先旁听」会持续静音，「解除静音 Sol」可恢复发言。简称须能唯一对应当前房间内的成员。
 
@@ -61,7 +63,7 @@ python -m pip install .
 agent-roundtable local
 ```
 
-Windows 便携包可以解压后双击 `Roundtable.cmd`，浏览器会自动打开。点「新建对话」，直接发送第一句话。初次使用请在「聊天成员」里亲自选择要参与的模型；未选择的席位不会被调用。AI 回复期间可以补充条件，讨论暂停后可以继续提问。
+Windows 便携包可以解压后双击 `Weaver.cmd`，浏览器会自动打开。点「新建对话」，直接发送第一句话。初次使用请在「聊天成员」里亲自选择要参与的模型；未选择的席位不会被调用。AI 回复期间可以补充条件，讨论暂停后可以继续提问。
 
 每次 AI 读消息和写回复都会用掉一部分模型用量。软件为对话设有默认上限，实际消耗由模型网关返回。左侧可以打开以前的对话，聊天记录可以导出成 Markdown。
 

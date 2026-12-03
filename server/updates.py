@@ -19,8 +19,11 @@ def release_notice(release, current=__version__):
     if not latest or not installed or tuple(map(int, latest.groups())) <= tuple(map(int, installed.groups())):
         return None
     version = '.'.join(latest.groups())
-    stem = f'agent-roundtable-{version}-windows-x64'
-    names = (f'{stem}-desktop.zip', f'{stem}.zip')
+    names = tuple(
+        f'{brand}-{version}-windows-x64{suffix}.zip'
+        for brand in ('weaver', 'agent-roundtable')
+        for suffix in ('-desktop', '')
+    )
     if not release.get('assets') or not any(isinstance(a, dict) and a.get('state') == 'uploaded' and
             a.get('name') in names for a in release['assets']):
         return None
@@ -28,7 +31,7 @@ def release_notice(release, current=__version__):
 
 
 def check_latest():
-    req = Request(LATEST, headers={'Accept': 'application/vnd.github+json','User-Agent': 'agent-roundtable-update-check'})
+    req = Request(LATEST, headers={'Accept': 'application/vnd.github+json','User-Agent': 'weaver-update-check'})
     with urlopen(req, timeout=5) as response:
         data = response.read(1024 * 1024 + 1)
     if len(data) > 1024 * 1024:

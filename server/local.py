@@ -871,7 +871,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path) -> web.Appl
         room = await get_snapshot(request)
         document = await asyncio.to_thread(markdown, room)
         return web.Response(text=document, content_type='text/markdown', charset='utf-8',
-                            headers={'Content-Disposition': f'attachment; filename="roundtable-{room["id"]}.md"'})
+                            headers={'Content-Disposition': f'attachment; filename="weaver-{room["id"]}.md"'})
 
     async def websocket(request):
         ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1024)

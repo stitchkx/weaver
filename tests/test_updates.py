@@ -18,6 +18,13 @@ class UpdateTests(unittest.TestCase):
         candidate['assets'][0]['name'] = 'agent-roundtable-0.2.0-windows-x64-desktop.zip'
         self.assertEqual(release_notice(candidate, '0.1.0')['version'], '0.2.0')
 
+    def test_weaver_release_asset(self):
+        for name in ('weaver-0.1.1-windows-x64-desktop.zip', 'weaver-0.1.1-windows-x64.zip'):
+            candidate = release('0.1.1')
+            candidate['assets'][0]['name'] = name
+            with self.subTest(asset=name):
+                self.assertEqual(release_notice(candidate, '0.1.0')['version'], '0.1.1')
+
     def test_equal_and_older(self):
         for version in ['0.1.0', '0.0.9']:
             self.assertIsNone(release_notice(release(version), '0.1.0'))

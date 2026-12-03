@@ -13,10 +13,12 @@ English · [简体中文](README.md) · [Security](SECURITY.md)
 
 ## Get started
 
-1. Download the Windows x64 desktop ZIP from [GitHub Releases](https://github.com/stitchkx/weaver/releases). Extract the whole folder and launch `Roundtable.exe`. Weaver uses the Microsoft Edge WebView2 runtime.
+1. Download the Windows x64 desktop ZIP from [GitHub Releases](https://github.com/stitchkx/weaver/releases). Extract the whole folder and launch `Weaver.exe`. Weaver uses the Microsoft Edge WebView2 runtime.
 2. From **Settings → Appearance**, choose **English** or **简体中文**. Some advanced panels and provider errors may still appear in Chinese. User content and model replies keep their original language.
 3. Connect a model. Start [Magpie](https://github.com/yetone/magpie) on the same computer or configure a provider under **Settings → Providers**. By default, Weaver checks for a Magpie-compatible gateway at `127.0.0.1:3425`. If the gateway uses another port, set it in the Magpie settings panel. Installing Magpie and signing in are separate steps. Weaver does not import its account files.
 4. To work with files, switch to **Work**, add a project folder, and pick one to three models. The menu above the composer can save that folder as the default. The permissions menu offers **Read only** and **Confirm writes**. In the latter mode, select a proposal, review its diff, and approve it to write the file.
+
+If you are upgrading from v0.1.0, close the old app, download the new ZIP from GitHub Releases, and extract it into a new folder. `Weaver.exe` opens with your existing local records.
 
 ### Try a weather workbook
 

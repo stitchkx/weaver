@@ -85,7 +85,7 @@ class Server:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog='Roundtable', description=TITLE)
+    parser = argparse.ArgumentParser(prog='Weaver', description=TITLE)
     parser.add_argument('--data-dir', type=Path, default=Path.home() / '.agent-roundtable', help='记录目录')
     parser.add_argument('--debug', action='store_true', help='打开开发者工具')
     args = parser.parse_args(argv)

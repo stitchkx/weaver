@@ -113,7 +113,9 @@ class LocalServiceTests(unittest.IsolatedAsyncioTestCase):
                                    'usage': {'inputTokens': 100, 'outputTokens': 3}})
         self.assertEqual(state['spent'], 618)
         self.assertEqual(sum(m['tag'] == 'final' for m in state['messages']), 3)
-        self.assertIn('Checked CSV.', await (await self.client.get(url + '/export')).text())
+        exported = await self.client.get(url + '/export')
+        self.assertIn('filename="weaver-', exported.headers['Content-Disposition'])
+        self.assertIn('Checked CSV.', await exported.text())
         self.assertEqual((await post('/续 3000'))['limit'], 53000)
 
     async def test_default_chat_replies_from_all_three_seats(self):

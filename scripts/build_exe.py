@@ -1,4 +1,4 @@
-"""构建 Windows 桌面版：dist/Roundtable/Roundtable.exe（独立窗口，不打开浏览器），并打成 ZIP。
+"""构建 Windows 桌面版：dist/Weaver/Weaver.exe，并打成 ZIP。
 
 在一个干净的虚拟环境里运行：
   py -3.13 -m venv buildenv
@@ -16,15 +16,16 @@ from importlib.metadata import distribution
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+APP_NAME = 'Weaver'
 README = """织雀 Weaver · Windows 桌面版
 
-启动：完整解压后双击 Roundtable.exe。程序在自己的窗口里运行，不会打开浏览器；关闭窗口即退出。
+启动：完整解压后双击 Weaver.exe。程序在自己的窗口里运行，不会打开浏览器；关闭窗口即退出。
 需要 Microsoft Edge WebView2 运行库（Windows 10/11 通常已自带）。
 
 工作：在左栏「项目」添加本机目录，点标题旁的 ☆ 可置顶。输入框上方显示当前项目，底部左侧可附文件和查看待写入改动，右侧可选择模型。成员先各自提案，再按你选的轮数互相讨论，由一位汇总。你可以补充要求、回答问题，在共同结论下选择需要写入的文件版本。
 
 连接模型：设置 → 供应商，选择官方 API、第三方中转或支持直连的订阅套餐，再到「成员与路由」选择模型。
-已在本机运行 magpie 的用户可以直接选用 magpie 的模型（默认端口 3425；其他端口可设置环境变量 ROUNDTABLE_MAGPIE_PORT）。
+已在本机运行 Magpie 的用户可以直接选用网关模型。默认端口是 3425，可在「设置 → 供应商 → Magpie 本机网关」修改。
 
 导入对话：左侧「导入对话」。超过 500 条或 1 MiB 的记录会只导入最近的部分，并在记录开头写明截取范围。
 作品：在 AI 回复下点「保存为作品」，可在作品架打开、下载、查看历史版本。
@@ -77,12 +78,27 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
-        entry = tmp / 'roundtable_desktop.py'
+        entry = tmp / 'weaver_desktop.py'
         entry.write_text('from multiprocessing import freeze_support\nfreeze_support()\nfrom server.desktop import main\nraise SystemExit(main())\n', encoding='utf-8')
+        version_file = tmp / 'version.txt'
+        file_version = tuple(int(part) for part in version.split('.')) + (0,)
+        version_file.write_text(f'''VSVersionInfo(
+  ffi=FixedFileInfo(filevers={file_version}, prodvers={file_version}, fileType=1),
+  kids=[StringFileInfo([StringTable('040904b0', [
+    StringStruct('FileDescription', '{APP_NAME}'),
+    StringStruct('FileVersion', '{version}.0'),
+    StringStruct('InternalName', '{APP_NAME}'),
+    StringStruct('OriginalFilename', '{APP_NAME}.exe'),
+    StringStruct('ProductName', '{APP_NAME}'),
+    StringStruct('ProductVersion', '{version}')
+  ])]), VarFileInfo([VarStruct('Translation', [1033, 1200])])]
+)
+''', encoding='utf-8')
         sep = ';'
         data = [f'{ROOT / "web"}{sep}web', f'{ROOT / "server" / "CHATGPT-LOCAL.md"}{sep}server']
         command = [sys.executable, '-I', '-m', 'PyInstaller', '--noconfirm', '--clean', '--windowed', '--onedir',
-                   '--name', 'Roundtable', '--icon', str(ROOT / 'web' / 'weaver.ico'), '--paths', str(ROOT),
+                   '--name', APP_NAME, '--version-file', str(version_file),
+                   '--icon', str(ROOT / 'web' / 'weaver.ico'), '--paths', str(ROOT),
                    '--distpath', str(tmp / 'dist'), '--workpath', str(tmp / 'build'), '--specpath', str(tmp),
                    '--hidden-import', 'server.local', '--hidden-import', 'webview.platforms.edgechromium',
                    '--collect-data', 'pptx', '--copy-metadata', 'python-pptx', '--exclude-module', 'tkinter', '--exclude-module', 'unittest', '--exclude-module', 'pydoc']
@@ -90,7 +106,7 @@ def main():
             command += ['--add-data', item]
         subprocess.run(command + [str(entry)], check=True, cwd=ROOT)
 
-        app = tmp / 'dist' / 'Roundtable'
+        app = tmp / 'dist' / APP_NAME
         for cache in app.rglob('__pycache__'):
             shutil.rmtree(cache, ignore_errors=True)
         for name in ('LICENSE.md', 'NOTICE'):
@@ -104,11 +120,11 @@ def main():
             print(dest)
             return
 
-        dest = args.output / f'agent-roundtable-{version}-windows-x64-desktop.zip'
+        dest = args.output / f'{APP_NAME.lower()}-{version}-windows-x64-desktop.zip'
         with zipfile.ZipFile(dest, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             for path in sorted(app.rglob('*')):
                 if path.is_file():
-                    archive.write(path, Path('Roundtable') / path.relative_to(app))
+                    archive.write(path, path.relative_to(app.parent))
         digest = hashlib.sha256(dest.read_bytes()).hexdigest()
         print(dest)
         print('SHA-256', digest)
