@@ -1,0 +1,45 @@
+{
+  "_note": "单机示例：三个席位都走本机 magpie（127.0.0.1:3425）。GPT 席位使用实测配置，其余两个 model 为示意值。请逐席核对你本机 `magpie models` 列出的真实 id。删掉 task 一行就是纯聊天房间；有 task 时先盲答、讨论、再终答，--out 会导出 JSON（格式见 docs/EXPORT.md）。",
+  "room_id": "compare-metric-01",
+  "topic": "「每分钟剪辑次数」这个指标能不能跨集比较？",
+  "owner": "我",
+  "admins": [],
+  "mode": "round",
+  "rounds_per_trigger": 2,
+  "final_chars": 300,
+  "budget": {
+    "room_tokens": 30000,
+    "seat_tokens": 12000,
+    "reply_tokens": 500,
+    "context_tokens": 4000,
+    "converge_at": 0.8,
+    "max_rounds": 6,
+    "stall_rounds": 2,
+    "novelty_min": 0.15
+  },
+  "seats": [
+    {
+      "type": "gateway",
+      "id": "me-codex",
+      "owner": "我",
+      "label": "Codex",
+      "model": "codex/gpt-6.2-sol",
+      "max_tokens_param": "max_completion_tokens"
+    },
+    {
+      "type": "gateway",
+      "id": "me-claude",
+      "owner": "我",
+      "label": "Claude",
+      "model": "claude/claude-sonnet-5"
+    },
+    {
+      "type": "gateway",
+      "id": "me-gemini",
+      "owner": "我",
+      "label": "Gemini",
+      "model": "gemini/gemini-3-pro"
+    }
+  ],
+  "task": "task.example.json"
+}

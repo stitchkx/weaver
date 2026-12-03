@@ -1,0 +1,27 @@
+#mention-list {
+  position: absolute;
+  z-index: 4;
+  inset-inline: 0;
+  bottom: calc(100% + 4px);
+  max-height: min(15rem, 33dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+}
+#mention-list [role="option"] {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding-inline: 12px;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+#mention-list [aria-selected="true"] { background: var(--tint); outline: 1px solid var(--accent); outline-offset: -1px; }
+#mention-list [role="option"]:hover { background: var(--quiet); }
+#mention-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

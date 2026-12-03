@@ -1,0 +1,685 @@
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+from aiohttp import CookieJar, web
+from aiohttp.test_utils import TestClient, TestServer
+from server.local import Problem, create_app
+from server.work_history import WorkProjects
+from server.work_mode import WorkMode
+
+
+class WorkConversationBudgetTests(unittest.TestCase):
+    def test_oversized_historical_version_is_omitted_without_truncating(self):
+        mode = WorkMode(None, None, None, Problem)
+        self.addCleanup(mode.pool.shutdown)
+        turn = dict(task='Create draft', calls=[], changes=[
+            dict(path='draft.md', model='a', phase='synthesis', applied=False, text='示' * 96000),
+            dict(path='short.md', model='b', phase='proposal', applied=False, text='Full short draft\n'),
+        ])
+        context = dict(task='Refine that draft', files={'short.md': 'current'})
+        recent = mode.recent_conversation(context, [turn])
+        large, small = recent[0]['changes']
+        self.assertTrue(large['text_omitted'])
+        self.assertNotIn('text', large)
+        self.assertEqual(small['text'], 'Full short draft\n')
+        self.assertEqual(context['files']['short.md'], 'current')
+        mode.messages(dict(context, conversation=recent))
+
+
+class WorkModeTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / 'workspace'
+        self.root.mkdir()
+        self.doc = self.root / 'note.md'
+        self.doc.write_bytes(b'original')
+        self.requests = []
+        self.both = asyncio.Event()
+        self.release = asyncio.Event()
+        self.malformed = False
+
+        async def model(request):
+            payload = await request.json()
+            account = request.headers['Authorization']
+            self.requests.append((account, payload))
+            if len(self.requests) >= 2:
+                self.both.set()
+            await asyncio.wait_for(self.release.wait(), 5)
+            seat = account[-1]
+            peer = 'peer_proposals' in json.loads(payload['messages'][1]['content'])
+            text = 'merged' if peer else f'proposal {seat}'
+            result = json.dumps(dict(summary=text, changes=[dict(path='note.md', text=text),
+                                                              dict(path=f'{seat}.md', text=text)]))
+            context = json.loads(payload['messages'][1]['content'])
+            if context.get('phase') == 'discussion':
+                result = json.dumps(dict(summary='Discussed peer ' + seat, changes=[], question=(
+                    'Which finish?' if getattr(self, 'ask_once', False) and seat=='b' and len(context['user_decisions'])==1 else None)))
+            elif context.get('phase') == 'synthesis':
+                result = json.dumps(dict(summary='Both members support matte finish', changes=[]))
+            elif getattr(self, 'ask_initial', False) and seat == 'a':
+                result = json.dumps(dict(summary='Need the finish', changes=[], question='Matte or gloss?'))
+            if getattr(self, 'blank_summary', False) and context.get('phase') == 'synthesis':
+                result = json.dumps(dict(summary='   ', changes=[]))
+            if self.malformed and seat == 'b':
+                result = 'malformed'
+            return web.json_response(dict(choices=[dict(message=dict(content=result))],
+                                          usage=dict(prompt_tokens=7, completion_tokens=5)))
+        fake = web.Application()
+        async def catalog(request):
+            return web.json_response({'data': [{'id': 'codex/gpt-work-test'}]})
+        fake.router.add_get('/v1/models', catalog)
+        fake.router.add_post('/v1/chat/completions', model)
+        target = TestServer(fake)
+        await target.start_server()
+        self.addAsyncCleanup(target.close)
+        self.gateway = (target.host, target.port)
+        app = create_app('127.0.0.1:9000', 'bootstrap', Path(tmp.name))
+        self.client = TestClient(TestServer(app), cookie_jar=CookieJar(unsafe=True),
+                                 headers={'Host': '127.0.0.1:9000', 'Origin': 'http://127.0.0.1:9000'})
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        self.addCleanup(self.release.set)
+        self.assertEqual((await self.client.post('/api/work/pick', json={})).status, 401)
+        await self.client.post('/api/session', json={'token': 'bootstrap'})
+        picker = patch('server.work_picker.pick_directory', return_value=str(self.root))
+        self.picker = picker.start()
+        self.addCleanup(picker.stop)
+        self.assertEqual((await self.get('status'))['workspace'], None)
+        self.picker.assert_not_called()
+        self.workspace = (await self.post('pick', {}))['workspace']['id']
+        self.routes = []
+        for seat in ('a', 'b'):
+            row = await self.client.post('/api/providers', json=dict(name=seat, protocol='openai', enabled=True,
+                models=['shared-model'], base_url=str(target.make_url('/v1')), api_key='test-account-'+seat))
+            self.assertEqual(row.status, 200, await row.text())
+            self.routes.append('direct/' + (await row.json())['provider']['id'] + '/shared-model')
+        self.params = dict(workspace_id=self.workspace, client_id=uuid.uuid4().hex, task='Update note',
+                           models=self.routes, files=['note.md'])
+
+    async def get(self, path, status=200):
+        response = await self.client.get('/api/work/' + path)
+        self.assertEqual(response.status, status, await response.text())
+        return await response.json()
+
+    async def post(self, path, data, status=200):
+        response = await self.client.post('/api/work/' + path, json=data)
+        self.assertEqual(response.status, status, await response.text())
+        return await response.json()
+
+    async def finish(self, jid):
+        async def poll():
+            while True:
+                job = await self.get('jobs/' + jid)
+                if job['status'] not in ('running', 'cancelling'):
+                    return job
+                await asyncio.sleep(.01)
+        return await asyncio.wait_for(poll(), 5)
+
+    async def test_delivered_file_requires_approval_and_unchanged_bytes(self):
+        self.release.set()
+        job = await self.finish((await self.post('run', self.params))['id'])
+        change = job['changes'][0]
+        path = f"results/{job['id']}/{change['id']}?workspace_id={self.workspace}"
+        await self.get(path, 404)
+        await self.post('apply', dict(workspace_id=self.workspace, job_id=job['id'], change_id=change['id']))
+        self.assertEqual((await self.get(path + '&view=text'))['text'], change['text'])
+        response = await self.client.get('/api/work/' + path)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.read(), (self.root / change['path']).read_bytes())
+        self.assertIn('attachment;', response.headers['Content-Disposition'])
+        await self.get(path.replace(self.workspace, uuid.uuid4().hex), 409)
+        (self.root / change['path']).write_text('modified after approval', encoding='utf-8')
+        await self.get(path, 409)
+
+    async def test_project_navigation_preserves_current_and_archived_threads(self):
+        first, = (await self.get('projects'))['projects']
+        self.assertEqual(first, dict(id=first['id'], name=self.root.name, threads=[]))
+        self.assertNotEqual(first['id'], self.workspace)
+        await self.post('project', dict(project_id=str(self.root)), 400)
+        await self.post('project', dict(project_id=uuid.uuid4().hex), 404)
+        self.assertEqual(self.requests, [])
+
+        self.release.set()
+        archived = await self.finish((await self.post('run', self.params))['id'])
+        await self.post('new', dict(workspace_id=self.workspace))
+        current = await self.finish((await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex, task='Second thread')))['id'])
+        other = self.root.with_name('other')
+        other.mkdir()
+        (other / 'note.md').write_text('second project', encoding='utf8')
+        self.picker.return_value = str(other)
+        picked = await self.post('pick', {})
+        other_id = picked['workspace']['project_id']
+        self.assertEqual((await self.get('read?path=note.md'))['text'], 'second project')
+        self.assertIsNone(picked['job'])
+        self.assertNotEqual(first['id'], other_id)
+        expected = [dict(id=current['thread_id'], title='Second thread', pinned=False),
+                    dict(id=archived['thread_id'], title='Update note', pinned=False)]
+        listed = {row['id']: row for row in (await self.get('projects'))['projects']}
+        self.assertEqual(listed, {first['id']: dict(first, threads=expected),
+                                  other_id: dict(id=other_id, name=other.name, threads=[])})
+
+        self.picker.reset_mock()
+        switched = await self.post('project', dict(project_id=first['id']))
+        workspace = switched['workspace']
+        self.assertEqual(workspace['project_id'], first['id'])
+        self.assertEqual(workspace['name'], self.root.name)
+        self.assertNotEqual(workspace['id'], self.workspace)
+        self.assertEqual(switched['job']['id'], current['id'])
+        self.assertEqual(switched['job']['workspace_id'], workspace['id'])
+        self.assertEqual((await self.get('read?path=note.md'))['text'], 'original')
+        await self.post('open', dict(workspace_id=self.workspace, thread_id=archived['thread_id']), 409)
+        opened = await self.post('open', dict(workspace_id=workspace['id'], thread_id=archived['thread_id']))
+        self.assertEqual(opened['job']['id'], archived['id'])
+        expected.reverse()
+        self.assertEqual((await self.get('threads?workspace_id=' + workspace['id']))['threads'], expected)
+        listed = {row['id']: row for row in (await self.get('projects'))['projects']}
+        self.assertEqual(listed[first['id']]['threads'], expected)
+        self.picker.assert_not_called()
+        self.assertEqual(len(self.requests), 4)
+
+    async def test_project_navigation_rejects_a_replaced_root(self):
+        first, = (await self.get('projects'))['projects']
+        other = self.root.with_name('other')
+        other.mkdir()
+        self.picker.return_value = str(other)
+        selected = await self.post('pick', {})
+        self.root.rename(self.root.with_name('moved'))
+        self.root.mkdir()
+        await self.post('project', dict(project_id=first['id']), 409)
+        self.assertEqual(await self.get('status'), selected)
+        self.assertEqual(self.requests, [])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows DPAPI')
+    async def test_default_project_requires_consent_and_restores_locally(self):
+        project_id = (await self.get('status'))['workspace']['project_id']
+        self.assertIsNone((await self.get('projects'))['default_project_id'])
+        await self.post('default-project', dict(project_id=str(self.root)), 400)
+        await self.post('default-project', dict(project_id=uuid.uuid4().hex), 409)
+        self.release.set()
+        old_job = await self.finish((await self.post('run', self.params))['id'])
+        request_count = len(self.requests)
+        self.picker.reset_mock()
+
+        async def restart():
+            await self.client.close()
+            app = create_app('127.0.0.1:9000', 'restart', self.root.parent)
+            self.client = TestClient(TestServer(app), cookie_jar=CookieJar(unsafe=True),
+                                     headers={'Host': '127.0.0.1:9000', 'Origin': 'http://127.0.0.1:9000'})
+            await self.client.start_server()
+            self.addAsyncCleanup(self.client.close)
+            await self.client.post('/api/session', json={'token': 'restart'})
+            self.assertEqual(await self.get('status'), dict(workspace=None, job=None))
+
+        restore = dict(project_id=project_id, restore=True)
+        await restart()
+        await self.post('project', restore, 409)
+        self.assertIsNone((await self.get('status'))['workspace'])
+        await self.post('project', dict(project_id=project_id))
+        self.assertEqual(await self.post('default-project', dict(project_id=project_id)),
+                         dict(default_project_id=project_id))
+        registry = WorkProjects(self.root.parent)
+        self.assertEqual(registry.default_project(), project_id)
+        ciphertext = registry.default_file.read_bytes()
+        self.assertNotIn(project_id.encode(), ciphertext)
+        self.assertNotIn(str(self.root).encode(), ciphertext)
+
+        await restart()
+        listed = await self.get('projects')
+        self.assertEqual(listed['default_project_id'], project_id)
+        self.assertNotIn(str(self.root), json.dumps(listed))
+        selected = await self.post('project', restore)
+        self.assertEqual(selected['workspace']['project_id'], project_id)
+        self.assertEqual(selected['job']['id'], old_job['id'])
+        self.assertTrue(selected['job']['restored'])
+        self.assertEqual(await self.post('project', restore), selected)
+        self.assertEqual(await self.get('files'), dict(files=['note.md']))
+        await self.post('default-project', dict(project_id=None))
+        await restart()
+        self.assertIsNone((await self.get('projects'))['default_project_id'])
+        await self.post('project', restore, 409)
+        self.picker.assert_not_called()
+        self.assertEqual(len(self.requests), request_count)
+        self.assertEqual(self.doc.read_bytes(), b'original')
+
+    async def test_read_only_ignores_proposals_across_passes_and_blocks_apply(self):
+        self.release.set()
+        for permission in ('auto_approve', None, []):
+            await self.post('run', dict(self.params, permission=permission), 400)
+        self.assertEqual(self.requests, [])
+
+        job = await self.finish((await self.post('run', dict(self.params, permission='read_only')))['id'])
+        self.assertEqual(job['permission'], 'read_only')
+        self.assertEqual(job['changes'], [])
+        self.assertEqual({r['summary'] for r in job['calls']}, {'proposal a', 'proposal b'})
+        await self.post('jobs/' + job['id'] + '/review', {})
+        reviewed = await self.finish(job['id'])
+        self.assertEqual(reviewed['status'], 'completed')
+        self.assertEqual(reviewed['changes'], [])
+        for _, payload in self.requests:
+            self.assertIn('This turn is read-only', payload['messages'][0]['content'])
+            self.assertNotIn('tools', payload)
+
+        try_apply = dict(workspace_id=self.workspace, job_id=job['id'], change_id=uuid.uuid4().hex)
+        await self.post('apply', try_apply, 403)
+        follow = await self.finish((await self.post('run', dict(self.params, client_id=uuid.uuid4().hex,
+                                                               permission='confirm_write')))['id'])
+        self.assertEqual(follow['turns'][0]['permission'], 'read_only')
+        await self.post('apply', try_apply, 403)
+        self.assertEqual(self.doc.read_bytes(), b'original')
+        choice = next(change for change in follow['changes'] if change['path'] == 'note.md')
+        await self.post('apply', dict(try_apply, job_id=follow['id'], change_id=choice['id']))
+        self.assertEqual(self.doc.read_text(), choice['text'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows DPAPI')
+    async def test_hypothetical_stored_read_only_change_is_blocked_and_old_history_applies(self):
+        self.release.set()
+        old_job = await self.finish((await self.post('run', self.params))['id'])
+        self.assertEqual(old_job.pop('permission'), 'confirm_write')
+        current = await self.finish((await self.post('run', dict(self.params, client_id=uuid.uuid4().hex)))['id'])
+        project_id = (await self.get('status'))['workspace']['project_id']
+        registry = WorkProjects(self.root.parent)
+        history = registry.history(registry.records()[project_id])
+        await self.post('new', dict(workspace_id=self.workspace))
+        hypothetical = dict(current['turns'][0], id=uuid.uuid4().hex, permission='read_only')
+        history.remember(dict(current, turns=[old_job, hypothetical], permission='read_only'))
+        restored = (await self.post('open', dict(workspace_id=self.workspace,
+                                                thread_id=current['thread_id'])))['job']
+        self.assertTrue(restored['restored'])
+        self.assertNotIn('permission', restored['turns'][0])
+        for turn in (restored, restored['turns'][1]):
+            choice = next(change for change in turn['changes'] if change['path'] == 'note.md')
+            await self.post('apply', dict(workspace_id=self.workspace, job_id=turn['id'],
+                                          change_id=choice['id']), 403)
+        self.assertEqual(self.doc.read_bytes(), b'original')
+        choice = next(change for change in old_job['changes'] if change['path'] == 'note.md')
+        await self.post('apply', dict(workspace_id=self.workspace, job_id=old_job['id'], change_id=choice['id']))
+        self.assertEqual(self.doc.read_text(), choice['text'])
+
+    async def test_pinning_validates_workspace_thread_and_idle_state(self):
+        project_id = (await self.get('status'))['workspace']['project_id']
+        self.release.set()
+        archived = await self.finish((await self.post('run', self.params))['id'])
+        await self.post('new', dict(workspace_id=self.workspace))
+        self.release.clear()
+        current = await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, task='Current'))
+        pin = dict(workspace_id=self.workspace, thread_id=archived['thread_id'], pinned=True)
+        try:
+            await self.post('project', dict(project_id=project_id), 409)
+            await self.post('pin', pin, 409)
+            await self.post('open', dict(workspace_id=self.workspace, thread_id=archived['thread_id']), 409)
+            project, = (await self.get('projects'))['projects']
+            self.assertFalse(any(row['pinned'] for row in project['threads']))
+        finally:
+            self.release.set()
+        await self.finish(current['id'])
+
+        await self.post('pin', dict(pin, pinned='true'), 400)
+        await self.post('pin', dict(pin, thread_id=[]), 400)
+        await self.post('pin', dict(pin, thread_id=uuid.uuid4().hex), 404)
+        await self.post('pin', dict(pin, workspace_id='stale'), 409)
+        await self.post('pin', pin)
+        await self.post('pin', pin)
+        expected = [dict(id=current['thread_id'], title='Current', pinned=False),
+                    dict(id=archived['thread_id'], title='Update note', pinned=True)]
+        project, = (await self.get('projects'))['projects']
+        self.assertEqual(project['threads'], expected)
+        self.assertEqual((await self.get('threads?workspace_id=' + self.workspace))['threads'], expected)
+        await self.post('pin', dict(pin, pinned=False))
+        project, = (await self.get('projects'))['projects']
+        self.assertFalse(any(row['pinned'] for row in project['threads']))
+        self.assertEqual(len(self.requests), 4)
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows DPAPI')
+    async def test_pinned_project_threads_survive_restart_without_model_calls(self):
+        self.release.set()
+        job = await self.finish((await self.post('run', self.params))['id'])
+        project_id = (await self.get('status'))['workspace']['project_id']
+        await self.post('pin', dict(workspace_id=self.workspace, thread_id=job['thread_id'], pinned=True))
+        await self.post('new', dict(workspace_id=self.workspace))
+        current = await self.finish((await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex, task='Current thread')))['id'])
+        picked = await self.post('pick', {})
+        self.assertEqual(picked['workspace']['project_id'], project_id)
+        self.assertNotEqual(picked['workspace']['id'], self.workspace)
+        expected = [dict(id=project_id, name=self.root.name,
+                         threads=[dict(id=current['thread_id'], title='Current thread', pinned=False),
+                                  dict(id=job['thread_id'], title='Update note', pinned=True)])]
+        await self.client.close()
+        registry = (self.root.parent / 'work-projects.dpapi').read_bytes()
+        for value in (str(self.root), self.root.name, project_id, job['thread_id']):
+            self.assertNotIn(value.encode(), registry)
+
+        self.picker.reset_mock()
+        app = create_app('127.0.0.1:9000', 'restart', self.root.parent)
+        self.client = TestClient(TestServer(app), cookie_jar=CookieJar(unsafe=True),
+                                 headers={'Host': '127.0.0.1:9000', 'Origin': 'http://127.0.0.1:9000'})
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        await self.client.post('/api/session', json={'token': 'restart'})
+        self.assertEqual((await self.get('status'))['workspace'], None)
+        self.assertEqual((await self.get('projects'))['projects'], expected)
+        selected = await self.post('project', dict(project_id=project_id))
+        workspace = selected['workspace']
+        self.assertEqual(workspace['project_id'], project_id)
+        self.assertEqual(selected['job']['id'], current['id'])
+        self.assertEqual(selected['job']['workspace_id'], workspace['id'])
+        self.assertTrue(selected['job']['restored'])
+        opened = await self.post('open', dict(workspace_id=workspace['id'], thread_id=job['thread_id']))
+        self.assertEqual(opened['job']['id'], job['id'])
+        self.assertEqual(opened['job']['workspace_id'], workspace['id'])
+        self.picker.assert_not_called()
+        self.assertEqual(len(self.requests), 4)
+
+    async def test_workspace_listing_without_attachments(self):
+        self.release.set()
+        self.doc.write_text('unattached fixture content', encoding='utf8')
+        (self.root / 'api_key.txt').write_text('secret fixture', encoding='utf8')
+        (self.root / 'src').mkdir()
+        (self.root / 'src' / 'main.py').write_text('pass', encoding='utf8')
+        params = dict(self.params, task='你能看到此目录的文件吗？', files=[])
+        await self.finish((await self.post('run', dict(params, include_file_list=True)))['id'])
+        self.assertEqual(len(self.requests), 2)
+        for _, payload in self.requests:
+            context = json.loads(payload['messages'][1]['content'])
+            self.assertEqual(context['files'], {})
+            self.assertEqual(context['workspace_file_list']['paths'], ['note.md', 'src/main.py'])
+            self.assertFalse(context['workspace_file_list']['truncated'])
+            self.assertNotIn('api_key.txt', payload['messages'][1]['content'])
+            self.assertNotIn('unattached fixture content', payload['messages'][1]['content'])
+            self.assertNotIn(str(self.root), payload['messages'][1]['content'])
+            self.assertNotIn('tools', payload)
+        await self.finish((await self.post('run', dict(params, client_id=uuid.uuid4().hex,
+                                                     include_file_list=False)))['id'])
+        for _, payload in self.requests[2:]:
+            self.assertNotIn('workspace_file_list', json.loads(payload['messages'][1]['content']))
+
+    async def test_large_workspace_file_list_is_bounded(self):
+        self.release.set()
+        for i in range(100):
+            (self.root / f'{i:03}.txt').touch()
+        params = dict(self.params, files=[], include_file_list=True)
+        await self.finish((await self.post('run', params))['id'])
+        for _, payload in self.requests:
+            listing = json.loads(payload['messages'][1]['content'])['workspace_file_list']
+            self.assertEqual(len(listing['paths']), 80)
+            self.assertTrue(listing['truncated'])
+
+    def populate_workspace(self):
+        for i in range(80):
+            (self.root / (f'{i:03}' + '项目资料' * 10 + '.txt')).touch()
+
+    async def test_directory_listing_preserves_followup_history(self):
+        self.release.set()
+        self.populate_workspace()
+        previous = 'Earlier objective: ' + 'x' * 1950
+        await self.finish((await self.post('run', dict(self.params, task=previous)))['id'])
+        self.doc.write_text('x' * 59000, encoding='utf8')
+        followup = dict(self.params, client_id=uuid.uuid4().hex, task='Use the earlier objective',
+                        include_file_list=True)
+        await self.finish((await self.post('run', followup))['id'])
+        self.assertEqual(len(self.requests), 4)
+        for _, payload in self.requests[2:]:
+            context = json.loads(payload['messages'][1]['content'])
+            self.assertEqual(context.get('conversation', [{}])[-1].get('task'), previous)
+            self.assertEqual(context['files']['note.md'], 'x' * 59000)
+
+    async def test_directory_listing_does_not_block_review(self):
+        self.release.set()
+        self.populate_workspace()
+        self.doc.write_text('x' * 62000, encoding='utf8')
+        job = await self.finish((await self.post('run', dict(self.params, include_file_list=True)))['id'])
+        self.assertEqual(job['status'], 'completed')
+        proposal = json.loads(self.requests[0][1]['messages'][1]['content'])
+        self.assertTrue(proposal['workspace_file_list']['paths'])
+        await self.post('jobs/' + job['id'] + '/review', {})
+        reviewed = await self.finish(job['id'])
+        self.assertEqual(reviewed['status'], 'completed')
+        self.assertEqual(len(self.requests), 4)
+        for _, payload in self.requests[2:]:
+            context = json.loads(payload['messages'][1]['content'])
+            self.assertEqual(context['files']['note.md'], 'x' * 62000)
+            self.assertEqual(len(context['peer_proposals']), 2)
+
+    async def test_peer_rounds_question_synthesis_and_thread_continuation(self):
+        self.release.set()
+        self.ask_once = True
+        job = await self.finish((await self.post('run', self.params))['id'])
+        path = 'jobs/' + job['id'] + '/discuss'
+        first = dict(decision_id=job['decision']['id'], rounds=2, direction='Prioritize durability')
+        await self.post(path, dict(first, rounds=4), 400)
+        await asyncio.gather(self.post(path, first), self.post(path, first))
+        paused = await self.finish(job['id'])
+        self.assertEqual(paused['round'], 1)
+        self.assertEqual(len(self.requests), 4)
+        self.assertEqual(paused['decision']['questions'][0]['text'], 'Which finish?')
+        for _, payload in self.requests[2:]:
+            context = json.loads(payload['messages'][1]['content'])
+            self.assertEqual({r['summary'] for r in context['discussion']}, {'proposal a','proposal b'})
+            self.assertEqual(context['user_decisions'][0]['text'], 'Prioritize durability')
+        second = dict(decision_id=paused['decision']['id'], rounds=1, direction='Use matte finish')
+        await self.post(path, second)
+        done = await self.finish(job['id'])
+        self.assertEqual(done['round'], 2)
+        await self.post('jobs/' + job['id'] + '/review', {}, 409)
+        self.assertEqual(done['conclusion']['text'], 'Both members support matte finish')
+        self.assertEqual(len(self.requests), 7)
+        records = json.loads(self.requests[-1][1]['messages'][1]['content'])['discussion']
+        self.assertIn('Which finish?', [row.get('question') for row in records])
+        self.assertEqual(json.loads(self.requests[-1][1]['messages'][1]['content'])['user_decisions'][-1]['text'], 'Use matte finish')
+        self.assertEqual(self.doc.read_bytes(), b'original')
+        await self.post(path, second)
+        follow = await self.finish((await self.post('run', dict(self.params,client_id=uuid.uuid4().hex,task='Explain the conclusion')))['id'])
+        self.assertEqual(follow['turns'][0]['conclusion'],done['conclusion'])
+        context = json.loads(self.requests[-1][1]['messages'][1]['content'])
+        self.assertIn('Use matte finish',context['conversation'][0]['user_directions'])
+        changes = context['conversation'][0]['changes']
+        self.assertIn('proposal a', [c.get('text') for c in changes if c['path'] == 'note.md'])
+        self.assertIn('proposal b', [c.get('text') for c in changes if c['path'] == 'note.md'])
+        self.assertEqual(context['files']['note.md'], 'original')
+        self.assertEqual(len(self.requests),9)
+        fresh = await self.post('new',dict(workspace_id=self.workspace))
+        self.assertIsNone(fresh['job'])
+        threads = await self.get('threads?workspace_id='+self.workspace)
+        opened = await self.post('open',dict(workspace_id=self.workspace,thread_id=threads['threads'][0]['id']))
+        self.assertEqual(opened['job']['turns'][0]['conclusion'],done['conclusion'])
+        self.assertEqual(len(self.requests),9)
+        change = next(c for c in done['changes'] if c['path'] == 'note.md')
+        stale = next(c for c in done['changes'] if c['path'] == 'a.md')
+        (self.root / 'a.md').write_bytes(b'external edit')
+        request = dict(workspace_id=self.workspace, job_id=done['id'], change_id=change['id'])
+        await self.post('apply', dict(request, change_id=stale['id']), 409)
+        self.assertEqual((self.root / 'a.md').read_bytes(), b'external edit')
+        applied = await self.post('apply', request)
+        self.assertEqual(applied['id'], follow['id'])
+        self.assertTrue(any(c['applied'] for c in applied['turns'][0]['changes']))
+        self.assertEqual(self.doc.read_text(), change['text'])
+        await self.post('apply', request)
+        await self.post('new',dict(workspace_id=self.workspace))
+        await self.post('apply', request, 404)
+        self.assertEqual(len(self.requests),9)
+
+    async def test_only_successful_member_can_ask_and_finish(self):
+        self.release.set()
+        self.ask_initial = True
+        for models in (self.routes[:1], self.routes):
+            with self.subTest(models=models):
+                self.malformed = len(models) > 1
+                start = await self.post('run', dict(self.params, models=models, client_id=uuid.uuid4().hex))
+                waiting = await self.finish(start['id'])
+                decision = waiting['decision']
+                self.assertEqual(decision['questions'], [dict(model=self.routes[0], text='Matte or gloss?')])
+                self.assertEqual(decision['remaining'], 0)
+                before = len(self.requests)
+                path = f"jobs/{waiting['id']}/discuss"
+                reply = dict(decision_id=decision['id'], rounds=0, direction='The first')
+                await self.post(path, dict(reply, rounds=1), 400)
+                await self.post(path, dict(reply, direction=' '), 400)
+                self.assertEqual(len(self.requests), before)
+                await self.post(path, reply)
+                done = await self.finish(waiting['id'])
+                self.assertTrue(done['conclusion']['text'])
+                self.assertEqual(len(self.requests), before + 1)
+                context = json.loads(self.requests[-1][1]['messages'][1]['content'])
+                self.assertEqual(context['discussion'][0]['question'], 'Matte or gloss?')
+                self.assertEqual(context['user_decisions'][0]['text'], 'The first')
+
+    async def test_blank_synthesis_offers_retry_without_automatic_call(self):
+        self.release.set()
+        self.blank_summary = True
+        job = await self.finish((await self.post('run', self.params))['id'])
+        path = 'jobs/' + job['id'] + '/discuss'
+        await self.post(path, dict(decision_id=job['decision']['id'], rounds=0, direction=''))
+        failed = await self.finish(job['id'])
+        self.assertNotIn('conclusion', failed)
+        self.assertEqual(failed['decision']['reason'], 'retry')
+        self.assertEqual(len(self.requests),3)
+        self.blank_summary = False
+        await self.post(path, dict(decision_id=failed['decision']['id'], rounds=0, direction=''))
+        final = await self.finish(job['id'])
+        self.assertTrue(final['conclusion']['text'])
+        self.assertEqual(len(self.requests),4)
+
+    async def test_end_waiting_task_requires_no_more_calls(self):
+        self.release.set()
+        job = await self.finish((await self.post('run',self.params))['id'])
+        path = 'jobs/' + job['id']
+        ended = await self.post(path+'/cancel',{})
+        self.assertEqual(ended['status'],'cancelled')
+        self.assertIsNone(ended['decision'])
+        await self.post(path+'/discuss',dict(decision_id=job['decision']['id'],rounds=1,direction=''),409)
+        self.assertEqual(len(self.requests),2)
+
+    async def test_stop_during_discussion_prevents_synthesis(self):
+        self.release.set()
+        job = await self.finish((await self.post('run', self.params))['id'])
+        self.release.clear()
+        self.both.clear()
+        path = 'jobs/' + job['id']
+        request = dict(decision_id=job['decision']['id'], rounds=3, direction='')
+        await self.post(path+'/discuss', request)
+        await asyncio.wait_for(self.both.wait(), 4)
+        await self.post(path+'/cancel', {})
+        self.release.set()
+        final = await self.finish(job['id'])
+        self.assertEqual(final['status'], 'cancelled')
+        self.assertIsNone(final['decision'])
+        self.assertNotIn('conclusion', final)
+        await self.post(path+'/discuss', request)
+        self.assertFalse(any('synthesis' in req[1]['messages'][1]['content'] for req in self.requests))
+        self.assertTrue(all(c['status']=='cancelled' for c in final['calls'] if c['phase']=='discussion'))
+
+    async def test_resume_waiting_decision_and_summarize_immediately(self):
+        self.release.set()
+        job = await self.finish((await self.post('run', self.params))['id'])
+        await self.post('new',dict(workspace_id=self.workspace))
+        restored = await self.post('open',dict(workspace_id=self.workspace,thread_id=job['thread_id']))
+        self.assertTrue(restored['job']['restored'])
+        self.assertEqual(len(self.requests),2)
+        request = dict(decision_id=job['decision']['id'], rounds=0, direction='Use matte finish')
+        await self.post('jobs/' + job['id'] + '/discuss',request)
+        result = await self.finish(job['id'])
+        self.assertEqual(result['conclusion']['text'],'Both members support matte finish')
+        self.assertEqual(len(self.requests),3)
+
+    async def test_parallel_account_binding_review_conflict_and_apply(self):
+        self.assertEqual((await self.get('files'))['files'], ['note.md'])
+        self.assertEqual((await self.get('read?path=note.md'))['text'], 'original')
+        await self.get('read?path=note.md&workspace_id=stale', 409)
+        self.assertEqual((await self.get('read?path=note.md&workspace_id='+self.workspace))['text'], 'original')
+        await self.get('search?q=test', 409)
+        await self.get('search?q=&workspace_id=' + self.workspace, 400)
+        search = await self.get('search?q=orig&workspace_id=' + self.workspace)
+        self.assertEqual(search['matches'][0]['path'], 'note.md')
+        self.assertEqual(self.requests, [])
+        j1, j2 = await asyncio.gather(self.post('run', self.params), self.post('run', self.params))
+        jid = j1['id']
+        self.assertEqual(jid, j2['id'])
+        await asyncio.wait_for(self.both.wait(), 4)
+        self.assertEqual({a for a, _ in self.requests}, {'Bearer test-account-a', 'Bearer test-account-b'})
+        for _, payload in self.requests:
+            self.assertNotIn('tools', payload)
+            self.assertEqual(json.loads(payload['messages'][1]['content']), dict(task='Update note', files={'note.md':'original'}))
+        self.release.set()
+        first = await self.finish(jid)
+        self.assertEqual(first['status'], 'completed')
+        self.assertEqual(len(self.requests), 2)
+        self.assertTrue(all(c['conflict'] for c in first['changes'] if c['path']=='note.md'))
+        self.assertEqual(self.doc.read_bytes(), b'original')
+        await asyncio.gather(*(self.post(f'jobs/{jid}/review', {}) for _ in range(2)))
+        final = await self.finish(jid)
+        self.assertEqual(final['status'], 'completed')
+        self.assertEqual(len(self.requests), 4)
+        for _, payload in self.requests[2:]:
+            peers = json.loads(payload['messages'][1]['content'])['peer_proposals']
+            self.assertEqual({p['summary'] for p in peers}, {'proposal a', 'proposal b'})
+        self.assertTrue(all(c['usage']==dict(input=7,output=5,estimated=False) for c in final['calls']))
+        changes = [c for c in final['changes'] if c['phase']=='review']
+        for path in ('note.md','a.md'):
+            selected = next(c for c in changes if c['path']==path)
+            params = dict(workspace_id=self.workspace, job_id=jid, change_id=selected['id'])
+            await self.post('apply', params)
+            self.assertEqual((self.root/path).read_bytes(), b'merged')
+            await self.post('apply', params)
+        self.assertFalse((self.root/'b.md').exists())
+        self.assertEqual(len(self.requests), 4)
+
+    async def test_stale_original_and_creation_and_partial(self):
+        self.malformed = True
+        self.release.set()
+        jid = (await self.post('run', self.params))['id']
+        job = await self.finish(jid)
+        self.assertEqual(job['status'], 'partial')
+        failed = next(c for c in job['calls'] if c['status']=='failed')
+        self.assertTrue(failed['error'])
+        self.assertEqual(failed['usage']['output'], 5)
+        for change in job['changes']:
+            path = self.root / change['path']
+            path.write_bytes(b'external edit')
+            await self.post('apply', dict(workspace_id=self.workspace, job_id=jid, change_id=change['id']), 409)
+            self.assertEqual(path.read_bytes(), b'external edit')
+        await self.post(f'jobs/{jid}/review', {}, 409)
+        await self.post('run', dict(self.params,task='different'),409)
+        await self.post('run', self.params)
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_gateway_catalog_tools_and_replaced_job_replay(self):
+        with patch('server.local.GATEWAY', self.gateway):
+            self.release.set()
+            await self.post('run', dict(self.params, models=['codex/gpt-missing']), 400)
+            first = dict(self.params, models=['codex/gpt-work-test'])
+            await self.finish((await self.post('run', first))['id'])
+            token, payload = self.requests[0]
+            self.assertEqual(token, 'Bearer magpie')
+            self.assertEqual(payload['tool_choice'], 'none')
+            self.assertNotIn('tools', payload)
+            self.assertIn('max_completion_tokens', payload)
+            await self.finish((await self.post('run', dict(first, client_id=uuid.uuid4().hex)))['id'])
+            await self.post('run', first, 409)
+            self.assertEqual(len(self.requests), 2)
+
+    async def test_cancel_drains_and_does_not_replay(self):
+        jid = (await self.post('run', self.params))['id']
+        await asyncio.wait_for(self.both.wait(), 4)
+        self.assertEqual((await self.post(f'jobs/{jid}/cancel', {}))['status'], 'cancelling')
+        await self.post('pick', {},409)
+        self.release.set()
+        final = await self.finish(jid)
+        self.assertEqual(final['status'], 'cancelled')
+        self.assertEqual(final['changes'], [])
+        self.assertTrue(all(c['status']=='cancelled' and c['usage']['input']==7 for c in final['calls']))
+        await self.post(f'jobs/{jid}/review', {},409)
+        self.assertEqual((await self.post('run', self.params))['status'], 'cancelled')
+        self.picker.return_value = None
+        self.assertEqual((await self.post('pick', {}))['workspace']['id'], self.workspace)
+        self.picker.return_value = str(self.root)
+        await self.post('pick', {})
+        await self.post('run', self.params,409)
+        self.assertEqual(len(self.requests), 2)

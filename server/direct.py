@@ -1,0 +1,167 @@
+"""Text-only model calls through the provider selected by the local owner."""
+import http.client
+import json
+from dataclasses import dataclass, field
+
+from agent_roundtable.seats import Reply, Seat, SeatError
+from agent_roundtable.tokens import estimate, estimate_messages
+from .diagnostics import RecentCalls
+from .providers import ProviderError, Providers, endpoint, valid_model
+
+
+@dataclass
+class DirectSeat(Seat):
+    room_id: str | None = field(default=None, repr=False, compare=False, kw_only=True)
+    calls: RecentCalls = field(default_factory=RecentCalls, repr=False, compare=False, kw_only=True)
+    providers: Providers = field(kw_only=True, repr=False)
+    kind = 'direct'
+
+    def reply(self, messages, max_tokens):
+        _, pid, model = self.model.split('/', 2)
+        context = dict(room_id=self.room_id, seat_id=self.id, provider_id=pid)
+        if pid == 'chatgpt':
+            profile_id, separator, slug = model.partition('/')
+            if not separator:
+                raise SeatError('请重新选择已授权的 ChatGPT 席位。')
+            return self.calls.call('chatgpt', slug, self.providers.chatgpt.reply, profile_id, slug, messages, max_tokens, **context)
+
+        def execute():
+            try:
+                target = self.providers.resolve(pid, model)
+            except ProviderError as exc:
+                raise SeatError(str(exc)) from None
+            return complete(target, messages, max_tokens)
+
+        return self.calls.call('direct', model, execute, **context)
+
+
+def request_json(target, method, suffix, payload=None, timeout=120):
+    protocol, address, _, key = target
+    url = endpoint(address)
+    path = url.path.rstrip('/') + suffix
+    headers = {'Accept': 'application/json'}
+    if protocol == 'anthropic':
+        headers['anthropic-version'] = '2023-06-01'
+        if address.rstrip('/') == 'https://api.synthetic.new/anthropic/v1':
+            headers['Authorization'] = 'Bearer ' + key
+        else:
+            headers['x-api-key'] = key
+    else:
+        headers['Authorization'] = 'Bearer ' + key
+    body = None
+    if payload is not None:
+        body = json.dumps(payload).encode()
+        headers['Content-Type'] = 'application/json'
+    if url.scheme == 'https':
+        conn = http.client.HTTPSConnection(url.hostname, url.port, timeout=timeout)
+    else:
+        host = '127.0.0.1' if url.hostname == 'localhost' else url.hostname
+        conn = http.client.HTTPConnection(host, url.port, timeout=timeout)
+    try:
+        conn.request(method, path, body, headers)
+        with conn.getresponse() as response:
+            if not 200 <= response.status < 300:
+                raise SeatError(f'服务商请求失败（HTTP {response.status}）。')
+            raw = response.read(2 * 1024 * 1024 + 1)
+        if len(raw) > 2 * 1024 * 1024:
+            raise ValueError
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError
+        return data
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        raise SeatError('直连服务不可用或未返回有效数据。') from None
+    finally:
+        conn.close()
+
+
+def complete(target, messages, max_tokens, timeout=120):
+    protocol, address, model, key = target
+    payload = {'model': model}
+    if protocol == 'anthropic':
+        suffix = '/messages'
+        system = '\n\n'.join(m['content'] for m in messages if m['role'] == 'system')
+        if system:
+            payload['system'] = system
+        payload.update(max_tokens=max_tokens, messages=[m for m in messages if m['role'] != 'system'])
+    elif protocol == 'responses':
+        suffix = '/responses'
+        payload.update(input=messages, max_output_tokens=max_tokens, store=False)
+    else:
+        suffix = '/chat/completions'
+        modern = model.startswith(('gpt-5', 'o1', 'o3', 'o4')) or (
+            endpoint(address).hostname == 'api.openai.com' and model.startswith('gpt-'))
+        limit_field = 'max_completion_tokens' if modern else 'max_tokens'
+        payload.update(messages=messages, **{limit_field: max_tokens})
+    data = request_json(target, 'POST', suffix, payload, timeout)
+    try:
+        usage = data.get('usage') or {}
+        if protocol == 'anthropic':
+            blocks = data['content']
+            if not isinstance(blocks, list) or any(b['type'] not in ('text', 'thinking', 'redacted_thinking') for b in blocks):
+                raise ValueError
+            text = ''.join(b['text'] for b in blocks if b['type'] == 'text')
+            inputs = [usage.get('input_tokens'), usage.get('cache_creation_input_tokens', 0),
+                      usage.get('cache_read_input_tokens', 0)]
+            total_in = sum(inputs) if all(type(n) is int and n >= 0 for n in inputs) else None
+            counts = total_in, usage.get('output_tokens')
+        elif protocol == 'responses':
+            if data.get('status') not in ('completed', 'incomplete'):
+                raise ValueError
+            parts = []
+            for item in data['output']:
+                if item['type'] == 'reasoning':
+                    continue
+                if item['type'] != 'message' or item['role'] != 'assistant':
+                    raise ValueError
+                for block in item['content']:
+                    if block['type'] != 'output_text':
+                        raise ValueError
+                    parts.append(block['text'])
+            text = ''.join(parts)
+            counts = usage.get('input_tokens'), usage.get('output_tokens')
+            if not text.strip() and all(type(n) is int and n >= 0 for n in counts):
+                text = '模型未返回可见正文，本次用量已计入对话。'
+        else:
+            choice = data['choices'][0]['message']
+            if choice.get('tool_calls') or choice.get('function_call'):
+                raise ValueError
+            text = choice['content']
+            counts = usage.get('prompt_tokens'), usage.get('completion_tokens')
+        if not isinstance(text, str) or not text.strip() or key in text:
+            raise ValueError
+        text.encode('utf-8')
+        if all(type(count) is int and count >= 0 for count in counts):
+            return Reply(text, *counts, False, model)
+        return Reply(text, estimate_messages(messages), estimate(text), True, model)
+    except (OSError, http.client.HTTPException, ValueError, KeyError, AttributeError, TypeError, IndexError, RecursionError):
+        raise SeatError('直连服务不可用或未返回有效的纯文本回复。') from None
+
+
+def discovered_models(target):
+    entries = request_json(target, 'GET', '/models', timeout=15).get('data')
+    if not isinstance(entries, list):
+        raise SeatError('服务商未返回模型目录。')
+    return list(dict.fromkeys(entry['id'] for entry in entries if isinstance(entry, dict)
+                              and valid_model(entry.get('id')) and target[3] not in entry['id']))
+
+
+def discover(providers, pid):
+    target = providers.resolve(pid, probe=True)
+    try:
+        return {'models': discovered_models(target)}
+    except SeatError:
+        raise ProviderError('无法读取模型目录，可手动输入模型 ID。', 502) from None
+
+
+def probe(providers, pid, calls):
+    try:
+        target = providers.resolve(pid, probe=True)
+        if target[2] is None:
+            discovered_models(target)
+            return {'ok': True, 'message': '已连接模型目录。'}
+        calls.call('direct', target[2], complete, target, [{'role': 'user', 'content': 'Reply OK.'}],
+                   32, timeout=15, provider_id=pid)
+    except (ProviderError, SeatError) as exc:
+        return {'ok': False, 'message': str(exc)}
+    return {'ok': True, 'message': '已收到模型回复。'}

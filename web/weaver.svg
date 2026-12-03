@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Weaver — hanging woven nest</title>
+  <rect width="64" height="64" rx="14" fill="#103E41"/>
+  <path fill="#FF856B" d="M34 7h7c-1 6-1 10 3 15 6 7 10 12 10 19 0 9-7 15-17 16-6 1-11-1-15-3l-10 3 3-10c-5-9-2-18 6-25 6-5 11-9 13-15Z"/>
+  <path fill="#FFCA63" d="M34 7h7c-1 8-6 13-13 19-5 4-9 8-10 14l-5 3c-2-9 1-15 8-21 6-5 11-9 13-15Z"/>
+  <path fill="#103E41" d="M23 35c0-5 4-9 9-9s8 3 8 8c0 6-4 10-10 10-4 0-7-4-7-9Z"/>
+  <path fill="#103E41" d="M13 39c9 7 22 9 39-5l2 6c-12 13-28 16-39 8Z"/>
+  <path fill="#FFCA63" d="M13 38c10 8 23 9 39-5l2 5c-11 12-26 17-40 8Z"/>
+</svg>

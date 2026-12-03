@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>织雀 Weaver · 对话工作台</title>
+  <link rel="icon" href="/weaver.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css"><script defer src="/avatar.js"></script><script defer src="/katex.min.js"></script><script defer src="/markdown.js"></script><link rel="stylesheet" href="/mentions.css"><link rel="stylesheet" href="/navigation.css"><script defer src="/mentions.js"></script><script defer src="/i18n.js"></script><script defer src="/app.js"></script><script defer src="/providers.js"></script><script defer src="/plans.js"></script><script defer src="/chatgpt.js"></script><script defer src="/diagnostics.js"></script><link rel="stylesheet" href="/activity.css"><script defer src="/activity.js"></script><script defer src="/imports.js"></script><script defer src="/backup.js"></script><script defer src="/artifacts.js"></script><script defer src="/library.js"></script><script defer src="/rules.js"></script><script defer src="/intent-assist.js"></script>
+  <link rel="stylesheet" href="/work.css"><script defer src="/work.js"></script>
+</head>
+<body>
+  <button id="shade" aria-label="关闭侧栏" hidden></button>
+  <aside id="sidebar" aria-label="对话导航">
+    <div class="brand"><img src="/weaver.svg" width="34" height="34" alt=""><strong>织雀</strong><small>Weaver</small></div>
+    <button id="new-chat"><b aria-hidden="true">＋</b> 新建对话</button>
+    <input id="history-search" type="search" aria-label="搜索聊天历史" placeholder="搜索聊天历史"><h2 class="section-label">最近聊天</h2>
+    <nav id="history" aria-label="对话历史"></nav>
+    <button id="artifact-shelf" class="side-tool">作品架 · Artifacts</button>
+    <button id="seat-settings" class="side-tool">圆桌成员</button>
+    <button id="settings"><span aria-hidden="true">⚙</span> 设置</button>
+  </aside>
+  <main>
+    <header class="topbar"><div class="weaver-modes" role="group" aria-label="工作台模式"><button id="mode-chat" type="button" aria-pressed="true">对话</button><button id="mode-work" type="button" aria-controls="work-view" aria-pressed="false">工作</button></div><button id="menu" aria-label="打开侧栏" aria-controls="sidebar" aria-expanded="false">☰</button><h1 id="room-title">新对话</h1><span id="connection" role="status">正在连接</span><button id="search-toggle" type="button" title="搜索对话" hidden>搜索对话</button><button id="export" title="导出 Markdown" hidden>导出 Markdown</button></header>
+    <section id="work-view" aria-labelledby="work-title" hidden>
+      <aside id="work-sidebar" aria-label="工作区导航">
+        <div class="work-brand"><img src="/weaver.svg" width="27" height="27" alt=""><strong>织雀工作台</strong><button id="work-close-sidebar" type="button" aria-label="收起工作区侧栏">×</button></div>
+        <div id="work-mode-switch"></div>
+        <button id="work-new" type="button" class="work-new"><span aria-hidden="true">＋</span> 新建工作对话</button>
+        <nav id="work-pinned-section" class="work-side-section" aria-labelledby="work-pinned-title" hidden><h2 id="work-pinned-title">置顶</h2><div id="work-pinned"></div></nav>
+        <nav id="work-project-nav" class="work-side-section" aria-labelledby="work-project-title"><div class="work-section-heading"><h2 id="work-project-title">项目</h2><button id="work-pick" type="button" aria-label="添加本机项目" title="添加本机项目">＋</button></div><div id="work-projects"></div></nav>
+      </aside>
+      <div class="work-desk" id="work-desk">
+        <div class="work-heading"><button id="work-sidebar-toggle" type="button" aria-controls="work-sidebar" aria-expanded="false" aria-label="展开工作区侧栏">☰</button><h1 id="work-title">新工作对话</h1></div>
+        <div id="work-scroll" tabindex="0" aria-label="工作对话记录" role="region">
+          <div id="work-empty"><img src="/weaver.svg" alt="" width="42" height="42"><h2 id="work-empty-title">选择项目，开始工作</h2><p id="work-empty-hint">选择工作目录，和成员一起处理文件。</p><button type="button" id="work-get-started">选择工作目录</button></div>
+          <section id="work-results" class="work-column" aria-labelledby="work-result-title" hidden>
+            <h2 id="work-result-title" class="work-sr">对话记录</h2><div id="work-turns"></div>
+            <article aria-label="当前轮次"><p id="work-job-task" class="work-user" aria-label="用户消息"></p><div id="work-agents"></div><div id="work-discuss"></div><p id="work-progress" role="status"></p><div id="work-changes"></div><div class="work-actions"><button type="button" id="work-review" hidden>请成员互审</button><button id="work-apply" class="work-primary" type="button" hidden>写入所选改动</button></div><section id="work-deliverables" hidden></section></article>
+          </section>
+        </div>
+        <div class="work-compose-area work-column">
+          <div class="work-feedback"><p id="work-message" role="status"></p><button id="work-refresh" type="button" hidden>重新载入工作区</button></div>
+          <div class="work-project-bar"><span class="work-location">本机项目</span><button id="work-folder" type="button" popovertarget="work-project-menu">选择目录…</button></div>
+          <form id="work-form"><label class="work-sr" for="work-task">工作消息</label><textarea id="work-task" rows="1" placeholder="描述任务，或继续追问…" aria-describedby="work-context-hint" required></textarea>
+            <div class="work-toolbar"><button type="button" id="work-attach" popovertarget="work-files-panel">＋ 参考文件</button><button type="button" id="work-approval" popovertarget="work-approval-panel">确认写入</button><span class="work-toolbar-spacer"></span><button type="button" id="work-members" popovertarget="work-members-panel">选择模型</button><button type="button" id="work-stop" aria-label="停止当前任务" title="停止当前任务" hidden>■</button><button id="work-run" type="submit" aria-label="发送工作消息" aria-keyshortcuts="Enter" title="发送工作消息" disabled>↑</button></div>
+          </form>
+          <p id="work-context-hint">Enter 发送 · Shift + Enter 换行</p>
+          <section popover id="work-project-menu" class="work-popover" aria-labelledby="work-project-menu-title"><h2 id="work-project-menu-title">切换项目</h2><div id="work-project-options"></div><button id="work-browse" type="button">＋ 添加本机目录</button><button id="work-default-project" type="button" hidden>设为默认项目</button></section>
+          <section popover id="work-members-panel" class="work-popover" aria-labelledby="work-members-title"><h2 id="work-members-title">参与模型</h2><div id="work-routes" role="group" aria-label="选择参与模型，最多三位"></div></section>
+          <section popover id="work-files-panel" class="work-popover" aria-labelledby="work-files-title"><h2 id="work-files-title">参考文件</h2><p>只有勾选的文件会发送正文。</p><button type="button" id="work-weather-open">查天气并加到草稿</button><label id="work-file-list-option" hidden><input id="work-include-file-list" type="checkbox" checked> 附目录清单（相对路径）</label><div id="work-files" role="group" aria-label="选择参考文件，最多十二个"></div><details id="work-preview" hidden><summary id="work-preview-title">文件预览</summary><pre id="work-preview-text"></pre></details><div id="work-local-search" hidden></div></section>
+          <section popover id="work-approval-panel" class="work-popover" aria-labelledby="work-approval-title"><h2 id="work-approval-title">工作权限</h2><p id="work-permission-note">只读任务只能查看和分析。选择确认写入时，模型可提出改动，须经你确认后才写到本机。</p><div class="work-permissions"><button id="work-permission-read-only" type="button" aria-pressed="false">只读</button><button id="work-permission-confirm" type="button" aria-pressed="true">确认写入</button></div><button id="work-see-changes" type="button" hidden>查看待确认改动</button></section>
+        </div>
+      </div>
+    </section>
+    <div class="scroll" id="scroll">
+      <section id="welcome"><div class="table-mark" aria-hidden="true"><i></i><i></i><i></i></div><h2>今天想聊什么？</h2><p>抛出一个话题，和圆桌成员一起讨论。</p><button id="members" title="编辑聊天成员"></button><p id="route-hint" hidden>请选择至少一个可用模型。<button id="configure-routes" type="button">配置模型</button></p></section>
+      <div class="column"><ol id="timeline" aria-label="对话消息" aria-live="polite" aria-relevant="additions"></ol><div id="reply-wait" class="waiting" role="status" hidden><span id="thinker"></span><i></i><i></i><i></i></div></div>
+    </div>
+    <footer class="column"><button id="retry-reply" type="button" hidden>重试失败的回复</button><p id="notice" role="status" hidden></p><p id="archived-state" hidden>已归档 · 可查看和导出此对话</p>
+      <form id="composer"><div id="mention-list" role="listbox" aria-label="提及成员" hidden></div><span id="mention-status" role="status"></span><textarea id="message" aria-autocomplete="list" aria-controls="mention-list" aria-haspopup="listbox" aria-label="消息" placeholder="输入主题或消息…" rows="2" required></textarea><div id="emoji-palette" role="group" aria-label="常用表情" hidden></div><div class="actions"><details id="group-tools" hidden><summary>群聊工具</summary><div id="tools-popup"><div class="tool-row" id="mention-members" aria-label="提及成员"></div><div class="tool-row"><button type="button" id="intent-open">智能识别发言安排</button></div><div id="discussion-commands"></div></div></details><button id="emoji-toggle" type="button" aria-controls="emoji-palette" aria-expanded="false" aria-label="常用表情">☺</button><span class="hint" id="shortcut-hint">Enter 发送 · Shift + Enter 换行</span><button id="send" type="submit" aria-label="发送" title="发送" disabled>↑</button></div></form>
+    </footer>
+  </main>
+  <dialog id="intent-dialog" aria-labelledby="intent-title">
+    <form method="dialog" class="dialog-head"><h2 id="intent-title">智能识别发言安排</h2><button aria-label="关闭识别">×</button></form>
+    <p>用自己的话写安排，例如「让第二位当这次的听众」。所选模型会收到草稿、成员资料和上一位发言者的编号。发送草稿后，安排才生效。</p>
+    <label>识别模型 <select id="intent-seat"></select></label>
+    <p id="intent-cost" role="status"></p><button type="button" id="intent-run" disabled>调用此模型识别</button>
+  </dialog>
+  <dialog id="edit-message" aria-labelledby="edit-title"><form id="edit-form"><h2 id="edit-title">编辑并作为新消息发送</h2><textarea id="edit-text" aria-label="新消息内容" rows="5" required></textarea><p id="edit-status" role="status"></p><div class="actions"><button type="button" id="cancel-edit">取消</button><button type="submit">发送新消息</button></div></form></dialog>
+  <dialog id="conversation-search" aria-labelledby="search-title"><form method="dialog" class="dialog-head"><h2 id="search-title">搜索当前对话</h2><button aria-label="关闭搜索">×</button></form><input id="search-query" type="search" aria-label="作者或消息内容" placeholder="作者或消息内容"><p id="search-status" role="status"></p><div id="search-results"></div></dialog>
+  <dialog id="preferences" aria-labelledby="settings-title"><form method="dialog" class="dialog-head"><h2 id="settings-title">设置</h2><button id="settings-back" type="button" hidden>‹ 分类</button><button aria-label="关闭设置">返回聊天</button></form>
+    <div class="settings-layout"><nav class="settings-nav" aria-label="设置分类">
+      <input id="settings-search" type="search" placeholder="搜索设置" aria-label="搜索设置">
+      <section class="settings-group" aria-label="应用"><h3>应用</h3>
+        <button data-category="chat" data-keywords="消息 字号 快捷键" aria-controls="settings-chat">聊天</button>
+        <button data-category="appearance" data-keywords="主题 色彩 不透明度" aria-controls="settings-appearance">外观</button>
+      </section>
+      <section class="settings-group" aria-label="模型与成员"><h3>模型与成员</h3>
+        <button data-category="providers" data-keywords="接口 API 密钥 订阅 ChatGPT Magpie" aria-controls="settings-providers">供应商</button>
+        <button data-category="routes" data-keywords="模型 昵称 头像 圆桌 规则" aria-controls="settings-routes">成员与路由</button>
+        <button data-category="usage" data-keywords="token 预算 追加" aria-controls="settings-usage">对话用量</button>
+      </section>
+      <section class="settings-group" aria-label="数据与隐私"><h3>数据与隐私</h3>
+        <button data-category="history" data-keywords="删除 临时 备份 导出" aria-controls="settings-history">历史与置顶</button>
+        <button data-category="archive" data-keywords="恢复 历史" aria-controls="settings-archive">已归档的聊天</button>
+      </section>
+      <section class="settings-group" aria-label="系统"><h3>系统</h3>
+        <button data-category="advanced" data-keywords="token 上下文 默认值" aria-controls="settings-advanced">高级</button>
+        <button data-category="diagnostics" data-keywords="连接 网关" aria-controls="settings-diagnostics">诊断</button>
+      </section>
+      <p id="settings-empty" class="hint" role="status" hidden>没有匹配的设置</p>
+    </nav><div class="settings-content">
+    <section id="settings-providers" data-page>
+      <div class="settings-heading"><h3>模型供应商</h3><button id="provider-add" class="filled">添加供应商</button></div>
+      <div id="provider-browser">
+        <link rel="stylesheet" href="/providers.css">
+        <div id="provider-import">
+          <label class="import-picker"><span aria-hidden="true">↥</span>导入本机配置<input id="provider-file" type="file" accept=".toml,.json,application/json"></label>
+          <small>选择 Codex TOML 或供应商 JSON，预览后选择要导入的接口。</small>
+          <div id="provider-preview" hidden><div id="provider-candidates"></div><div class="settings-buttons"><button id="provider-commit" type="button" class="filled" disabled>导入所选供应商</button><button id="provider-dismiss" type="button">取消导入</button></div></div>
+        </div>
+        <div class="provider-tools"><input type="search" id="provider-search" aria-label="搜索供应商" placeholder="搜索名称、地址或模型"><select id="provider-filter" aria-label="筛选供应商"><option value="">全部来源</option><option value="key">API 密钥</option><option value="subscription">订阅套餐</option><option value="gateway">Magpie 网关</option><optgroup label="启用状态"><option value="on">已启用</option><option value="off">已停用</option></optgroup></select></div>
+        <div id="provider-list"></div>
+        <details id="chatgpt-plan"><summary>ChatGPT Plus / Pro · 本机账户登录</summary>
+          <p>个人本机使用。套餐模型的每轮输出预算仅为目标，实际用量可能超出。服务返回用量时按实际值记账，缺失时显示估算。</p>
+          <label>ChatGPT 账户 <select id="chatgpt-profile"></select></label>
+          <button type="button" data-action="signin" data-siwc-button>Continue with ChatGPT</button>
+          <button type="button" data-action="add">添加账户或工作区</button>
+          <button type="button" data-action="models" hidden>刷新套餐模型</button>
+          <button type="button" data-action="disconnect" hidden>断开连接</button>
+          <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">管理 ChatGPT 用量</a>
+          <p role="status"></p></details>
+        <details id="subscription-plans"><summary>直连订阅套餐与配置导入</summary></details>
+      </div>
+      <form id="provider-form" hidden autocomplete="off">
+        <h4 id="provider-editor-title"></h4>
+        <details id="codex-import"><summary>从 Codex 配置填写接口</summary>
+          <label>选择 config.toml<input id="codex-file" type="file" accept=".toml"></label>
+          <label hidden>选择接口<select id="codex-entries"></select></label>
+          <small>本机预览地址、协议和模型。请核对地址，并在下方填写该接口的密钥。</small>
+        </details>
+        <label>搜索预设<input id="provider-preset-search" type="search" placeholder="供应商名称、协议或域名"></label>
+        <label>供应商预设<select id="provider-preset"><option value="custom">自定义 API 接口</option><optgroup label="第三方中转"><option value="relay-openai">OpenAI 兼容中转 · Chat Completions</option><option value="relay-responses">OpenAI 兼容中转 · Responses</option><option value="relay-anthropic">Anthropic 兼容中转 · Messages</option></optgroup><optgroup label="官方 API 密钥"><option>OpenAI</option><option>Anthropic</option><option>DeepSeek</option><option>Qwen</option><option>Gemini</option></optgroup></select></label>
+        <label>显示名称<input id="provider-name" required></label>
+        <label>接口协议<select id="provider-protocol"><option value="openai">OpenAI Chat Completions</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></select></label>
+        <label>接口地址<input id="provider-url" type="url" placeholder="https://relay.example/api/v1" required aria-describedby="provider-url-hint"></label>
+        <small class="hint" id="provider-url-hint"></small>
+        <label>API 密钥<input id="provider-key" type="password" autocomplete="new-password" spellcheck="false"></label>
+        <label>模型 ID（每行一个）<textarea id="provider-models" rows="3" spellcheck="false"></textarea></label>
+        <button id="provider-discover" type="button" hidden>读取模型</button><div id="discovered-models"></div>
+        <label><input id="provider-enabled" type="checkbox" checked> 启用此供应商</label>
+        <div class="settings-buttons"><button class="filled" type="submit">保存供应商</button><button id="provider-cancel" type="button">取消</button><button id="provider-delete" type="button" hidden>删除供应商</button></div>
+      </form>
+      <p id="provider-status" role="status"></p><small id="key-storage"></small>
+    </section>
+    <section id="settings-diagnostics" data-page hidden></section>
+    <section id="settings-chat" data-page hidden>
+      <h3>聊天</h3><p class="hint">这些偏好立即应用到所有对话。</p>
+      <label class="setting">发送快捷键<select id="send-shortcut"><option value="enter">Enter</option><option value="modifier">Ctrl / ⌘ + Enter</option></select></label>
+      <label class="setting">消息字号<select id="chat-font"><option value="small">小</option><option value="standard">标准</option><option value="large">大</option></select></label>
+      <label class="setting">减少动态效果<select id="chat-motion"><option value="system">跟随系统</option><option value="reduce">始终减少</option></select></label>
+    </section>
+    <section id="settings-advanced" data-page hidden>
+      <h3>新对话默认值</h3><p class="hint">从下一次创建对话起生效。已有对话继续使用创建时的额度。</p>
+      <form id="chat-limits" novalidate>
+        <label class="setting">上下文窗口（token）<input id="context-tokens" type="number" min="1" max="49999" step="1" required aria-describedby="limits-guide limits-error"></label>
+        <label class="setting">单条回复上限（token）<input id="reply-tokens" type="number" min="1" max="8192" step="1" required aria-describedby="limits-guide limits-error"></label>
+        <p class="hint" id="limits-guide">上下文包括系统提示和聊天记录。两项合计最多 50,000 token。</p>
+        <p id="limits-error" role="alert"></p>
+        <div class="settings-buttons"><button class="filled" type="submit">保存新对话默认值</button><button type="button" id="reset-limits">恢复默认值</button></div>
+      </form>
+    </section>
+    <section id="settings-appearance" data-page hidden><h3>外观</h3><label class="setting"><span>界面语言</span><select id="ui-language"><option value="zh-CN">简体中文</option><option value="en">English</option></select></label><label class="setting">主题<select id="theme"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label><label class="setting">界面不透明度 <input id="opacity" type="range" min="40" max="100" step="1"><output id="opacity-value" for="opacity"></output></label></section>
+    <section id="settings-history" data-page hidden><h3>历史与置顶</h3><div id="privacy-controls"><p class="hint">聊天记录保存在这台电脑。成员通过所选供应商读取对话；当前聊天不调用搜索或工具。</p><label><input type="checkbox" id="temporary-history"> 新对话在退出软件后清除</label><h3>本对话置顶</h3><div id="pinned-messages"></div><button id="delete-history" type="button">删除当前对话…</button></div></section>
+    <section id="settings-archive" data-page hidden><h3>已归档的聊天</h3><input type="search" id="archive-search" placeholder="搜索已归档的聊天" aria-label="搜索已归档的聊天"><div id="archived-list"></div><p id="archive-status" role="status"></p></section>
+    <section id="settings-usage" data-page hidden><h3>对话用量</h3><div id="usage-dashboard"></div><h4>当前对话预算</h4><p class="hint">成员阅读前文和撰写回复都会计入用量。开始聊天时无需预估，用量接近上限时可以追加。</p><p id="usage" hidden></p><button id="renew" type="button" hidden>追加一次</button><p id="renew-status" role="status"></p></section>
+    <section id="settings-routes" data-page hidden><h3>成员与模型路由</h3><div id="route-dashboard"></div><div id="active-routes" hidden></div><h4>新对话默认席位</h4><p class="hint">为新对话的每个席位选择供应商和模型。昵称和头像也会显示在历史消息中。</p><div id="seat-list"></div><section id="room-rules" hidden></section></section><p id="save-state" role="status"></p><button id="retry-save" hidden>重试保存</button></div></div>
+  </dialog>
+  <dialog id="artifacts" aria-labelledby="artifact-heading"><h2 id="artifact-heading">作品架</h2><div id="artifact-body"></div><p id="artifact-status" role="status"></p><button id="artifact-close" type="button">关闭</button></dialog>
+  <dialog id="update-dialog" aria-labelledby="update-title"><form method="dialog"><h2 id="update-title">织雀有新版本</h2><p id="update-description"></p><div class="actions"><button autofocus>稍后提醒</button><a id="update-link" target="_blank" rel="noopener noreferrer">前往 GitHub 下载</a></div></form></dialog>
+  <dialog id="work-weather-dialog" aria-labelledby="work-weather-title"><form id="work-weather-form"><h2 id="work-weather-title">获取公开天气</h2><p id="work-weather-note">经纬度仅用于从 Open-Meteo 查询 UTC 最近三个完整日的历史天气。结果会放入草稿。</p><label class="setting"><span id="work-weather-location">地点名称</span><input name="location" placeholder="Berlin" maxlength="80" required></label><label class="setting"><span id="work-weather-latitude">纬度</span><input name="latitude" type="number" placeholder="52.52" min="-90" max="90" step="any" required></label><label class="setting"><span id="work-weather-longitude">经度</span><input name="longitude" type="number" placeholder="13.41" min="-180" max="180" step="any" required></label><p id="work-weather-status" role="status"></p><div class="actions"><button type="button" id="work-weather-cancel">取消</button><button type="submit" id="work-weather-load">查询天气</button></div></form></dialog>
+  <dialog id="work-result-preview" aria-labelledby="work-result-preview-title"><form method="dialog"><h2 id="work-result-preview-title"></h2><pre id="work-result-preview-text"></pre><div class="actions"><button id="work-preview-close">关闭</button></div></form></dialog>
+<script defer src="/work-results.js"></script>
+<script defer src="/work-search.js"></script>
+<script defer src="/work-discuss.js"></script>
+</body></html>

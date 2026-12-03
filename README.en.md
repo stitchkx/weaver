@@ -1,0 +1,46 @@
+# Weaver
+
+[![Latest release](https://img.shields.io/github/v/release/stitchkx/weaver)](https://github.com/stitchkx/weaver/releases/latest) [![Windows downloads](https://img.shields.io/badge/Windows-x64-2563eb)](https://github.com/stitchkx/weaver/releases/latest) [![License](https://img.shields.io/badge/License-PolyForm%20Noncommercial-5865f2)](LICENSE.md)
+
+English · [简体中文](README.md) · [Security](SECURITY.md)
+
+**A local Windows workspace for conversations with multiple AI models and file changes you can review before applying.**
+
+| Mode | What you can do |
+| --- | --- |
+| **Chat** | Talk with multiple models in a shared conversation. Mention a specific model, mute a participant, or resume a previous chat. |
+| **Work** | Group threads by local project, pin conversations, and set a default project. Ask models for proposals, compare file changes, and preview or download the files you approve. |
+
+## Get started
+
+1. Download the Windows x64 desktop ZIP from [GitHub Releases](https://github.com/stitchkx/weaver/releases). Extract the whole folder and launch `Roundtable.exe`. Weaver uses the Microsoft Edge WebView2 runtime.
+2. From **Settings → Appearance**, choose **English** or **简体中文**. Some advanced panels and provider errors may still appear in Chinese. User content and model replies keep their original language.
+3. Connect a model. Start [Magpie](https://github.com/yetone/magpie) on the same computer or configure a provider under **Settings → Providers**. By default, Weaver checks for a Magpie-compatible gateway at `127.0.0.1:3425`. If the gateway uses another port, set it in the Magpie settings panel. Installing Magpie and signing in are separate steps. Weaver does not import its account files.
+4. To work with files, switch to **Work**, add a project folder, and pick one to three models. The menu above the composer can save that folder as the default. The permissions menu offers **Read only** and **Confirm writes**. In the latter mode, select a proposal, review its diff, and approve it to write the file.
+
+### Try a weather workbook
+
+In a test project, choose **Reference files → Fetch weather to draft**, then enter a public location and coordinates, such as Berlin (`52.52`, `13.41`). Weaver queries the last three complete UTC dates and adds sourced historical data to a draft. Review and send the draft to your chosen model. After you approve `weather-report.xlsx`, use **Preview** or **Download** in the conversation. Weather data is supplied by [Open-Meteo](https://open-meteo.com/en/docs/historical-weather-api).
+
+## Your data and model accounts
+
+Weaver ships without API keys, subscription sessions, chat history, or workspace files. Your application records are stored on your computer. Model providers receive the messages and context you send them. In Work mode, selected files supply their contents and the optional directory list supplies relative filenames. You can turn that list off under **Reference files**.
+
+The release supports the current API and verified subscription connections. Broader Claude, Cursor, and Google subscription support is planned. The app is free to download. Providers may bill independently under your account terms.
+
+## Build from source
+
+Use Python 3.13 on Windows and an isolated environment.
+
+```bat
+py -3.13 -m venv buildenv
+buildenv\Scripts\python -m pip install "pywebview>=6.2.1" pyinstaller python-pptx pypdf pywin32 "PyJWT[crypto]>=2.10.1,<3" "aiohttp>=3.14,<4"
+buildenv\Scripts\python -I scripts\build_exe.py dist
+buildenv\Scripts\python -m unittest discover -s tests
+```
+
+Visit GitHub Issues to suggest a feature or report a reproducible problem. Use a test project and remove access tokens or personal data from logs and screenshots before sharing.
+
+## License
+
+Weaver is free to use under the [PolyForm Noncommercial 1.0.0 license](LICENSE.md). See [NOTICE](NOTICE) for the required copyright notice.

@@ -1,0 +1,20 @@
+# 内部文档：负责人网站的部署细节、交接文档、私有名字清单。永远不进公开仓库
+internal/
+
+# 运行产物
+out/
+rooms/
+*.sqlite
+*.sqlite-*
+*.events.jsonl
+*.answers.json
+.env
+.env.*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+dist/
+build/
+*.egg-info/

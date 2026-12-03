@@ -1,0 +1,757 @@
+'use strict';
+
+const $ = id => document.getElementById(id);
+const input = $('message');
+const timeline = $('timeline');
+const prefsDialog = $('preferences');
+const uiLanguage = $('ui-language');
+const ui = window.weaverI18n;
+const text = ui.t;
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+const mobile = matchMedia('(max-width: 720px)');
+const defaults = [ ['🦊', '小狐'], ['🦉', '阿鸮'], ['🐋', '蓝鲸'] ];
+let preferences = {};
+let prefsReady = false;
+let models = [];
+let rooms = [];
+let selected = '';
+let room = null;
+let ready = false;
+let sending = false;
+let pendingPost = null;
+let pendingRenewal = null;
+let revision = 0;
+let rendered = [];
+let historyKey = '';
+let connectionState = 'connecting';
+
+function element(tag, text, cls) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (cls) node.className = cls;
+  return node;
+}
+function notice(message = '') {
+  $('notice').textContent = message;
+  $('notice').hidden = !message;
+}
+async function request(path, body, method = 'POST') {
+  const response = await fetch(path, body === undefined ? {} : {
+    method, headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const error = await response.json().catch(() => ({}));
+    throw new Error(error.error?.message || error.error || text('app.requestFailed', {status:response.status}));
+  }
+  return response;
+}
+async function json(path, body, method) {
+  return (await request(path, body, method)).json();
+}
+const roomPath = () => `/api/rooms/${encodeURIComponent(selected)}`;
+// 席位默认不选任何模型：每个模型都花用户自己的套餐或余额，只有用户亲手选的才能参与。
+// （以前会自动把未选择的席位填成目录里的前几个模型，用户只选一个模型时消息也会发给其他付费模型。）
+function defaultModel() {
+  return '';
+}
+function profile(index) {
+  const saved = preferences.seats?.[`s${index + 1}`] || {};
+  const [emoji, name] = defaults[index];
+  return {emoji: saved.emoji || emoji, image: saved.image, name: saved.name || name, model: saved.model ?? defaultModel(index)};
+}
+function selectedModels() {
+  return defaults.map((_, index) => profile(index).model).filter(Boolean);
+}
+function routesReady() {
+  const routes = selectedModels();
+  return prefsReady && routes.length > 0 && routes.every(route => models.includes(route));
+}
+let providerNames = new Map();
+function routeLabel(route) {
+  if (!route) return text('app.route.unselected');
+  if (route.startsWith('direct/chatgpt/')) return text('app.route.chatgpt', {model:route.split('/').slice(3).join('/')});
+  if (!route.startsWith('direct/')) return `Magpie / ${route}`;
+  const [, id, ...model] = route.split('/');
+  return `${providerNames.get(id) || id} / ${model.join('/')}`;
+}
+function appearance() {
+  const modified = preferences.sendShortcut === 'modifier';
+  $('send-shortcut').value = modified ? 'modifier' : 'enter';
+  $('shortcut-hint').textContent = text(modified ? 'app.shortcut.modifier' : 'app.shortcut.enter');
+  $('send').setAttribute('aria-keyshortcuts', modified ? 'Control+Enter Meta+Enter' : 'Enter');
+  const font = ['small','large'].includes(preferences.chatFont) ? preferences.chatFont : 'standard';
+  $('chat-font').value = document.documentElement.dataset.chatFont = font;
+  const motion = preferences.chatMotion === 'reduce' ? 'reduce' : 'system';
+  $('chat-motion').value = document.documentElement.dataset.chatMotion = motion;
+  const theme = ['dark','light'].includes(preferences.theme) ? preferences.theme : 'system';
+  const opacity = Math.min(100, Math.max(40, Number(preferences.opacity) || 94));
+  document.documentElement.dataset.dark = String(theme === 'dark' || (theme === 'system' && systemDark.matches));
+  document.documentElement.style.setProperty('--glass', `${opacity}%`);
+  $('theme').value = theme;
+  $('opacity').value = opacity;
+  $('opacity-value').textContent = `${opacity}%`;
+}
+systemDark.addEventListener('change', appearance);
+for (const [id, key] of [['send-shortcut','sendShortcut'], ['chat-font','chatFont'], ['chat-motion','chatMotion']]) {
+  $(id).onchange = () => { preferences[key] = $(id).value; appearance(); changed(); };
+}
+const roomTokens = 50000;
+const defaultLimits = {context_tokens:4000, reply_tokens:600};
+const contextField = $('context-tokens'), replyField = $('reply-tokens');
+function limitError(context, reply) {
+  if (!Number.isInteger(context) || context < 1 || context >= roomTokens) return [contextField, 'app.limits.context'];
+  if (!Number.isInteger(reply) || reply < 1 || reply > 8192) return [replyField, 'app.limits.reply'];
+  if (context + reply > roomTokens) return [contextField, 'app.limits.total'];
+  return null;
+}
+function savedLimits() {
+  const {context_tokens, reply_tokens} = preferences.newChatLimits || {};
+  return limitError(context_tokens, reply_tokens) ? defaultLimits : {context_tokens, reply_tokens};
+}
+function showLimitError(error) {
+  for (const field of [contextField, replyField]) field.setAttribute('aria-invalid', String(field === error?.[0]));
+  $('limits-error').textContent = error ? text(error[1]) : '';
+}
+function fillLimits(limits) {
+  contextField.value = limits.context_tokens;
+  replyField.value = limits.reply_tokens;
+  showLimitError(null);
+}
+$('chat-limits').oninput = () => showLimitError(limitError(contextField.valueAsNumber, replyField.valueAsNumber));
+$('chat-limits').onsubmit = event => {
+  event.preventDefault();
+  const context = contextField.valueAsNumber, reply = replyField.valueAsNumber;
+  const error = limitError(context, reply);
+  showLimitError(error);
+  if (error) { error[0].focus(); return; }
+  preferences.newChatLimits = {context_tokens:context, reply_tokens:reply};
+  changed(); void savePreferences();
+};
+$('reset-limits').onclick = () => { fillLimits(defaultLimits); $('chat-limits').requestSubmit(); };
+let saveTimer, saving = false, dirty = false;
+let lastSavedPreferences = {};
+let preferenceStatus;
+function renderPreferenceStatus() {
+  if (preferenceStatus) $('save-state').textContent = text(...preferenceStatus);
+}
+function setPreferenceStatus(key, values) {
+  preferenceStatus = [key, values];
+  renderPreferenceStatus();
+}
+function loadPreferences(saved) {
+  if (prefsReady) return;
+  preferences = saved;
+  lastSavedPreferences = structuredClone(saved);
+  prefsReady = true;
+  const language = ui.normalizeLanguage(preferences.uiLanguage);
+  if (uiLanguage) uiLanguage.value = language;
+  ui.setLanguage(language);
+  appearance();
+}
+function preferenceChanges(before, after) {
+  const changes = Object.create(null);
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (JSON.stringify(before[key]) === JSON.stringify(after[key])) continue;
+    const value = after[key];
+    const nested = value && typeof value === 'object' && !Array.isArray(value);
+    changes[key] = nested ? preferenceChanges(before[key] || {}, value) : value ?? null;
+  }
+  return changes;
+}
+function changed() {
+  dirty = true;
+  setPreferenceStatus('app.prefs.pending');
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(savePreferences, 300);
+}
+async function savePreferences() {
+  if (!dirty || saving || !prefsReady) return;
+  saving = true;
+  $('retry-save').hidden = true;
+  try {
+    while (dirty) {
+      dirty = false;
+      const draft = structuredClone(preferences);
+      await json('/api/preferences', preferenceChanges(lastSavedPreferences, draft), 'PATCH');
+      lastSavedPreferences = draft;
+    }
+    setPreferenceStatus('app.prefs.saved');
+  } catch (error) {
+    dirty = true;
+    setPreferenceStatus('app.prefs.saveFailed', {error:error.message});
+    $('retry-save').hidden = false;
+  } finally { saving = false; }
+}
+$('retry-save').onclick = savePreferences;
+prefsDialog.addEventListener('close', savePreferences);
+uiLanguage?.addEventListener('change', () => {
+  preferences.uiLanguage = ui.setLanguage(uiLanguage.value);
+  changed();
+  void savePreferences();
+});
+$('theme').onchange = () => { preferences.theme = $('theme').value; appearance(); changed(); };
+$('opacity').oninput = () => { preferences.opacity = Number($('opacity').value); appearance(); changed(); };
+function fillRouteOptions(field, model) {
+  field.replaceChildren(new Option(text('app.route.skipSeat'), ''));
+  if (model && !models.includes(model)) field.append(new Option(text('app.route.unavailable', {model:routeLabel(model)}), model));
+  for (const route of models) field.append(new Option(routeLabel(route), route));
+  field.value = model;
+}
+function seatFields() {
+  $('seat-list').replaceChildren(...defaults.map((_, index) => {
+    const row = element('div', undefined, 'seat');
+    const label = text('app.route.seat', {number:index + 1});
+    row.append(element('strong', label));
+    const values = profile(index);
+    for (const [key, title] of [['emoji','avatar'],['name','nickname'],['model','model']]) {
+      const field = element(key === 'model' ? 'select' : 'input');
+      if (key === 'model') fillRouteOptions(field, values.model);
+      else { field.maxLength = key === 'emoji' ? 24 : 40; field.placeholder = defaults[index][key === 'emoji' ? 0 : 1]; }
+      field.setAttribute('aria-label', text('app.route.seatField', {seat:label, field:text(`app.route.${title}`)}));
+      field.value = values[key];
+      field.oninput = () => {
+        const seats = preferences.seats ||= {};
+        if (key === 'model') defaults.forEach((_, i) => {
+          const seat = seats[`s${i + 1}`] ||= {};
+          seat.model ??= profile(i).model;
+        });
+        const entry = seats[`s${index + 1}`] ||= {};
+        entry[key] = field.value.trim();
+        changed();
+        if (key !== 'model') { rendered = []; timeline.replaceChildren(); }
+        render();
+      };
+      row.append(field);
+    }
+    const picker = element('input');
+    picker.type = 'file'; picker.accept = 'image/*';
+    picker.setAttribute('aria-label', text('app.route.seatField', {seat:label, field:text('app.route.localAvatar')}));
+    picker.disabled = !window.roundtableAvatar;
+    picker.onchange = async () => {
+      if (!picker.files[0]) return;
+      try {
+        const image = await window.roundtableAvatar.fromFile(picker.files[0]);
+        const seats = preferences.seats ||= {};
+        (seats[`s${index + 1}`] ||= {}).image = image;
+        changed(); rendered = []; timeline.replaceChildren(); render(); seatFields();
+      } catch (error) { preferenceStatus = undefined; $('save-state').textContent = error.message; }
+    };
+    row.append(picker);
+    if (isImage(values.image)) {
+      const remove = element('button', text('app.route.restoreAvatar'));
+      remove.onclick = () => {
+        delete preferences.seats[`s${index + 1}`].image;
+        changed(); rendered = []; timeline.replaceChildren(); render(); seatFields();
+      };
+      row.append(remove);
+    }
+    return row;
+  }));
+}
+async function openSettings(category = 'providers', browse = false) {
+  drawer(false);
+  try {
+    if (!prefsReady) loadPreferences(await json('/api/preferences'));
+    appearance(); fillLimits(savedLimits()); seatFields(); prefsDialog.showModal(); showCategory(category);
+    window.roundtableLibrary.openSettings(browse);
+  } catch (error) { notice(text('app.prefs.openFailed', {error:error.message})); }
+}
+$('settings').onclick = () => openSettings('providers', true);
+$('configure-routes').onclick = () => openSettings(models.length ? 'routes' : 'providers');
+$('members').onclick = $('seat-settings').onclick = () => openSettings('routes');
+function drawer(open) {
+  document.body.classList.toggle('drawer', open);
+  $('shade').hidden = !open;
+  $('menu').setAttribute('aria-expanded', String(open));
+  if (mobile.matches) {
+    document.querySelector('main').inert = open;
+    if (open) $('new-chat').focus();
+    else if ($('sidebar').contains(document.activeElement)) $('menu').focus();
+  } else document.querySelector('main').inert = false;
+}
+$('menu').onclick = () => drawer(true);
+$('shade').onclick = () => drawer(false);
+mobile.addEventListener('change', () => drawer(false));
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && !$('shade').hidden) drawer(false); });
+
+function historyList() {
+  const query = $('history-search').value.trim().toLocaleLowerCase();
+  const visible = rooms.filter(item => !item.user_archived && item.topic.toLocaleLowerCase().includes(query));
+  const key = JSON.stringify([ui.language, selected, visible, query]);
+  window.roundtableLibrary?.renderArchive();
+  if (key === historyKey) return;
+  historyKey = key;
+  const nodes = visible.map(item => {
+    const button = element('button', item.topic);
+    button.title = item.topic;
+    button.setAttribute('aria-current', String(String(item.id) === selected));
+    button.onclick = () => openRoom(String(item.id));
+        const row = element('div', undefined, 'history-row');
+        row.append(button);
+        window.roundtableLibrary?.addMenu(row, item);
+        return row;
+  });
+  $('history').replaceChildren(...(nodes.length ? nodes : [element('p', text(query ? 'app.history.noMatches' : 'app.history.empty'), 'history-empty')]));
+}
+$('history-search').addEventListener('input', historyList);
+function identity(author, seatId) {
+  const seat = room?.seats?.find(s => s.id === seatId || s.id === author || s.label === author);
+  const position = defaults.findIndex((_, i) => seat?.id === `s${i + 1}`);
+  const index = preferences.roomSeatOrder?.[room?.id]?.[position] ?? position;
+  if (index < 0) return {name: author || text('app.chat.member'), emoji: '💬'};
+  const modelName = seat.display_name || seat.label;
+  const nickname = preferences.seats?.[`s${index + 1}`]?.name;
+  return {...profile(index), name: nickname ? `${modelName}（${nickname}）` : modelName};
+}
+function isImage(value) { return typeof value === 'string' && window.roundtableAvatar?.isImage(value); }
+function avatarNode(speaker) {
+  if (!isImage(speaker.image)) return element('span', speaker.emoji, 'avatar');
+  const image = element('img', undefined, 'avatar'); image.alt = ''; image.src = speaker.image;
+  return image;
+}
+function actionButton(label, handler, cls) {
+  const button = element('button', label, cls);
+  button.type = 'button';
+  button.onclick = handler;
+  return button;
+}
+function activeChat() { return room?.mode === 'chat' && !room.archived && room.phase !== 'closed'; }
+function insertDraft(text) {
+  if (!activeChat()) return;
+  input.setRangeText(text, input.selectionStart, input.selectionEnd, 'end');
+  input.dispatchEvent(new Event('input'));
+  input.focus();
+}
+function jumpTo(node) {
+  if (!node?.isConnected) return;
+  const details = node.querySelector('details');
+  if (details) details.open = true;
+  node.tabIndex = -1;
+  node.focus({preventScroll:true});
+  node.scrollIntoView({block:'center'});
+}
+function linkSources(bubble, packetCount) {
+  const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT);
+  const texts = [];
+  while (walker.nextNode()) texts.push(walker.currentNode);
+  for (const node of texts) {
+    if (node.parentElement.closest('code, pre, a, button')) continue;
+    const value = node.data, parts = [];
+    let end = 0;
+    for (const match of value.matchAll(/\[([1-9]\d*)\]/g)) {
+      if (Number(match[1]) > packetCount) continue;
+      const button = actionButton(match[0], () => jumpTo($(`packet-${match[1]}`)), 'source-jump');
+      button.setAttribute('aria-label', text('app.chat.source', {number:match[1]}));
+      parts.push(value.slice(end, match.index), button);
+      end = match.index + match[0].length;
+    }
+    if (end) node.replaceWith(...parts, value.slice(end));
+  }
+}
+function messageNode(message, packet) {
+  const content = message.display_text ?? message.text;
+  if (room?.mode === 'import') return window.roundtableImports.messageNode(message);
+  if (message.kind === 'system') {
+    const node = element('li', content, 'event');
+    linkSources(node, packet);
+    if (message.tag === 'summary') window.roundtableLibrary?.actions(node, message, room);
+    return node;
+  }
+  const human = message.kind === 'human' || message.kind === 'user';
+  const speaker = human ? {name:text('app.chat.user'),emoji:'👤'} : identity(message.author, message.seat_id);
+  const node = element('li', undefined, human ? 'message human' : 'message');
+  const avatar = avatarNode(speaker);
+  avatar.setAttribute('aria-hidden','true');
+  const copy = element('div', undefined, 'copy');
+  const summary = message.tag === 'summary';
+  copy.append(element('div', [speaker.name, summary ? text('app.chat.summary') : message.tag].filter(Boolean).join(' · '), 'author'));
+  if (!summary) { node.id = `packet-${packet}`; node.dataset.packet = packet; }
+  const bubble = human ? element('p', content) : (window.roundtableMarkdown?.render(content) ?? element('div', content));
+  bubble.classList.add('bubble');
+  if (!human) linkSources(bubble, summary ? packet : packet - 1);
+  if (['blind','盲答'].includes(message.tag)) {
+    const details = element('details');
+    details.append(element('summary', text('app.chat.openBlind')), bubble); copy.append(details);
+  } else copy.append(bubble);
+  const actions = element('div', undefined, 'message-actions');
+  actions.append(actionButton(text('app.chat.copy'), async () => {
+    try { await navigator.clipboard.writeText(content); notice(text('app.chat.copied')); }
+    catch { notice(text('app.chat.copyFailed')); }
+  }));
+  if (activeChat()) {
+    actions.append(actionButton(text('app.chat.quote'), () => {
+      const quote = content.split('\n').map(line => `> ${line}`).join('\n');
+      insertDraft(`${input.selectionStart ? '\n' : ''}> ${speaker.name}\n${quote}\n\n`);
+    }));
+    if (human) actions.append(actionButton(text('app.chat.editResend'), () => {
+      if (sending || !activeChat()) return;
+      $('edit-text').value = content;
+      $('edit-status').textContent = '';
+      $('edit-message').showModal();
+      $('edit-text').focus();
+    }));
+  }
+  if (message.kind === 'ai' && !room.temporary) {
+    const index = room.messages.indexOf(message);
+    node.dataset.artifactSource = index;
+    actions.append(actionButton(text('app.chat.saveArtifact'), () => window.roundtableArtifacts.save(room.id, index)));
+  }
+  copy.append(actions);
+  node.append(avatar, copy);
+  window.roundtableLibrary?.actions(copy, message, room);
+  return node;
+}
+const tools = $('group-tools');
+let pendingAction = null;
+async function postAction(command, label) {
+  if (!activeChat() || sending || !command) return false;
+  if (command === '/stop' && !window.confirm(text('app.chat.confirmStop'))) return false;
+  if (/^\/(续|renew)\s+\d+$/.test(command) && !window.confirm(text('app.chat.confirmCommand', {command}))) return false;
+  if (pendingAction?.text !== command || pendingAction.id !== selected) {
+    pendingAction = {text:command, id:selected, key:crypto.randomUUID().replaceAll('-', '')};
+  }
+  tools.open = false;
+  sending = true; revision++; notice(); render();
+  try {
+    const previous = room.messages.length;
+    room = await json(`${roomPath()}/post`, {text:command, client_id:pendingAction.key});
+    pendingAction = null;
+    const result = room.messages.slice(previous).findLast(m => m.kind === 'system');
+    notice(result?.display_text ?? result?.text ?? (label ? text('app.chat.actionSent', {label}) : text('app.chat.sent')));
+    return true;
+  } catch (error) {
+    notice(error.message);
+    $('edit-status').textContent = error.message;
+    return false;
+  } finally { sending = false; revision++; render(); void refresh(); }
+}
+$('cancel-edit').onclick = () => $('edit-message').close();
+$('edit-form').onsubmit = async event => {
+  event.preventDefault();
+  const field = $('edit-text');
+  if (sending || !field.value.trim()) return;
+  field.readOnly = true;
+  try { if (await postAction(field.value.trim())) $('edit-message').close(); }
+  finally { field.readOnly = false; }
+};
+function renderDiscussionCommands() {
+  const commands = [
+    ['discussion', [['pause','/pause'],['resume','/resume'],['summary','/summary'],['stop','/stop']]],
+    ['style', [['concise','/style concise'],['detailed','/style detailed']]],
+    ['mode', [['chat','/mode chat'],['brainstorm','/mode brainstorm'],['review','/mode review'],['debate','/mode debate']]],
+    ['turnSize', [1,2,3,4].map(n => [String(n), `/pace ${n}`])],
+  ];
+  $('discussion-commands').replaceChildren(...commands.map(([title, entries]) => {
+    const row = element('div', undefined, 'tool-row');
+    row.append(element('span', text(`app.tools.${title}`)));
+    for (const [key, command] of entries) {
+      const label = command.startsWith('/pace ') ? key : text(`app.tools.${key}`);
+      const button = actionButton(label, () => postAction(command, label));
+      button.title = command;
+      row.append(button);
+    }
+    return row;
+  }));
+}
+renderDiscussionCommands();
+const mentionChooser = roundtableMentions.attach(input, $('mention-list'), $('mention-status'), () => {
+  if (!selected) return roundtableMentions.draftNames(selectedModels());
+  return room && !room.archived ? room.seats.map(seat => seat.display_name || seat.label) : [];
+});
+let membersKey = '';
+function renderTools() {
+  $('retry-reply').hidden = !activeChat() || !room.can_retry || !!room.thinking;
+  $('retry-reply').disabled = sending;
+  window.roundtableBackup?.render();
+  tools.hidden = !activeChat();
+  if (tools.hidden) tools.open = false;
+  const names = (room?.seats || []).map(seat => seat.display_name || seat.label);
+  const key = JSON.stringify([ui.language, names]);
+  if (key !== membersKey) {
+    membersKey = key;
+    $('mention-members').replaceChildren(element('span', text('app.chat.mention')), ...names.map(name => actionButton(`@${name}`, () => {
+      tools.open = false;
+      const prefix = input.value.slice(0, input.selectionStart);
+      insertDraft(`${prefix && !/\s$/.test(prefix) ? ' ' : ''}@${name} `);
+    })));
+  }
+  for (const button of tools.querySelectorAll('button')) {
+    button.disabled = sending;
+    const [command, value] = button.title.split(' ');
+    const state = room?.[`chat_${command.slice(1)}`];
+    if (value && state != null) button.setAttribute('aria-pressed', String(String(state) === value));
+    else button.removeAttribute('aria-pressed');
+    if (typeof room?.chat_paused === 'boolean' && command === '/resume') button.disabled ||= !room.chat_paused;
+    if (typeof room?.chat_paused === 'boolean' && command === '/pause') button.disabled ||= room.chat_paused && !room.thinking;
+  }
+}
+tools.addEventListener('toggle', () => { if (tools.open) showEmoji(false); });
+$('retry-reply').onclick = () => postAction('/retry', text('app.chat.retry'));
+function closeTools() { tools.open = false; tools.querySelector('summary').focus(); }
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && tools.open) closeTools(); });
+document.addEventListener('pointerdown', event => { if (tools.open && !tools.contains(event.target)) tools.open = false; });
+function searchMessages() {
+  const query = $('search-query').value.trim().toLocaleLowerCase();
+  const results = [];
+  if (query) for (const node of timeline.children) {
+    const author = node.querySelector('.author')?.textContent || text('app.chat.searchRoom');
+    const content = node.dataset.searchText;
+    if (!`${author}\n${content}`.toLocaleLowerCase().includes(query)) continue;
+    const index = Math.max(0, content.toLocaleLowerCase().indexOf(query) - 20);
+    results.push(actionButton(`${author} · ${index ? '…' : ''}${content.slice(index, index + 100)}`, () => {
+      $('conversation-search').close(); jumpTo(node);
+    }));
+  }
+  $('search-results').replaceChildren(...results);
+  $('search-status').textContent = query ? text('app.chat.searchFound', {count:results.length}) : '';
+}
+$('search-toggle').onclick = () => {
+  $('conversation-search').showModal(); searchMessages(); $('search-query').focus(); $('search-query').select();
+};
+$('search-query').oninput = searchMessages;
+const renewalSize = 50000;
+function renderUsage() {
+  const known = Number.isFinite(room?.spent) && room.limit > 0;
+  $('usage').hidden = !known;
+  const ratio = known ? room.spent / room.limit : 0;
+  if (known) {
+    const percent = new Intl.NumberFormat(ui.language, {style:'percent', maximumFractionDigits:1}).format(ratio);
+    $('usage').textContent = text('app.usage.current', {percent});
+  }
+  $('renew').hidden = !known || room.archived || ratio < (room.converge_at ?? 0.8);
+  $('renew').disabled = sending;
+}
+$('renew').onclick = async () => {
+  if (sending || $('renew').hidden || !window.confirm(text('app.usage.confirm', {topic:room.topic}))) return;
+  sending = true; revision++; render();
+  try {
+    const payload = {text:`/续 ${renewalSize}`};
+    if (room.mode === 'chat') {
+      pendingRenewal ||= crypto.randomUUID().replaceAll('-', '');
+      payload.client_id = pendingRenewal;
+    }
+    const before = room.limit;
+    room = await json(`${roomPath()}/post`, payload);
+    pendingRenewal = null;
+    $('renew-status').textContent = room.limit > before ? text('app.usage.renewed') : (room.messages.at(-1)?.text || text('app.usage.check'));
+  } catch (error) { $('renew-status').textContent = error.message; }
+  finally { sending = false; revision++; render(); refresh(); }
+};
+function render() {
+  renderUsage(); renderTools(); mentionChooser.refresh();
+  window.roundtableImports?.render();
+  window.renderRoomRules?.(room);
+  window.weaverActivity?.render();
+  $('search-toggle').hidden = !room;
+  const scroll = $('scroll');
+  const follow = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 70;
+  $('room-title').textContent = room?.topic || text(selected ? 'app.chat.loading' : 'app.chat.new');
+  $('room-title').title = $('room-title').textContent;
+  $('welcome').hidden = !!selected;
+  $('route-hint').hidden = !ready || routesReady();
+  $('active-routes').textContent = room?.seats?.length ? text('app.route.current', {
+    models:room.seats.map(seat => routeLabel(seat.model)).join(ui.language === 'zh-CN' ? '、' : ', '),
+  }) : '';
+  $('members').replaceChildren(...defaults.map((_, i) => profile(i)).filter(seat => seat.model).map(avatarNode), element('span', text('app.chat.members')));
+  $('export').hidden = !room;
+  $('archived-state').hidden = !room?.archived;
+
+  $('composer').hidden = !!room?.archived;
+  $('send').disabled = !ready || sending || (selected ? !room : !routesReady()) || !input.value.trim();
+  const allMessages = room?.messages || [];
+  const messages = room?.mode === 'chat' ? allMessages.filter(m => !(m.kind === 'system' && m.tag === 'topic')) : allMessages;
+  const keys = messages.map(m => JSON.stringify([ui.language, activeChat(), m]));
+  let common = 0;
+  while (common < keys.length && keys[common] === rendered[common]) common++;
+  while (timeline.childElementCount > common) timeline.lastElementChild.remove();
+  let packet = 0;
+  for (const [index, message] of messages.entries()) {
+    if (['human', 'user', 'ai'].includes(message.kind) && message.tag !== 'summary') packet++;
+    if (index < common) continue;
+    const node = messageNode(message, packet);
+    node.dataset.searchText = message.display_text ?? message.text;
+    timeline.append(node);
+  }
+  if ($('conversation-search').open && (common !== keys.length || common !== rendered.length)) searchMessages();
+  rendered = keys;
+  const thinking = room?.thinking;
+  $('reply-wait').hidden = !thinking || room.archived;
+  if (thinking) $('thinker').textContent = text('app.chat.typing', {name:identity(thinking).name});
+  if (follow) scroll.scrollTop = scroll.scrollHeight;
+  historyList();
+}
+function select(id) {
+  pendingAction = null; tools.open = false; showEmoji(false);
+  $('conversation-search').close(); $('edit-message').close();
+  $('search-query').value = ''; $('search-results').replaceChildren(); $('edit-text').value = '';
+  pendingRenewal = null; $('renew-status').textContent = '';
+  if (id !== selected) pendingPost = null;
+  revision++; selected = id; room = null;
+  input.value = ''; rendered = []; timeline.replaceChildren(); notice(); drawer(false); render();
+}
+async function openRoom(id) {
+  if (sending) return;
+  select(id);
+  const version = revision;
+  try {
+    const result = await json(roomPath());
+    if (revision === version) { room = result; render(); $('scroll').scrollTop = $('scroll').scrollHeight; }
+  } catch (error) { if (revision === version) notice(error.message); }
+}
+$('new-chat').onclick = () => { if (!sending) { select(''); input.focus(); } };
+input.oninput = () => {
+  if (pendingPost && pendingPost.draft !== input.value) pendingPost = null;
+  $('send').disabled = !ready || sending || (selected ? !room : !routesReady()) || !input.value.trim();
+};
+function showEmoji(open) {
+  $('emoji-palette').hidden = !open;
+  $('emoji-toggle').setAttribute('aria-expanded', String(open));
+}
+function renderEmojiPalette() {
+  const symbols = [['👍','agree'], ['💡','idea'], ['🤔','think'], ['✅','confirm'], ['📌','pin'], ['🎉','celebrate'], ['👀','watch'], ['🙌','support']];
+  $('emoji-palette').replaceChildren(...symbols.map(([symbol, label]) => {
+    const button = element('button', symbol);
+    button.type = 'button'; button.setAttribute('aria-label', text(`app.emoji.${label}`));
+    button.onclick = () => {
+      input.setRangeText(symbol, input.selectionStart, input.selectionEnd, 'end');
+      showEmoji(false); input.focus(); input.dispatchEvent(new Event('input'));
+    };
+    return button;
+  }));
+}
+renderEmojiPalette();
+$('emoji-toggle').onclick = () => {
+  showEmoji($('emoji-palette').hidden);
+  if (!$('emoji-palette').hidden) $('emoji-palette').firstElementChild.focus();
+};
+$('composer').addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !$('emoji-palette').hidden) { showEmoji(false); $('emoji-toggle').focus(); }
+});
+input.onkeydown = event => {
+  if (mentionChooser.keydown(event)) return;
+  const modified = event.ctrlKey || event.metaKey;
+  if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.isComposing && event.keyCode !== 229 &&
+      modified === (preferences.sendShortcut === 'modifier')) {
+    event.preventDefault(); if (!$('send').disabled) $('composer').requestSubmit();
+  }
+};
+$('composer').onsubmit = async event => {
+  event.preventDefault();
+  const draft = input.value, message = draft.trim();
+  if (!message || $('send').disabled || room?.archived) return;
+  if (room && /^\/(续|renew)\s+\d+$/.test(message) && !window.confirm(text('app.chat.confirmCommand', {command:message}))) return;
+  sending = true; revision++; notice(); render();
+  try {
+    if (!selected) {
+      const topic = Array.from(message).slice(0, 4000).join('');
+      const seats = defaults.map((_, index) => ({index, model: profile(index).model})).filter(seat => seat.model);
+      const created = await json('/api/rooms', {mode:'chat', topic, models:seats.map(seat => seat.model),
+        room_tokens:roomTokens, ...savedLimits(), converge_at:0.8, max_rounds:4, blind:false});
+      selected = String(created.id);
+      if (seats.some((seat, position) => seat.index !== position)) {
+        (preferences.roomSeatOrder ||= {})[selected] = seats.map(seat => seat.index);
+        changed();
+      }
+      room = created.messages ? created : {id:selected, topic, mode:'chat', messages:[], seats:[]};
+      rooms = [{id:selected, topic}, ...rooms.filter(item => String(item.id) !== selected)]; render();
+    }
+    const payload = {text:message};
+    if (room.mode === 'chat') {
+      if (pendingPost?.id !== selected || pendingPost.draft !== draft) {
+        pendingPost = {id:selected, draft, key:crypto.randomUUID().replaceAll('-', '')};
+      }
+      payload.client_id = pendingPost.key;
+    }
+    room = await json(`${roomPath()}/post`, payload);
+    pendingPost = null;
+    if (input.value === draft) input.value = '';
+    $('scroll').scrollTop = $('scroll').scrollHeight;
+  } catch (error) { notice(error.message); }
+  finally { revision++; sending = false; render(); refresh(); }
+};
+$('export').onclick = async () => {
+  const id = selected;
+  try {
+    const response = await request(`${roomPath()}/export`);
+    const url = URL.createObjectURL(await response.blob());
+    const link = element('a'); link.href = url; link.download = `织雀-${id}.md`;
+    document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000);
+  } catch (error) { notice(error.message); }
+};
+let refreshing = false, pending = false;
+async function refresh() {
+  if (!ready || sending) return;
+  if (refreshing) { pending = true; return; }
+  refreshing = true;
+  const version = revision;
+  try {
+    const [history, snapshot] = await Promise.allSettled([json('/api/rooms'), selected ? json(roomPath()) : null]);
+    if (version !== revision) return;
+    if (history.status === 'fulfilled') {
+      rooms = history.value.rooms;
+      if (selected && snapshot.status === 'rejected' && !rooms.some(item => item.id === selected)) {
+        select(''); prefsDialog.close(); notice(text('app.chat.deleted')); return;
+      }
+    }
+    if (snapshot.status === 'fulfilled' && snapshot.value) room = snapshot.value;
+    render();
+  } finally {
+    refreshing = false;
+    if (pending) { pending = false; void refresh(); }
+  }
+}
+function renderConnection() {
+  $('connection').textContent = text(`app.connection.${connectionState}`);
+  $('connection').classList.toggle('online', connectionState === 'online');
+}
+function connect() {
+  const url = new URL('/ws', location.href); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const socket = new WebSocket(url);
+  socket.onopen = () => { connectionState = 'online'; renderConnection(); refresh(); };
+  socket.onmessage = () => refresh();
+  socket.onerror = () => socket.close();
+  socket.onclose = () => { connectionState = 'polling'; renderConnection(); setTimeout(connect, 3000); };
+}
+const shownVersions = new Set();
+async function checkUpdate() {
+  if (!ready || document.querySelector('dialog[open]')) return;
+  try {
+    const {update} = await json('/api/updates');
+    if (!update || shownVersions.has(update.version) || document.querySelector('dialog[open]')) return;
+    $('update-description').textContent = text('app.update.description', {version:update.version});
+    $('update-link').href = update.url; $('update-dialog').showModal(); shownVersions.add(update.version);
+  } catch { /* Release lookup is independent of local chat. */ }
+}
+async function start() {
+  appearance(); renderConnection(); render();
+  try {
+    const hash = new URLSearchParams(location.hash.slice(1));
+    if (hash.has('token')) {
+      try { await json('/api/session', {token:hash.get('token')}); }
+      catch (error) { if (!(await fetch('/api/rooms')).ok) throw error; }
+      history.replaceState(null,'',location.pathname + location.search);
+    }
+    const [catalog, historyResult] = await Promise.allSettled([
+      json('/api/models'), json('/api/rooms'), json('/api/preferences').then(loadPreferences),
+    ]);
+    if (historyResult.status === 'fulfilled') rooms = historyResult.value.rooms;
+    if (catalog.status === 'fulfilled') models = catalog.value.models;
+
+    if (catalog.status === 'rejected' && historyResult.status === 'rejected') throw historyResult.reason;
+    ready = true; render(); connect();
+    await window.roundtableArtifacts?.follow(location.hash);
+    setInterval(() => { if (!document.hidden && (connectionState !== 'online' || room?.thinking)) refresh(); }, 2000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+    void checkUpdate(); setInterval(checkUpdate, 3600000);
+  } catch (error) { connectionState = 'failed'; renderConnection(); notice(error.message); }
+}
+window.addEventListener('weaver:languagechange', () => {
+  appearance(); renderConnection(); renderPreferenceStatus(); renderDiscussionCommands(); renderEmojiPalette();
+  if (prefsDialog.open) {
+    seatFields();
+    if ($('limits-error').textContent) showLimitError(limitError(contextField.valueAsNumber, replyField.valueAsNumber));
+    $('settings-search').dispatchEvent(new Event('input'));
+  }
+  render();
+});
+void start();

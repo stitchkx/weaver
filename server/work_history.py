@@ -1,0 +1,162 @@
+"""Workspace history and the project registry, protected by current-user DPAPI."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import tempfile
+
+from .provider_keys import transform
+
+
+def workspace_binding(canonical, stat):
+    identity = f'{os.path.normcase(str(canonical))}\n{stat.st_dev}:{stat.st_ino}'
+    return hashlib.sha256(identity.encode()).digest()
+
+
+def thread_record(job):
+    first = (job.get('turns') or [job])[0]
+    return dict(id=job.get('thread_id', job['id']), title=first['task'].strip().splitlines()[0][:80])
+
+
+class _ProtectedRecords:
+    def __init__(self, binding):
+        self.binding = binding
+        self.memory = {}
+
+    def _write(self, path, value):
+        raw = json.dumps(value, ensure_ascii=False, allow_nan=False).encode()
+        if len(raw) > 8 * 1024 * 1024:
+            raise ValueError('工作对话超过保存上限。')
+        if os.name != 'nt':
+            self.memory[path] = raw
+            return
+        path.parent.mkdir(exist_ok=True, parents=True)
+        sealed = transform(raw, self.binding, decrypt=False)
+        tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+        try:
+            with tmp:
+                tmp.write(sealed)
+                tmp.flush()
+                os.fsync(tmp.fileno())
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+
+    def _read(self, path):
+        if os.name != 'nt':
+            return json.loads(self.memory[path]) if path in self.memory else None
+        if not path.exists():
+            return None
+        if path.stat().st_size > 9 * 1024 * 1024:
+            raise ValueError('工作记录过大。')
+        return json.loads(transform(path.read_bytes(), self.binding, decrypt=True))
+
+
+class WorkProjects(_ProtectedRecords):
+    def __init__(self, directory):
+        super().__init__(b'weaver/work-projects/v1')
+        self.directory = Path(directory)
+        self.file = self.directory / 'work-projects.dpapi'
+        self.default_file = self.directory / 'work-default-project.dpapi'
+        self.memory_histories = {}
+
+    def records(self):
+        return self._read(self.file) or {}
+
+    def default_project(self):
+        return self._read(self.default_file)
+
+    def set_default_project(self, project_id):
+        self._write(self.default_file, project_id)
+
+    def register(self, root, binding):
+        records = self.records()
+        binding = binding.hex()
+        for project_id, project in records.items():
+            if project['binding'] == binding:
+                return project_id, project
+        project_id = secrets.token_hex(16)
+        project = dict(root=str(root), name=root.name or str(root), binding=binding, pins=[])
+        records[project_id] = project
+        self._write(self.file, records)
+        return project_id, project
+
+    def history(self, project):
+        binding = bytes.fromhex(project['binding'])
+        if os.name == 'nt':
+            return WorkHistory(self.directory, binding=binding)
+        if binding not in self.memory_histories:
+            self.memory_histories[binding] = WorkHistory(self.directory, binding=binding)
+        return self.memory_histories[binding]
+
+    def set_pin(self, project_id, thread_id, pinned):
+        records = self.records()
+        pins = records[project_id]['pins']
+        if pinned != (thread_id in pins):
+            if pinned:
+                pins.append(thread_id)
+            else:
+                pins.remove(thread_id)
+            self._write(self.file, records)
+
+
+class WorkHistory(_ProtectedRecords):
+    def __init__(self, directory, root=None, *, binding=None):
+        if binding is None:
+            canonical = Path(root).resolve(strict=True)
+            binding = workspace_binding(canonical, canonical.stat())
+        super().__init__(binding)
+        self.directory = Path(directory) / 'work-history'
+        self.file = self.directory / (binding.hex() + '.dpapi')
+        self.archive = self.directory / binding.hex()
+
+    def save(self, job):
+        self._write(self.file, job)
+        return os.name == 'nt'
+
+    def threads(self):
+        return self._read(self.archive / 'index.dpapi') or []
+
+    def remember(self, job, pins=()):
+        if not job:
+            return
+        record = thread_record(job)
+        tid = record['id']
+        if not re.fullmatch('[a-f0-9]{32}', tid):
+            raise ValueError('工作对话标识无效。')
+        rows = self.threads()
+        path = self.archive / (tid + '.dpapi')
+        self._write(path, job)
+        rows = [record] + [r for r in rows if r['id'] != tid]
+        keep = rows[:24] + [row for row in rows[24:] if row['id'] in pins]
+        self._write(self.archive / 'index.dpapi', keep)
+        for old in rows[24:]:
+            if old['id'] in pins:
+                continue
+            obsolete = self.archive / (old['id'] + '.dpapi')
+            if os.name == 'nt':
+                obsolete.unlink(missing_ok=True)
+            else:
+                self.memory.pop(obsolete, None)
+
+    def load(self, workspace_id, thread_id=None):
+        if thread_id is None:
+            path = self.file
+        else:
+            if not isinstance(thread_id, str) or not re.fullmatch('[a-f0-9]{32}', thread_id):
+                raise ValueError('工作对话标识无效。')
+            path = self.archive / (thread_id + '.dpapi')
+        job = self._read(path)
+        if not job:
+            return None
+        job['workspace_id'] = workspace_id
+        job['restored'] = True
+        if job['status'] in ('running', 'cancelling'):
+            job['status'] = 'interrupted'
+            job['decision'] = None
+            for row in job['calls']:
+                if row['status'] in ('running', 'queued'):
+                    row.update(status='interrupted', error='上次退出时任务尚未完成。')
+        return job

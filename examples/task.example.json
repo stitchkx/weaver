@@ -1,0 +1,47 @@
+{
+  "task_id": "example.metric_compare",
+  "question": "一个视频指标：每分钟剪辑次数 = 镜头数 / 时长（分钟）。镜头是自动切分的，在很暗的画面上切分算法会失效，此时会退回到等分切分。\n请回答：这个指标能不能直接拿来跨集比较？",
+  "rubric": "看不出来的字段填 null，不要猜。",
+  "schema_json": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "comparable",
+      "main_risk",
+      "note"
+    ],
+    "properties": {
+      "comparable": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "能",
+          "不能",
+          "分层后能",
+          null
+        ]
+      },
+      "main_risk": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "enum": [
+          "切分算法不同",
+          "时长差异",
+          "样本太少",
+          "其他",
+          null
+        ]
+      },
+      "note": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    }
+  }
+}

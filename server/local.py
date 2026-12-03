@@ -1,0 +1,938 @@
+"""仅监听 IPv4 回环地址的 M2 服务。"""
+
+from __future__ import annotations
+
+import asyncio
+import hmac
+import http.client
+import json
+import re
+import secrets
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from functools import partial
+from pathlib import Path
+
+from aiohttp import WSMsgType, web
+
+from agent_roundtable.budget import BudgetConfig
+from agent_roundtable.chat import ChatRoom, ChatTurn
+from agent_roundtable.room import OPEN, Room, RoomConfig
+from agent_roundtable.seats import GatewaySeat, SeatError
+from agent_roundtable.tokens import estimate_messages
+from web import asset
+
+from .intent_assist import register as register_intent_assist
+from .artifacts import register_artifacts
+from .work_mode import register as register_work_mode
+from .diagnostics import RecentCalls
+from .usage import UsageLedger
+from .direct import DirectSeat, discover, probe
+from .providers import Providers, ProviderError
+from .chatgpt import register as register_chatgpt
+
+from .imports import save_archive
+from .store import Store
+from .chat_history import checkpoint, restore
+from .updates import check_latest
+from .preferences import Preferences, register_preferences
+from .names import model_names, present
+from .magpie import DEFAULT_PORT, ENV_PORT, LOOPBACK, MagpieSettings, valid_port
+
+OWNER = 'owner'
+COOKIE = 'roundtable_session'
+SESSION_USER = web.RequestKey('session_user', str)
+GATEWAY = (LOOPBACK, DEFAULT_PORT)
+MODEL = re.compile(r'(?:codex/gpt-|google/(?:models/)?gemini-|deepseek/deepseek-|qwen-cn/qwen)[a-zA-Z0-9._-]{1,100}', re.ASCII)
+ROOM_ID = re.compile(r'[0-9a-f]{32}', re.ASCII)
+MAX_ROOM = 1_000_000
+MAX_GATEWAY_BODY = 2 * 1024 * 1024
+ASSETS = {'/': ('index.html', 'text/html'), '/index.html': ('index.html', 'text/html'),
+          '/weaver.svg': ('weaver.svg', 'image/svg+xml'), '/favicon.ico': ('weaver.ico', 'image/x-icon'),
+          '/navigation.css': ('navigation.css', 'text/css'),
+          '/mentions.js': ('mentions.js', 'text/javascript'), '/mentions.css': ('mentions.css', 'text/css'),
+          '/work.js': ('work.js', 'text/javascript'), '/work.css': ('work.css', 'text/css'),
+          '/intent-assist.js': ('intent-assist.js', 'text/javascript'),
+          '/imports.js': ('imports.js', 'text/javascript'),
+          '/artifacts.js': ('artifacts.js', 'text/javascript'),
+          '/activity.js': ('activity.js', 'text/javascript'), '/activity.css': ('activity.css', 'text/css'),
+          '/diagnostics.js': ('diagnostics.js', 'text/javascript'),
+          '/backup.js': ('backup.js', 'text/javascript'), '/avatar.js': ('avatar.js', 'text/javascript'), '/rules.js': ('rules.js', 'text/javascript'),
+          '/i18n.js': ('i18n.js', 'text/javascript'),
+          '/work-results.js': ('work-results.js', 'text/javascript'),
+          '/work-search.js': ('work-search.js', 'text/javascript'),
+          '/work-discuss.js': ('work-discuss.js', 'text/javascript'),
+          '/katex.min.js': ('katex.min.js', 'text/javascript'),
+          '/markdown.js': ('markdown.js', 'text/javascript'), '/library.js': ('library.js', 'text/javascript'),
+          '/plans.js': ('plans.js', 'text/javascript'), '/chatgpt.js': ('chatgpt.js', 'text/javascript'),
+          '/codex-preview.mjs': ('codex-preview.mjs', 'text/javascript'),
+          '/providers.css': ('providers.css', 'text/css'),
+          '/smol-toml.mjs': ('smol-toml.mjs', 'text/javascript'),
+          '/providers.js': ('providers.js', 'text/javascript'), '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
+RANGES = {'room_tokens': (1, MAX_ROOM), 'reply_tokens': (1, 8192),
+          'context_tokens': (1, 65536), 'max_rounds': (1, 100)}
+FIELDS = set(RANGES) | {'topic', 'models', 'converge_at', 'blind'}
+LIMIT_NOTE = '调用前按估算输入和回复上限校验预算。网关实际用量可能与估算有差异，终答也受剩余额度和上下文限制。'
+
+
+class Problem(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+
+
+def reject_constant(value: str):
+    raise ValueError('JSON 数字必须有限')
+
+
+def decode_json(data: bytes):
+    return json.loads(data.decode('utf-8'), parse_constant=reject_constant)
+
+
+class GatewayOffline(SeatError):
+    pass
+
+
+def gateway_json(method: str, path: str, payload: dict | None = None, *, port: int | None = None) -> dict:
+    connection = http.client.HTTPConnection(LOOPBACK, GATEWAY[1] if port is None else port,
+                                           timeout=10 if method == 'GET' else 120)
+    headers = {'Authorization': 'Bearer magpie', 'Accept': 'application/json'}
+    body = None
+    if payload is not None:
+        headers['Content-Type'] = 'application/json'
+        body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+    received_headers = False
+    try:
+        connection.request(method, path, body=body, headers=headers)
+        with connection.getresponse() as response:
+            received_headers = True
+            if not 200 <= response.status < 300:
+                raise SeatError('本机网关请求失败。')
+            raw = response.read(MAX_GATEWAY_BODY + 1)
+        if len(raw) > MAX_GATEWAY_BODY:
+            raise SeatError('本机网关响应过大。')
+        result = decode_json(raw)
+        if not isinstance(result, dict):
+            raise SeatError('本机网关响应格式无效。')
+        return result
+    except (OSError, http.client.HTTPException):
+        if not received_headers:
+            raise GatewayOffline('本机网关不可用。') from None
+        raise SeatError('本机网关响应无效。') from None
+    except (ValueError, RecursionError):
+        raise SeatError('本机网关不可用或响应无效。') from None
+    finally:
+        connection.close()
+
+
+def gateway_request(port):
+    return gateway_json if port is None else partial(gateway_json, port=port)
+
+
+def read_catalog(port=None) -> list[str]:
+    entries = gateway_request(port)('GET', '/v1/models').get('data')
+    if not isinstance(entries, list):
+        raise SeatError('模型目录格式无效。')
+    return sorted({entry['id'] for entry in entries if isinstance(entry, dict)
+                   and isinstance(entry.get('id'), str) and MODEL.fullmatch(entry['id'])})
+
+
+def catalog(port=None) -> list[str]:
+    try:
+        return read_catalog(port)
+    except SeatError:
+        raise Problem(502, '无法读取本机模型目录。') from None
+
+
+def gateway_status(port=None):
+    models = []
+    try:
+        models = read_catalog(port)
+        status = 'ready' if models else 'empty'
+    except GatewayOffline:
+        status = 'offline'
+    except SeatError:
+        status = 'unavailable'
+    return {'address': f'http://{LOOPBACK}:{GATEWAY[1] if port is None else port}/v1', 'reachable': status != 'offline',
+            'catalogStatus': status, 'models': models}
+
+
+@dataclass
+class LocalSeat(GatewaySeat):
+    room_id: str | None = field(default=None, repr=False, compare=False, kw_only=True)
+    calls: RecentCalls = field(default_factory=RecentCalls, repr=False, compare=False, kw_only=True)
+    magpie: MagpieSettings | None = field(default=None, repr=False, compare=False, kw_only=True)
+
+    def reply(self, messages, max_tokens):
+        return self.calls.call('magpie', self.model, super().reply, messages, max_tokens,
+                               room_id=self.room_id, seat_id=self.id)
+
+    def quota(self):
+        return None  # Room status displays room accounting, not private subscription data.
+
+    def _post(self, path: str, payload: dict) -> dict:
+        if MODEL.fullmatch(self.model) is None:
+            raise SeatError('请选择目录中已开放的纯聊天路由。')
+        port = self.magpie.selection()[0] if self.magpie is not None else None
+        data = gateway_request(port)('POST', '/v1' + path, payload)
+        choices = data.get('choices')
+        first = choices[0] if isinstance(choices, list) and choices else None
+        message = first.get('message') if isinstance(first, dict) else None
+        if (not isinstance(message, dict) or not isinstance(message.get('content'), str)
+                or not message['content'].strip() or message.get('tool_calls') or message.get('function_call')):
+            raise SeatError('本机网关未返回纯文本回复。')
+        try:
+            message['content'].encode('utf-8')
+        except UnicodeError:
+            raise SeatError('本机网关返回的文本无效。') from None
+        usage = data.get('usage')
+        if not isinstance(usage, dict) or not all(type(usage.get(k)) is int and usage[k] >= 0
+                                                  for k in ('prompt_tokens', 'completion_tokens')):
+            data.pop('usage', None)
+        return data
+
+
+class LocalRoom(Room):
+
+    def _call(self, seat, msgs, est_in, kind):
+        reply = super()._call(seat, msgs, est_in, kind)
+        if kind == 'blind' and reply is not None:
+            # 盲答内容仍由引擎统一公布，已完成调用的用量可以先保存。
+            self._emit('blind_usage')
+        return reply
+
+
+def validated_text(value, name: str, maximum: int) -> str:
+    if not isinstance(value, str):
+        raise Problem(400, f'{name}必须是文本。')
+    value = value.strip()
+    try:
+        value.encode('utf-8')
+    except UnicodeError:
+        raise Problem(400, f'{name}包含无效字符。') from None
+    if not 1 <= len(value) <= maximum or '\x00' in value:
+        raise Problem(400, f'{name}须为 1 至 {maximum} 个字符。')
+    return value
+
+
+def local_seat(fields, direct, providers, magpie=None):
+    if direct:
+        return DirectSeat(**fields, providers=providers)
+    limit = 'max_completion_tokens' if fields['model'].startswith('codex/gpt-') else 'max_tokens'
+    return LocalSeat(**fields, max_tokens_param=limit, magpie=magpie)
+
+
+def prepare_room(data: dict, room_id: str, providers: Providers | None = None,
+                 calls: RecentCalls | None = None, magpie: MagpieSettings | None = None) -> Room:
+    mode = data.get('mode', 'round' if data.get('blind') is True else 'chat')
+    if mode not in ('round', 'mention', 'chat'):
+        raise Problem(400, '未知房间模式。')
+    if data.keys() - {'mode'} != FIELDS:
+        raise Problem(400, '房间设置字段缺失或包含未知字段。')
+    topic = validated_text(data['topic'], '话题', 4000)
+    models = data['models']
+    if not isinstance(models, list) or not 1 <= len(models) <= 3:
+        raise Problem(400, '请选择 1 至 3 个模型席位。')
+    direct = set(providers.routes()) if providers else set()
+    for model in models:
+        if not isinstance(model, str) or model not in direct and MODEL.fullmatch(model) is None:
+            raise Problem(400, '请选择目录中已开放的纯聊天路由。')
+
+    values = {}
+    for name, (minimum, maximum) in RANGES.items():
+        value = data[name]
+        if type(value) is not int:
+            raise Problem(400, f'{name} 必须为整数。')
+        values[name] = max(minimum, min(value, maximum))
+    ratio = data['converge_at']
+    if type(ratio) not in (int, float):
+        raise Problem(400, 'converge_at 必须为有限数字。')
+    if type(ratio) is float and not -float('inf') < ratio < float('inf'):
+        raise Problem(400, 'converge_at 必须为有限数字。')
+    blind = data['blind']
+    if type(blind) is not bool:
+        raise Problem(400, 'blind 必须为布尔值。')
+    budget = BudgetConfig(**values, converge_at=float(max(0.05, min(ratio, 0.95))))
+    if blind and mode == 'chat':
+        raise Problem(400, '盲答需要轮次模式。')
+    task = None
+    if blind:
+        task = {'task_id': room_id, 'question': topic, 'schema_json': {
+            'type': 'object', 'properties': {'answer': {'type': 'string'}}, 'required': ['answer'],
+        }}
+    seats = []
+    for index, (model, name) in enumerate(zip(models, model_names(models)), 1):
+        fields = dict(id=f's{index}', owner=OWNER, label=name, model=model, room_id=room_id)
+        if calls is not None:
+            fields['calls'] = calls
+        seats.append(local_seat(fields, model in direct, providers, magpie))
+    try:
+        engine = ChatRoom if mode == 'chat' else LocalRoom
+        room = engine(RoomConfig(room_id=room_id, topic=topic, budget=budget, owner=OWNER,
+                                 mode=mode, max_admins=0, task=task), seats)
+    except ValueError as exc:
+        raise Problem(400, str(exc)) from None
+    if blind and any(estimate_messages(room._blind_messages(seat)) > budget.context_tokens for seat in seats):
+        raise Problem(400, '盲答题面超过上下文上限。请缩短话题或增加上下文额度。')
+    return room
+
+
+def snapshot(room: Room) -> dict:
+    budget = room.budget
+    messages = []
+    for event in room.events:
+        kind = event['type']
+        if kind == 'history_notice':
+            messages.append(event['entry'])
+            continue
+        if kind == 'message':
+            message = event['message']
+            entry = {key: message[key] for key in ('kind', 'author', 'text', 'tag')}
+            entry.update(message_id=message['id'], pinned=message['id'] in room.pinned)
+            if message.get('seat_id'):
+                entry['seat_id'] = message['seat_id']
+            messages.append(entry)
+            continue
+        if kind == 'hint':
+            text = event['text']
+        elif kind == 'mute':
+            label = next(s.label for s in room.seats if s.id == event['seat'])
+            text = f'{label} 已静音，直到解除静音。' if event['muted'] else f'{label} 已恢复发言。'
+        elif kind == 'denied':
+            text = event['reason']
+        elif kind == 'error':
+            label = next(s.label for s in room.seats if s.id == event['seat'])
+            text = f'{label} 本次未能回复。'
+        elif kind == 'renew':
+            text = f'房间已续加 {event["extra"]} token，总额度为 {event["new_limit"]} token。'
+        elif kind == 'status':
+            text = f'阶段 {event["phase"]}，第 {event["round"]} 轮，已用 {event["budget"]["spent"]} / {event["budget"]["limit"]} token。'
+        else:
+            continue
+        messages.append({'kind': 'system', 'author': '房间', 'text': text, 'tag': kind})
+    return {'id': room.cfg.room_id, 'topic': room.cfg.topic, 'phase': room.phase,
+            'mode': room.cfg.mode, 'thinking': getattr(room, 'thinking', ''),
+            **({'temporary': True} if getattr(room, 'temporary', False) else {}),
+            **({'can_retry': room.failed_turn is not None, 'chat_roles': dict(room.chat_roles), 'chat_rule': room.chat_rule,
+                'failed_reply_model': (room.failed_turn.seat.model if room.failed_turn and not room.failed_turn.summary_sources else None),
+                'chat_paused': room.chat_paused, 'chat_mode': room.chat_mode, 'chat_style': room.chat_style,
+                'chat_pace': room.chat_pace} if isinstance(room, ChatRoom) else {}),
+            'spent': budget.spent, 'limit': budget.limit, 'converge_at': budget.cfg.converge_at,
+            'seats': [{'id': seat.id, 'label': seat.label, 'model': seat.model, 'spent': budget.by_seat[seat.id],
+                       'cap': budget.seat_limit[seat.id], 'muted': seat.id in room.muted} for seat in room.seats],
+            'messages': messages, 'archived': False, 'user_archived': False}
+
+
+def validate_command_input(room: Room, text: str) -> None:
+    parts = text.split()
+    command, args = parts[0], parts[1:]
+    identity_commands = {'/admin', '/设管理员', '/unadmin', '/撤管理员', '/transfer', '/转让'}
+    if command in identity_commands and len(args) == 1 and args[0].lstrip('@') != OWNER:
+        raise Problem(400, '该身份在此本机服务中不存在。')
+    if command in ('/renew', '/续') and len(args) == 1:
+        operand, limit = args[0], max(0, MAX_ROOM - room.budget.limit)
+    elif command in ('/seatcap', '/席位额度') and len(args) == 2:
+        operand, limit = args[1], MAX_ROOM
+    else:
+        return
+    if operand.isdecimal():
+        # 长度先行，避免解析超大整数。具体命令与权限仍由 Room.post 处理。
+        if len(operand) > 10 or int(operand) > limit:
+            raise Problem(400, f'此额度最多可输入 {limit} token。')
+
+
+class Service:
+    def __init__(self, store: Store, loop: asyncio.AbstractEventLoop, invalidate):
+        self.store = store
+        self.ledger = UsageLedger(store)
+        self.calls = RecentCalls(self.ledger)
+        self.providers = Providers(store.path.parent)
+        self.magpie = MagpieSettings(store.path.parent)
+        self.loop = loop
+        self.invalidate = invalidate
+        self.quarantined: set[str] = set()
+        self.rooms: dict[str, Room] = {}
+        self.accepted_posts: dict[str, dict[str, str]] = {}
+        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='roundtable')
+        self.gateway_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='chat-gateway')
+        self.stopping = False
+        self.intent_busy = set()
+
+    def gateway_catalog(self):
+        port, _ = self.magpie.selection()
+        return catalog(port)
+
+    def load_chat(self, state, engine):
+        seats = []
+        for row in state['seats']:
+            model = row['model']
+            fields = dict(id=row['id'], label=row['label'], owner=OWNER, model=model, calls=self.calls, room_id=state['id'])
+            direct = model.startswith('direct/') and len(model.split('/', 2)) == 3
+            if not direct and not MODEL.fullmatch(model):
+                raise ValueError('无效的历史席位路由。')
+            seats.append(local_seat(fields, direct, self.providers, self.magpie))
+        room = restore(state, engine, seats)
+        if engine:
+            self.accepted_posts[state['id']] = engine.get('accepted', {})
+        return room
+
+    def switch_route(self, rid, seat_id, previous, model):
+        room = self.rooms.get(rid)
+        if not isinstance(room, ChatRoom) or room.phase != 'open':
+            raise Problem(409, '只能切换进行中的群聊席位。')
+        if room.thinking or rid in self.intent_busy:
+            raise Problem(409, '请等待当前调用结束。')
+        seat = room.by_id.get(seat_id)
+        if not seat or seat.model != previous:
+            raise Problem(409, '席位配置已更新，请重新选择。')
+        fields = dict(id=seat.id, owner=seat.owner, label=seat.label, model=model, calls=self.calls, room_id=rid)
+        direct = model in self.providers.routes()
+        if not direct and (not MODEL.fullmatch(model) or model not in self.gateway_catalog()):
+            raise Problem(400, '请选择目录中可用的模型。')
+        next_seat = local_seat(fields, direct, self.providers, self.magpie)
+        state = snapshot(room)
+        index = room.seats.index(seat)
+        state['seats'][index]['model'] = model
+        if room.failed_turn and room.failed_turn.seat is seat and not room.failed_turn.summary_sources:
+            state['failed_reply_model'] = model
+        self.save_room(room, state)
+        room.seats[index] = room.by_id[seat_id] = next_seat
+        room.pending = [next_seat if s is seat else s for s in room.pending]
+        for turn in room.failures:
+            if turn.seat is seat:
+                turn.seat = next_seat
+        room.intent_quote = None
+        self.loop.call_soon_threadsafe(self.invalidate, rid)
+        return state
+
+    def recover(self):
+        for row in self.store.list():
+            if row['archived']:
+                continue
+            rid = row['id']
+            try:
+                engine = self.store.engine(rid)
+                state = self.store.get(rid)
+                if not state or state.get('id') != rid:
+                    raise ValueError('房间标识与记录不一致。')
+                room = self.load_chat(state, engine)
+                if engine is None or engine.get('reservation'):
+                    self.save_room(room)
+            except (AttributeError, TypeError, ValueError, KeyError, IndexError, RecursionError, OverflowError):
+                self.accepted_posts.pop(rid, None)
+                self.store.archive(rid)
+                continue
+            self.rooms[rid] = room
+
+    def save_room(self, room, state=None):
+        if state is None:
+            state = snapshot(room)
+        engine = None
+        if isinstance(room, ChatRoom):
+            engine = checkpoint(room, self.accepted_posts.get(room.cfg.room_id, {}),
+                                getattr(room, 'reservation', None))
+        self.store.put(state, engine)
+        return state
+
+    async def command(self, method, *args):
+        return await self.loop.run_in_executor(self.worker, method, *args)
+
+    def create(self, data: dict) -> str:
+        room_id = secrets.token_hex(16)
+        room = prepare_room(data, room_id, self.providers, self.calls, self.magpie)
+        gateway_models = {seat.model for seat in room.seats if isinstance(seat, LocalSeat)}
+        if gateway_models and not gateway_models.issubset(self.gateway_catalog()):
+            raise Problem(400, '所选模型不在本机模型目录中。')
+        saved = None
+
+        def save(_event=None):
+            nonlocal saved
+            current = snapshot(room)
+            if current != saved:
+                self.save_room(room, current)
+                saved = current
+                self.loop.call_soon_threadsafe(self.invalidate, room_id)
+
+        if not isinstance(room, ChatRoom):
+            room.on_event = save
+        if Preferences(self.store.path.parent).read().get('temporaryChats') is True:
+            self.store.mark_temporary(room_id)
+            room.temporary = True
+        try:
+            save()
+            room.start()
+            save()
+        except Exception:
+            self.archive(room_id)
+            raise
+        self.rooms[room_id] = room
+        return room_id
+
+    def advance_chat(self, room: ChatRoom) -> dict:
+        turn = None if self.stopping else room.next_turn()
+        if turn:
+            room.reservation = dict(seat=turn.seat.id, input=turn.context.est_tokens, output=room.budget.cfg.reply_tokens)
+        state = self.save_room(room)
+        self.loop.call_soon_threadsafe(self.invalidate, room.cfg.room_id)
+        if turn:
+            future = self.gateway_workers.submit(turn.seat.reply, turn.context.messages, room.budget.cfg.reply_tokens)
+            future.add_done_callback(lambda done: self.worker.submit(self.finish_chat, room, turn, done))
+        return state
+
+    def finish_chat(self, room: ChatRoom, turn: ChatTurn, future):
+        if self.rooms.get(room.cfg.room_id) is not room:
+            return
+        try:
+            try:
+                reply = future.result()
+            except SeatError:
+                reply = None
+            room.reservation = None
+            room.finish_turn(turn, reply)
+            self.advance_chat(room)
+        except Exception:
+            self.archive(room.cfg.room_id)
+
+    def shutdown(self):
+        self.worker.submit(setattr, self, 'stopping', True).result()
+        self.gateway_workers.shutdown(wait=True)
+        self.worker.shutdown(wait=True)
+
+    def remove_history(self, room_id, user):
+        if room_id in self.intent_busy:
+            raise Problem(409, '正在识别草稿，请在用量记账后删除。')
+        active = self.rooms.get(room_id)
+        if active:
+            active.roles.require(user, 'stop')
+        if not self.store.delete(room_id):
+            raise Problem(404, '对话不存在。')
+        self.rooms.pop(room_id, None)
+        self.accepted_posts.pop(room_id, None)
+        self.quarantined.discard(room_id)
+        self.loop.call_soon_threadsafe(self.invalidate, room_id)
+
+    def pin_message(self, room_id, user, key, pinned):
+        room = self.rooms.get(room_id)
+        if not room:
+            raise Problem(409, '归档对话仅可查看。')
+        room.roles.require(user, 'converge')
+        if not any(m.id == key and m.kind in ('human', 'ai') for m in room.messages):
+            raise Problem(404, '未找到这条发言。')
+        original = room.pinned.copy()
+        if pinned:
+            room.pinned.add(key)
+        else:
+            room.pinned.discard(key)
+        try:
+            self.save_room(room)
+        except Exception:
+            room.pinned = original
+            raise
+        self.loop.call_soon_threadsafe(self.invalidate, room_id)
+
+    def set_archive(self, rid, user, archived):
+        state = self.store.get(rid)
+        if state is None:
+            raise Problem(404, '房间不存在。')
+        if state.get('temporary'):
+            raise Problem(409, '临时聊天将在退出时清除，无法归档。')
+        if (state.get('mode') != 'chat' or state['phase'] != OPEN or rid in self.quarantined
+                or (state['archived'] and not state['user_archived'])):
+            raise Problem(409, '这份历史记录仅可查看。')
+        if state['user_archived'] != archived:
+            room = self.rooms[rid] if archived else self.load_chat(state, self.store.engine(rid))
+            room.roles.require(user, 'stop')
+            if room.thinking or rid in self.intent_busy:
+                raise Problem(409, '模型正在回复，请在用量记账后归档。')
+            self.store.set_user_archived(rid, archived)
+            if archived:
+                self.rooms.pop(rid)
+                self.accepted_posts.pop(rid, None)
+            else:
+                self.rooms[rid] = room
+            self.loop.call_soon_threadsafe(self.invalidate, rid)
+        return self.store.get(rid)
+
+    def archive(self, room_id: str) -> None:
+        self.quarantined.add(room_id)
+        self.rooms.pop(room_id, None)
+        self.accepted_posts.pop(room_id, None)
+        try:
+            self.store.archive(room_id)
+        except sqlite3.Error:
+            pass
+        else:
+            self.quarantined.discard(room_id)
+        self.loop.call_soon_threadsafe(self.invalidate, room_id)
+
+    def post(self, room_id: str, user: str, text: str, client_id: str | None = None) -> dict:
+        if room_id in self.intent_busy:
+            raise Problem(409, '正在识别草稿，请稍后发送。')
+        room = self.rooms.get(room_id)
+        if room is None:
+            if self.store.get(room_id) is None:
+                raise Problem(404, '房间不存在。')
+            raise Problem(409, '历史房间只能查看和导出。')
+        if client_id is not None:
+            accepted = self.accepted_posts.setdefault(room_id, {})
+            if client_id in accepted:
+                if accepted[client_id] != text:
+                    raise Problem(409, 'client_id 已用于另一条消息。')
+                return snapshot(room)
+        validate_command_input(room, text)
+        try:
+            room.post(user, text)
+            if client_id is not None:
+                accepted[client_id] = text
+            return self.advance_chat(room) if isinstance(room, ChatRoom) else snapshot(room)
+        except Exception:
+            self.archive(room_id)
+            raise
+
+
+def fenced(text: str) -> str:
+    longest = max((len(run) for run in re.findall(r'`+', text)), default=0)
+    fence = '`' * max(3, longest + 1)
+    return f'{fence}\n{text}\n{fence}\n'
+
+
+def markdown(room: dict) -> str:
+    if room.get('mode') == 'import':
+        lines = ['# 导入记录', fenced(room['topic']), fenced(f"来源：{room['import_source']} · {room['import_file']}")]
+        lines.extend(fenced(f"{m['author']}\n{m['text']}") for m in room['messages'])
+        return '\n'.join(lines)
+    room = present(room)
+    lines = ['# 圆桌记录\n', fenced(room['topic']),
+             f'阶段 `{room["phase"]}`，已用 {room["spent"]} / {room["limit"]} token。\n',
+             '历史房间。\n' if room['archived'] else '本次运行的房间。\n',
+             LIMIT_NOTE + '\n', '## 席位\n']
+    seats = [f'{seat["display_name"]} · 已用 {seat["spent"]} token' for seat in room['seats']]
+    lines.extend([fenced('\n'.join(seats)), '## 发言\n'])
+    for message in room['messages']:
+        tag = f' [{message["tag"]}]' if message['tag'] else ''
+        lines.append(fenced(f'{message["display_author"]}{tag}\n{message["display_text"]}'))
+    return '\n'.join(lines)
+
+
+def create_app(authority: str, bootstrap_token: str, data_dir: Path) -> web.Application:
+    origin = f'http://{authority}'
+    port = authority.rpartition(':')[2]
+    cookie_name = f'{COOKIE}_{port}'
+    bootstrap = bootstrap_token
+    session = None
+    peers: dict[web.WebSocketResponse, tuple[asyncio.Event, set[str]]] = {}
+    service: Service
+
+    def key_matches(candidate: str | None, expected: str | None) -> bool:
+        return (isinstance(candidate, str) and candidate.isascii() and expected is not None
+                and hmac.compare_digest(candidate, expected))
+
+    @web.middleware
+    async def guard(request, handler):
+        try:
+            if request.headers.getall('Host', []) != [authority]:
+                raise Problem(403, '请求的主机无效。')
+            if request.method not in ('GET', 'HEAD', 'OPTIONS') or request.path == '/ws':
+                if request.headers.getall('Origin', []) != [origin]:
+                    raise Problem(403, '请求来源无效。')
+            if request.path not in ASSETS and (request.method, request.path) != ('POST', '/api/session'):
+                if not key_matches(request.cookies.get(cookie_name), session):
+                    raise Problem(401, '请通过启动链接建立本机会话。')
+                request[SESSION_USER] = OWNER
+            return await handler(request)
+        except (Problem, ProviderError) as exc:
+            return web.json_response({'error': str(exc)}, status=exc.status)
+        except web.HTTPException as exc:
+            headers = {'Allow': exc.headers['Allow']} if 'Allow' in exc.headers else None
+            return web.json_response({'error': '请求无法处理。'}, status=exc.status, headers=headers)
+        except sqlite3.Error:
+            return web.json_response({'error': '本机记录暂时无法读写。'}, status=503)
+        except Exception:
+            return web.json_response({'error': '本机服务处理请求失败。'}, status=500)
+
+    async def headers(request, response):
+        response.headers['Cache-Control'] = 'no-store'
+        response.headers['Referrer-Policy'] = 'no-referrer'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        response.headers['Content-Security-Policy'] = (
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            f"connect-src 'self' ws://{authority}; base-uri 'none'; frame-src 'self'; frame-ancestors 'none'; form-action 'self'"
+        )
+
+    async def object_body(request):
+        if request.content_type != 'application/json':
+            raise Problem(415, '请发送 application/json。')
+        try:
+            data = decode_json(await request.read())
+        except (ValueError, RecursionError):
+            raise Problem(400, 'JSON 格式无效。') from None
+        if not isinstance(data, dict):
+            raise Problem(400, '请求正文必须是 JSON 对象。')
+        return data
+
+    def invalidate(room_id: str) -> None:
+        for ready, pending in peers.values():
+            pending.add(room_id)
+            ready.set()
+
+    async def resources(app):
+        nonlocal service
+        store = await asyncio.to_thread(Store, data_dir)
+        try:
+            service = Service(store, asyncio.get_running_loop(), invalidate)
+            try:
+                await service.command(service.recover)
+                yield
+            finally:
+                await asyncio.to_thread(service.shutdown)
+        finally:
+            await asyncio.to_thread(store.close)
+
+    async def shutdown(app):
+        await asyncio.gather(*(ws.close(code=1001) for ws in tuple(peers)), return_exceptions=True)
+
+    async def static(request):
+        name, mime = ASSETS[request.path]
+        return web.Response(body=asset(name), content_type=mime, charset='utf-8')
+
+    async def authenticate(request):
+        nonlocal bootstrap, session
+        data = await object_body(request)
+        if data.keys() != {'token'} or not key_matches(data['token'], bootstrap):
+            raise Problem(401, '启动令牌无效或已使用。')
+        session = secrets.token_urlsafe(32)
+        bootstrap = None
+        result = web.json_response({'ok': True})
+        result.set_cookie(cookie_name, session, path='/', httponly=True, samesite='Strict')
+        return result
+
+    async def switch_route(request):
+        data = await object_body(request)
+        if set(data) != {'seat', 'previous', 'model'} or not all(isinstance(v, str) for v in data.values()):
+            raise Problem(400, '席位路由配置无效。')
+        result = await service.command(service.switch_route, room_id(request), data['seat'], data['previous'], data['model'])
+        return web.json_response(present(result))
+
+    async def usage(request):
+        days = request.query.get('days', '7')
+        if days not in ('1', '7'):
+            raise Problem(400, '请选择今天或近七天。')
+        return web.json_response(await asyncio.to_thread(service.ledger.read, int(days)))
+
+    async def activity(request):
+        return web.json_response(service.calls.activity())
+
+    async def diagnostics(request):
+        port, _ = service.magpie.selection()
+        gateway = await asyncio.to_thread(gateway_status, port)
+        return web.json_response({'gateway': gateway, 'recentCalls': service.calls.snapshot()})
+
+    async def magpie(request):
+        port, source = service.magpie.selection()
+        gateway = await asyncio.to_thread(gateway_status, port)
+        return web.json_response({'port': DEFAULT_PORT if port is None else port, 'portSource': source,
+                                  'defaultPort': DEFAULT_PORT, 'gateway': gateway,
+                                  'models': gateway['models'] + service.providers.routes()})
+
+    async def save_magpie(request):
+        data = await object_body(request)
+        if data.keys() != {'port'} or (data['port'] is not None and not valid_port(data['port'])):
+            raise Problem(400, 'Magpie 端口必须是 1 至 65535 的整数。')
+        if service.magpie.environment is not None:
+            raise Problem(409, f'当前端口由 {ENV_PORT} 指定。要在织雀中修改端口，请移除此环境变量后重启织雀。')
+        try:
+            await asyncio.to_thread(service.magpie.save, data['port'])
+        except OSError:
+            raise Problem(503, '无法保存 Magpie 端口设置。') from None
+        return web.json_response({'ok': True})
+
+    async def models(request):
+        direct = service.providers.routes()
+        try:
+            gateway = await asyncio.to_thread(service.gateway_catalog)
+        except Problem:
+            if not direct:
+                raise
+            gateway = []
+        return web.json_response({'models': gateway + direct})
+
+    async def providers(request):
+        return web.json_response(service.providers.listing())
+
+
+    async def save_provider(request):
+        data = await object_body(request)
+        row = await service.command(service.providers.save, data, request.match_info.get('id'))
+        return web.json_response({'provider': row})
+
+    async def delete_provider(request):
+        return web.json_response(await service.command(service.providers.delete, request.match_info['id']))
+
+    async def discover_provider(request):
+        return web.json_response(await asyncio.to_thread(discover, service.providers, request.match_info['id']))
+
+    async def test_provider(request):
+        return web.json_response(await asyncio.to_thread(probe, service.providers, request.match_info['id'], service.calls))
+
+    update_lock = asyncio.Lock()
+    next_check = 0.0
+    notice = None
+
+    async def updates(request):
+        nonlocal next_check, notice
+        async with update_lock:
+            now = asyncio.get_running_loop().time()
+            if now >= next_check:
+                try:
+                    notice = await asyncio.to_thread(check_latest)
+                    next_check = now + 3600
+                except (OSError, ValueError, http.client.HTTPException):
+                    notice = None
+                    next_check = now + 300
+        return web.json_response({'update': notice})
+
+    async def rooms(request):
+        return web.json_response({'rooms': await asyncio.to_thread(service.store.list)})
+
+    async def preview(request):
+        room = prepare_room(await object_body(request), 'preview', service.providers)
+        cfg = room.budget.cfg
+        return web.json_response({'room_tokens': cfg.room_tokens, 'seat_count': len(room.seats),
+                                  'converge_at': cfg.converge_at, 'reply_tokens': cfg.reply_tokens,
+                                  'context_tokens': cfg.context_tokens, 'max_rounds': cfg.max_rounds,
+                                  'note': LIMIT_NOTE})
+
+    async def create(request):
+        data = await object_body(request)
+        return web.json_response({'id': await service.command(service.create, data)})
+
+    async def import_archive(request):
+        data = await object_body(request.clone(client_max_size=1024 * 1024))
+        try:
+            rid = await asyncio.to_thread(save_archive, service.store, data)
+        except ValueError as exc:
+            raise Problem(400, str(exc)) from None
+        invalidate(rid)
+        return web.json_response({'id': rid}, status=201)
+
+    def room_id(request):
+        value = request.match_info['id']
+        if ROOM_ID.fullmatch(value) is None:
+            raise Problem(404, '房间不存在。')
+        return value
+
+    async def get_snapshot(request):
+        rid = room_id(request)
+        if rid in service.quarantined:
+            await service.command(service.archive, rid)
+        result = await asyncio.to_thread(service.store.get, rid)
+        if result and rid in service.quarantined:
+            result['archived'] = True
+        if result is None:
+            raise Problem(404, '房间不存在。')
+        return result
+
+    async def detail(request):
+        return web.json_response(present(await get_snapshot(request)))
+
+    async def remove_history(request):
+        await service.command(service.remove_history, room_id(request), request[SESSION_USER])
+        return web.json_response({'ok': True})
+
+    async def pin(request):
+        data = await object_body(request)
+        if set(data) != {'message_id', 'pinned'} or not isinstance(data['message_id'], str) or type(data['pinned']) is not bool:
+            raise Problem(400, '消息标识或置顶状态无效。')
+        await service.command(service.pin_message, room_id(request), request[SESSION_USER], data['message_id'], data['pinned'])
+        return web.json_response({'ok': True})
+
+    async def archive_chat(request):
+        data = await object_body(request)
+        if set(data) != {'archived'} or type(data['archived']) is not bool:
+            raise Problem(400, 'archived 必须为布尔值。')
+        state = await service.command(service.set_archive, room_id(request), request[SESSION_USER], data['archived'])
+        return web.json_response(present(state))
+
+    async def post(request):
+        rid = room_id(request)
+        data = await object_body(request)
+        if data.keys() - {'client_id'} != {'text'}:
+            raise Problem(400, '发言请求需要 text，可附 client_id。')
+        client_id = data.get('client_id')
+        if 'client_id' in data:
+            if not isinstance(client_id, str) or not re.fullmatch(r'[0-9a-fA-F]{32}', client_id):
+                raise Problem(400, 'client_id 必须为 32 位十六进制字符串。')
+            client_id = client_id.lower()
+        text = validated_text(data['text'], '发言', 8000)
+        return web.json_response(present(await service.command(service.post, rid, request[SESSION_USER], text, client_id)))
+
+    async def export(request):
+        room = await get_snapshot(request)
+        document = await asyncio.to_thread(markdown, room)
+        return web.Response(text=document, content_type='text/markdown', charset='utf-8',
+                            headers={'Content-Disposition': f'attachment; filename="roundtable-{room["id"]}.md"'})
+
+    async def websocket(request):
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1024)
+        await ws.prepare(request)
+        ready = asyncio.Event()
+        pending: set[str] = set()
+        peers[ws] = (ready, pending)
+
+        async def send():
+            try:
+                while True:
+                    await ready.wait()
+                    ready.clear()
+                    changes = tuple(pending)
+                    pending.clear()
+                    for rid in changes:
+                        await ws.send_json({'id': rid})
+            except (OSError, RuntimeError):
+                await ws.close()
+
+        writer = asyncio.create_task(send())
+        try:
+            async for message in ws:
+                if message.type in (WSMsgType.TEXT, WSMsgType.BINARY):
+                    await ws.close(code=1008)
+                    break
+        finally:
+            peers.pop(ws, None)
+            writer.cancel()
+            await asyncio.gather(writer, return_exceptions=True)
+        return ws
+
+    app = web.Application(middlewares=[guard], client_max_size=64 * 1024)
+    app.cleanup_ctx.append(resources)
+    app.on_response_prepare.append(headers)
+    app.on_shutdown.append(shutdown)
+    register_intent_assist(app, lambda: service, room_id, object_body, Problem, validated_text, snapshot)
+    register_work_mode(app, lambda: service, object_body, Problem,
+                       lambda fields, direct, providers: local_seat(fields, direct, providers, service.magpie),
+                       lambda: service.gateway_catalog())
+    register_preferences(app, data_dir)
+    register_chatgpt(app, lambda: service.providers.chatgpt)
+    register_artifacts(app, lambda: service.store, object_body, Problem)
+    for path in ASSETS:
+        app.router.add_get(path, static)
+    app.router.add_routes([
+        web.post('/api/imports', import_archive),
+        web.post('/api/rooms/{id}/archive', archive_chat),
+        web.delete('/api/rooms/{id}', remove_history), web.post('/api/rooms/{id}/pin', pin),
+        web.put('/api/rooms/{id}/route', switch_route),
+        web.get('/api/activity', activity, allow_head=False), web.get('/api/usage', usage, allow_head=False),
+        web.get('/api/updates', updates), web.get('/api/diagnostics', diagnostics, allow_head=False),
+        web.get('/api/magpie', magpie, allow_head=False), web.put('/api/magpie', save_magpie),
+        web.get('/api/providers', providers), web.post('/api/providers', save_provider),
+
+        web.put('/api/providers/{id}', save_provider), web.delete('/api/providers/{id}', delete_provider),
+        web.post('/api/providers/{id}/test', test_provider),
+        web.post('/api/providers/{id}/discover', discover_provider),
+        web.post('/api/session', authenticate), web.get('/api/models', models),
+        web.get('/api/rooms', rooms), web.post('/api/rooms', create), web.post('/api/preview', preview),
+        web.get('/api/rooms/{id}', detail), web.post('/api/rooms/{id}/post', post),
+        web.get('/api/rooms/{id}/export', export), web.get('/ws', websocket, allow_head=False),
+    ])
+    return app
