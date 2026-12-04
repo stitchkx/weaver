@@ -118,22 +118,8 @@ jobs:
           # pywebview 6.2.1 predates the Windows ARM64 CoreCLR support in upstream PR #1832.
           & $weaverPython -m pip install . pyinstaller 'pywebview @ git+https://github.com/r0x0r/pywebview.git@ec11e828642069eb9b946c1e56dbf0fd7b6e7299'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          & $weaverPython -I -B -c 'import webview.platforms.winforms, webview.platforms.edgechromium; from pythonnet import get_runtime_info; kind = get_runtime_info().kind; assert kind == "CoreCLR", kind; print(kind)'
+          & $weaverPython -I -B -c 'from webview.platforms import winforms, edgechromium; from pythonnet import get_runtime_info; from Microsoft.Web.WebView2.Core import CoreWebView2Environment; kind = get_runtime_info().kind; assert kind == "CoreCLR", kind; print(kind, CoreWebView2Environment.GetAvailableBrowserVersionString()); assert winforms._is_chromium(), "WinForms could not discover WebView2"'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $webview2Probe = 'from webview.platforms import winforms, edgechromium; from Microsoft.Web.WebView2.Core import CoreWebView2Environment; print(CoreWebView2Environment.GetAvailableBrowserVersionString()); assert winforms._is_chromium(), "WinForms could not discover WebView2"'
-          & $weaverPython -I -B -c $webview2Probe
-          if ($LASTEXITCODE) {
-            $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
-            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $installer
-            $signature = Get-AuthenticodeSignature $installer
-            if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation(?:,|$)') {
-              throw 'Invalid Microsoft WebView2 installer signature.'
-            }
-            $setup = Start-Process $installer -ArgumentList '/silent', '/install' -PassThru -Wait
-            if ($setup.ExitCode -ne 0) { throw "WebView2 installer exited with status $($setup.ExitCode)." }
-            & $weaverPython -I -B -c $webview2Probe
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
           & $weaverPython -B -m unittest discover -s tests -q
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $weaverPython -I -B scripts/build_exe.py dist

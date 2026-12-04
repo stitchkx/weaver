@@ -98,7 +98,8 @@ def stop_job(job, process):
 @contextmanager
 def launch(exe, data, profile):
     env = dict(os.environ, WEBVIEW2_USER_DATA_FOLDER=str(profile),
-               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=0 --remote-debugging-address=127.0.0.1')
+               WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=0 --remote-debugging-address=127.0.0.1',
+               WEAVER_SMOKE_ERROR_LOG=str(profile.parent / 'desktop-startup.log'))
     command = subprocess.list2cmdline([str(exe), '--data-dir', str(data)])
     # Assign the suspended process so the job also owns its WebView2 children.
     with ExitStack() as handles:
@@ -192,7 +193,19 @@ def run(archive, arch, version):
         print(f'PE machine and Weaver {version} version metadata passed ({arch})')
         data, profile = root / 'data', root / 'webview'
         with launch(exe, data, profile) as (process, pid):
-            asyncio.run(check_webview(process, profile))
+            try:
+                asyncio.run(check_webview(process, profile))
+            except RuntimeError:
+                startup_log = root / 'desktop-startup.log'
+                try:
+                    with startup_log.open(encoding='utf-8', errors='replace') as stream:
+                        details = stream.read(8000).strip()
+                    if details:
+                        details = re.sub(r'(?<=#token=)[A-Za-z0-9_-]+', '[redacted]', details)
+                        print(details, file=sys.stderr, flush=True)
+                except OSError:
+                    pass
+                raise
             if not (data / 'rooms.sqlite3').is_file():
                 raise RuntimeError('Weaver did not create its database in the throwaway data directory')
             close_window(process, pid)

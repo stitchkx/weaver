@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import ctypes
+import logging
 import os
 import secrets
 import socket
@@ -90,14 +91,25 @@ def main(argv=None) -> int:
     parser.add_argument('--debug', action='store_true', help='打开开发者工具')
     args = parser.parse_args(argv)
 
+    window_logger = logging.getLogger('pywebview')
+    smoke_log = os.environ.get('WEAVER_SMOKE_ERROR_LOG')
+    if smoke_log:
+        handler = logging.FileHandler(smoke_log, mode='w', encoding='utf-8')
+        handler.setLevel(logging.ERROR)
+        window_logger.addHandler(handler)
+
     try:
         import webview
     except ImportError:
+        if smoke_log:
+            window_logger.exception('Could not import the desktop window component')
         _alert('缺少窗口组件（pywebview）。')
         return 1
 
     server = Server(args.data_dir)
     if not server.start():
+        if smoke_log:
+            window_logger.error('Could not start the local server: %s', server.error or 'timeout')
         if isinstance(server.error, sqlite3.Error):
             _alert(database_startup_message(server.error, args.data_dir))
         elif isinstance(server.error, OSError):
@@ -114,6 +126,8 @@ def main(argv=None) -> int:
         webview.start(gui='edgechromium', debug=args.debug, private_mode=True,
                       icon=str(Path(__file__).resolve().parents[1] / 'web' / 'weaver.ico'))
     except Exception as exc:
+        if smoke_log:
+            window_logger.exception('Could not open the desktop window')
         _alert('无法打开窗口。织雀需要 Microsoft Edge WebView2 运行库（Windows 10/11 通常已自带）。\n\n'
                f'{type(exc).__name__}')
         return 1

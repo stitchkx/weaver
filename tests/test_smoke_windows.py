@@ -29,6 +29,8 @@ class WindowsSmokeTests(unittest.TestCase):
                 data.mkdir()
                 connection = sqlite3.connect(data / 'local-lock.sqlite3')
                 connection.execute('BEGIN IMMEDIATE')
+                (data.parent / 'desktop-startup.log').write_text(
+                    'Example startup error at http://127.0.0.1/#token=fixture-secret', encoding='utf-8')
                 yield None, 0
 
             try:
@@ -39,6 +41,8 @@ class WindowsSmokeTests(unittest.TestCase):
                       self.assertRaisesRegex(RuntimeError, 'WebView2 startup failed'), redirect_stderr(errors)):
                     smoke_windows.run(archive, 'x64', '0.1.3')
                 self.assertIn('local-lock.sqlite3', errors.getvalue())
+                self.assertIn('Example startup error', errors.getvalue())
+                self.assertNotIn('fixture-secret', errors.getvalue())
             finally:
                 if connection is not None:
                     connection.close()
