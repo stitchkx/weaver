@@ -1,4 +1,4 @@
-name: Weaver browser bundle candidates
+name: Weaver platform release candidates
 
 on:
   push:
@@ -90,3 +90,38 @@ jobs:
       - *build
       - *smoke
       - *upload
+
+  windows-arm64:
+    name: Windows ARM64 desktop
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - name: Set up Windows ARM64 Python 3.13
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Build and test Windows ARM64 desktop
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $weaverPython = '.venv\Scripts\python.exe'
+          & $weaverPython -m pip install . pyinstaller 'pywebview>=6.2.1'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $weaverPython -B -m unittest discover -s tests -q
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $weaverPython -I -B scripts/build_exe.py dist
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $packages = @(Get-ChildItem dist -Filter 'weaver-*-windows-arm64-desktop.zip')
+          if ($packages.Count -ne 1) { throw 'Expected exactly one Windows ARM64 ZIP.' }
+          & $weaverPython -B scripts/smoke_windows.py $packages[0].FullName --arch arm64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Upload tested Windows ARM64 candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weaver-windows-arm64-desktop
+          path: dist/weaver-*-windows-arm64-desktop.zip
+          if-no-files-found: error
+          compression-level: 0

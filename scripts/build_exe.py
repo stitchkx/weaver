@@ -10,6 +10,7 @@ import hashlib
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tempfile
 import zipfile
 from importlib.metadata import distribution
@@ -66,6 +67,10 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--unpacked', action='store_true', help='仅生成可运行目录')
     args = parser.parse_args()
+    platform = sysconfig.get_platform()
+    arch = {'win-amd64': 'x64', 'win-arm64': 'arm64'}.get(platform)
+    if arch is None:
+        parser.error(f'Windows x64 or ARM64 Python is required (got {platform}).')
     if not sys.flags.isolated:
         parser.error('请使用 python -I 运行构建，避免加载虚拟环境之外的模块。')
     if sys.prefix == sys.base_prefix or 'include-system-site-packages = true' in (
@@ -120,7 +125,7 @@ def main():
             print(dest)
             return
 
-        dest = args.output / f'{APP_NAME.lower()}-{version}-windows-x64-desktop.zip'
+        dest = args.output / f'{APP_NAME.lower()}-{version}-windows-{arch}-desktop.zip'
         with zipfile.ZipFile(dest, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             for path in sorted(app.rglob('*')):
                 if path.is_file():
