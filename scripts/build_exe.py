@@ -4,6 +4,9 @@
   py -3.13 -m venv buildenv
   buildenv\\Scripts\\python -m pip install "pywebview>=6.2.1" python-pptx pypdf pywin32 pyinstaller "PyJWT[crypto]>=2.10.1,<3" "aiohttp>=3.14,<4"
   buildenv\\Scripts\\python -I scripts\\build_exe.py <输出目录>
+
+ARM64 使用 .github/workflows/platform-candidates.yml 中固定的 pywebview 提交，
+并安装 ARM64 版 Microsoft .NET Desktop Runtime 8.0 或更新版本。
 """
 import argparse
 import hashlib
@@ -117,7 +120,11 @@ def main():
         for name in ('LICENSE.md', 'NOTICE'):
             shutil.copyfile(ROOT / name, app / name)
         copy_dependency_licenses(app)
-        (app / '使用说明.txt').write_text(README, encoding='utf-8-sig')
+        readme = README
+        if arch == 'arm64':
+            readme += ('\nWindows ARM64 另需 ARM64 版 Microsoft .NET Desktop Runtime 8.0 或更新版本。\n'
+                       '下载：https://dotnet.microsoft.com/download/dotnet\n')
+        (app / '使用说明.txt').write_text(readme, encoding='utf-8-sig')
 
         if args.unpacked:
             dest = args.output / app.name

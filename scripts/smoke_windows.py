@@ -59,6 +59,43 @@ def check_exe(exe, arch, version):
 
 
 @contextmanager
+def cleanup_after(action):
+    try:
+        yield
+    except BaseException:
+        try:
+            action()
+        except Exception as error:
+            print(f'Cleanup also failed: {error}', file=sys.stderr, flush=True)
+        raise
+    else:
+        action()
+
+
+def remove_smoke_directory(directory):
+    deadline = monotonic() + 2
+    while True:
+        try:
+            directory.cleanup()
+            return
+        except PermissionError as error:
+            if getattr(error, 'winerror', None) not in (32, 33) or monotonic() >= deadline:
+                raise
+            sleep(0.1)
+
+
+def stop_job(job, process):
+    win32job.TerminateJobObject(job, 1)
+    if win32event.WaitForSingleObject(process, 5000) != win32event.WAIT_OBJECT_0:
+        raise RuntimeError('Weaver.exe was still running after terminating its job')
+    deadline = monotonic() + 5
+    while win32job.QueryInformationJobObject(job, win32job.JobObjectBasicAccountingInformation)['ActiveProcesses']:
+        if monotonic() >= deadline:
+            raise RuntimeError('Weaver desktop process tree did not exit')
+        sleep(0.05)
+
+
+@contextmanager
 def launch(exe, data, profile):
     env = dict(os.environ, WEBVIEW2_USER_DATA_FOLDER=str(profile),
                WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--remote-debugging-port=0 --remote-debugging-address=127.0.0.1')
@@ -81,16 +118,9 @@ def launch(exe, data, profile):
             win32api.TerminateProcess(process, 1)
             win32event.WaitForSingleObject(process, 5000)
             raise
-        try:
+        with cleanup_after(lambda: stop_job(job, process)):
             win32process.ResumeThread(thread)
             yield process, pid
-        finally:
-            win32job.TerminateJobObject(job, 1)
-            end = monotonic() + 5
-            while win32job.QueryInformationJobObject(job, win32job.JobObjectBasicAccountingInformation)['ActiveProcesses']:
-                if monotonic() >= end:
-                    raise RuntimeError('Weaver desktop process tree did not exit')
-                sleep(0.05)
 
 
 def close_window(process, pid):
@@ -148,8 +178,9 @@ async def check_webview(process, profile):
 
 
 def run(archive, arch, version):
-    with tempfile.TemporaryDirectory(prefix='weaver-smoke-') as directory:
-        root = Path(directory)
+    directory = tempfile.TemporaryDirectory(prefix='weaver-smoke-')
+    with cleanup_after(lambda: remove_smoke_directory(directory)):
+        root = Path(directory.name)
         with zipfile.ZipFile(archive) as package:
             for name in package.namelist():
                 if (not name.startswith('Weaver/') or '\\' in name or ':' in name
