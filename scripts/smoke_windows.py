@@ -140,10 +140,19 @@ def close_window(process, pid):
 
 
 async def check_webview(process, profile):
+    startup_log = profile.parent / 'desktop-startup.log'
+    ready = profile.parent / 'desktop-ready'
     stage = 'WebView2 debugging endpoint'
     try:
         async with asyncio.timeout(45), aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2)) as session:
             while win32event.WaitForSingleObject(process, 0) == win32event.WAIT_TIMEOUT:
+                if startup_log.is_file():
+                    stage = 'authenticated Weaver page in WebView2'
+                    if ready.is_file() and ready.read_text(encoding='ascii') == 'ready':
+                        print('WebView2 loopback UI and authenticated WebSocket passed (in-window probe)')
+                        return
+                    await asyncio.sleep(0.25)
+                    continue
                 for active_port in profile.glob('**/DevToolsActivePort'):
                     try:
                         port = int(active_port.read_text(encoding='ascii').splitlines()[0])

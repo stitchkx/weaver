@@ -17,6 +17,7 @@ import sqlite3
 import sys
 import threading
 from pathlib import Path
+from time import monotonic, sleep
 
 from aiohttp import web
 
@@ -85,6 +86,27 @@ class Server:
             self.thread.join(30)
 
 
+def _verify_smoke_window(window, log_path: Path) -> None:
+    deadline = monotonic() + 38
+    logger = logging.getLogger('pywebview')
+    try:
+        if not window.events.loaded.wait(30):
+            logger.error('Desktop page did not load (window shown: %s)', window.events.shown.is_set())
+            return
+        while monotonic() < deadline:
+            if window.evaluate_js(
+                "Boolean(window.chrome?.webview && location.hostname === '127.0.0.1' && "
+                "!location.hash && document.querySelector('#connection.online') && "
+                "document.querySelector('#composer'))"
+            ) is True:
+                log_path.with_name('desktop-ready').write_text('ready', encoding='ascii')
+                return
+            sleep(0.25)
+        logger.error('Desktop page loaded without an authenticated Weaver connection')
+    except Exception:
+        logger.exception('Could not verify the desktop page')
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog='Weaver', description=TITLE)
     parser.add_argument('--data-dir', type=Path, default=Path.home() / '.agent-roundtable', help='记录目录')
@@ -123,7 +145,9 @@ def main(argv=None) -> int:
     window = webview.create_window(TITLE, server.url, width=1280, height=860, min_size=(380, 560),
                                    text_select=True, background_color='#F7F4EE')
     try:
-        webview.start(gui='edgechromium', debug=args.debug, private_mode=True,
+        webview.start(func=_verify_smoke_window if smoke_log else None,
+                      args=(window, Path(smoke_log)) if smoke_log else (),
+                      gui='edgechromium', debug=args.debug, private_mode=True,
                       icon=str(Path(__file__).resolve().parents[1] / 'web' / 'weaver.ico'))
     except Exception as exc:
         if smoke_log:
