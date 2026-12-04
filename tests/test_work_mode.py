@@ -36,7 +36,7 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name) / 'workspace'
+        self.root = Path(tmp.name).resolve(strict=True) / 'workspace'
         self.root.mkdir()
         self.doc = self.root / 'note.md'
         self.doc.write_bytes(b'original')

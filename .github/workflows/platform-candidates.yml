@@ -5,12 +5,18 @@ on:
     branches:
       - 'release-candidate/**'
   workflow_dispatch:
+    inputs:
+      windows_only:
+        description: Run only the Windows ARM64 desktop check
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   linux:
+    if: ${{ !inputs.windows_only }}
     name: Linux ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     # Build and smoke on Debian 12 (glibc 2.36) on each native architecture.
@@ -67,6 +73,7 @@ jobs:
           compression-level: 0
 
   macos:
+    if: ${{ !inputs.windows_only }}
     name: macOS ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
