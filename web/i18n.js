@@ -38,6 +38,7 @@
     '工作对话记录': 'Work conversation history',
     '在「{project}」中开始工作': 'Start working in {project}',
     '选择项目，开始工作': 'Choose a project to get started',
+    '使用 --workspace 启动织雀以选择一个只读目录。': 'Start Weaver with --workspace to select a read-only folder.',
     '选择工作目录，和成员一起处理文件。': 'Choose a working folder to collaborate on files.',
     '选择工作目录': 'Choose a working folder',
     '对话记录': 'Conversation history',

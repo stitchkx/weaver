@@ -5,7 +5,7 @@
   const labels = {queued:'排队中', running:'进行中', completed:'已完成', partial:'部分完成', failed:'失败', cancelling:'正在取消', cancelled:'已取消', interrupted:'上次退出时中断'};
   const READ_ONLY = 'read_only', CONFIRM_WRITE = 'confirm_write';
   let workspace = null, job = null, routes = [], catalogUnavailable = false;
-  let permission = CONFIRM_WRITE, defaultProjectId = null;
+  let permission = CONFIRM_WRITE, defaultProjectId = null, browserPreview = false;
   let busy = false, timer, pollVersion = 0, previewVersion = 0;
   let lastSubmission = null;
   const files = new Set(), participants = new Set(), picks = new Map();
@@ -127,11 +127,12 @@
     showWorkspace(status); sidebar(false,$('work-task')); sizeDraft();
   }
   function controls() {
-    $('work-pick').disabled = busy || active();
+    $('work-pick').disabled = browserPreview || busy || active();
+    $('work-weather-open').hidden = browserPreview;
     $('work-new').disabled = busy || active() || !workspace;
     const defaultButton = $('work-default-project');
     if (defaultButton) {
-      defaultButton.hidden = !workspace && !defaultProjectId;
+      defaultButton.hidden = browserPreview || !workspace && !defaultProjectId;
       defaultButton.disabled = busy || active();
       defaultButton.textContent = uiText(savedDefault() ? '取消默认项目' : '设为默认项目');
     }
@@ -142,25 +143,26 @@
     const members = $('work-members');
     members.textContent = selected.map(route => route.split('/').at(-1)).join(' · ') || uiText('选择模型');
     members.title = selected.length ? selected.map(routeLabel).join('\n') : '选择参与模型';
+    $('work-browse').disabled ||= browserPreview;
     const staged = document.querySelector(pendingChangeSelector);
     const permissionLocked = active() || questionPending();
-    const currentPermission = permissionLocked ? job.permission ?? CONFIRM_WRITE : permission;
+    const currentPermission = browserPreview ? READ_ONLY : permissionLocked ? job.permission ?? CONFIRM_WRITE : permission;
     const approval = $('work-approval');
     approval.textContent = uiText(currentPermission === READ_ONLY ? '只读' : staged ? '待确认写入' : '确认写入');
     approval.title = currentPermission === READ_ONLY && staged ? '只读 · 有待确认改动' : approval.textContent;
     for (const [id, choice] of [['work-permission-read-only',READ_ONLY],['work-permission-confirm',CONFIRM_WRITE]]) {
       const button = $(id);
       if (button) {
-        button.disabled = busy || permissionLocked;
+        button.disabled = busy || permissionLocked || browserPreview && choice === CONFIRM_WRITE;
         button.setAttribute('aria-pressed',String(choice === currentPermission));
       }
     }
     $('work-see-changes').hidden = !staged;
     $('work-empty-title').textContent = workspace ? window.weaverI18n.t('在「{project}」中开始工作',{project:workspace.name}) : uiText('选择项目，开始工作');
     $('work-get-started').textContent = uiText(workspace ? '选择成员' : '选择工作目录');
-    $('work-get-started').hidden = !!workspace && participants.size > 0;
+    $('work-get-started').hidden = browserPreview && !workspace || !!workspace && participants.size > 0;
     $('work-get-started').disabled = busy;
-    $('work-empty-hint').textContent = workspace ? (participants.size ? '描述你想完成的工作，按 Enter 发送。' : '选择参与成员后，即可发送第一条消息。') : '选择工作目录，和成员一起处理文件。';
+    $('work-empty-hint').textContent = workspace ? (participants.size ? '描述你想完成的工作，按 Enter 发送。' : '选择参与成员后，即可发送第一条消息。') : uiText(browserPreview ? '使用 --workspace 启动织雀以选择一个只读目录。' : '选择工作目录，和成员一起处理文件。');
     const answering = questionPending();
     const composer = $('work-task'), send = $('work-run');
     const sendLabel = uiText(answering ? '发送回答并继续任务' : '发送工作消息');
@@ -281,6 +283,8 @@
     const previousWorkspace = workspace;
     const changed = status.workspace?.id !== workspace?.id;
     workspace = status.workspace;
+    browserPreview = status.browser_preview === true;
+    if (browserPreview) permission = READ_ONLY;
     $('work-folder').textContent = workspace?.name || uiText('选择目录…');
     $('work-folder').title = workspace ? `当前项目：${workspace.name}。点击切换。` : '选择本机目录';
     $('work-local-search').hidden = !workspace;

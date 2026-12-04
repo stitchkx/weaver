@@ -615,7 +615,8 @@ def markdown(room: dict) -> str:
     return '\n'.join(lines)
 
 
-def create_app(authority: str, bootstrap_token: str, data_dir: Path) -> web.Application:
+def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
+               browser_preview=False, startup_workspace=None) -> web.Application:
     origin = f'http://{authority}'
     port = authority.rpartition(':')[2]
     cookie_name = f'{COOKIE}_{port}'
@@ -911,7 +912,8 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path) -> web.Appl
     register_intent_assist(app, lambda: service, room_id, object_body, Problem, validated_text, snapshot)
     register_work_mode(app, lambda: service, object_body, Problem,
                        lambda fields, direct, providers: local_seat(fields, direct, providers, service.magpie),
-                       lambda: service.gateway_catalog())
+                       lambda: service.gateway_catalog(), browser_preview=browser_preview,
+                       startup_workspace=startup_workspace)
     register_preferences(app, data_dir)
     register_chatgpt(app, lambda: service.providers.chatgpt)
     register_artifacts(app, lambda: service.store, object_body, Problem)

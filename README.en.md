@@ -30,6 +30,10 @@ Weaver ships without API keys, subscription sessions, chat history, or workspace
 
 The release supports the current API and verified subscription connections. Broader Claude, Cursor, and Google subscription support is planned. The app is free to download. Providers may bill independently under your account terms.
 
+## Other platforms
+
+The Linux x64 and ARM64 browser previews run from a terminal. The platform workflow builds and tests macOS Intel and Apple Silicon candidates separately. See the [browser edition guide](docs/BROWSER-EDITION.md) for launch steps, dependencies, and feature coverage.
+
 ## Build from source
 
 Use Python 3.13 on Windows and an isolated environment.

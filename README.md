@@ -34,6 +34,10 @@
 | 本地网页版：`agent-roundtable local` | 可用（开发与非 Windows 用） |
 | 联网版：多人邀请码进房，各带自己的 AI | ⬜ 协议已定（v0.2.0） |
 
+## 其他平台
+
+Linux x64／ARM64 浏览器版为预览版本，使用终端启动。macOS Intel／Apple Silicon 的构建和验收由平台工作流分别执行。各平台的启动方式、依赖与功能边界见[浏览器版说明](docs/BROWSER-EDITION.md)。
+
 ## Windows 桌面版
 
 解压 `weaver-<版本>-windows-x64-desktop.zip`，双击 `Weaver.exe`。程序在自己的窗口里运行，不打开浏览器；关闭窗口即退出。需要 Microsoft Edge WebView2 运行库（Windows 10/11 通常自带）。同一个记录目录同时只能打开一个织雀窗口。

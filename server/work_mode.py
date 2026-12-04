@@ -77,11 +77,12 @@ def parse_reply(raw, *, read_only=False):
 
 
 class WorkMode:
-    def __init__(self, service, local_seat, catalog, problem):
+    def __init__(self, service, local_seat, catalog, problem, *, browser_preview=False):
         self.service = service
         self.local_seat = local_seat
         self.catalog = catalog
         self.problem = problem
+        self.browser_preview = browser_preview
         self.lock = asyncio.Lock()
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix='work-seat')
         self.workspace = self.files = self.job = self.runner = None
@@ -98,7 +99,10 @@ class WorkMode:
                 self.job['persisted'] = False
 
     def status(self):
-        return dict(workspace=self.workspace, job=self.job)
+        status = dict(workspace=self.workspace, job=self.job)
+        if self.browser_preview:
+            status['browser_preview'] = True
+        return status
 
     def idle(self):
         if self.job and self.job['status'] in ACTIVE:
@@ -133,15 +137,19 @@ class WorkMode:
         self.receipts.clear()
         return self.status()
 
+    def activate_directory(self, files):
+        root = files._root
+        project_id, project = self.project_registry().register(root, workspace_binding(root, files._identity))
+        return self.activate_project(files, project_id, project)
+
     async def pick(self):
         async with self.lock:
             self.idle()
+            if self.browser_preview:
+                raise self.problem(403, '使用 --workspace 启动织雀以授权一个只读目录。')
             path = await asyncio.to_thread(work_picker.pick_directory)
             if path:
-                root = Path(path)
-                files = await asyncio.to_thread(WorkspaceFiles, root)
-                project_id, project = self.project_registry().register(root, workspace_binding(root, files._identity))
-                return self.activate_project(files, project_id, project)
+                return self.activate_directory(await asyncio.to_thread(WorkspaceFiles, Path(path)))
             return self.status()
 
     async def select_project(self, data):
@@ -197,9 +205,11 @@ class WorkMode:
             self.idle()
             task, models, paths = data['task'], data['models'], data['files']
             include_file_list = data.get('include_file_list', False)
-            permission = data.get('permission', CONFIRM_WRITE)
+            permission = data.get('permission', READ_ONLY if self.browser_preview else CONFIRM_WRITE)
             if permission not in (READ_ONLY, CONFIRM_WRITE):
                 raise self.problem(400, '工作权限无效。')
+            if self.browser_preview and permission != READ_ONLY:
+                raise self.problem(403, '浏览器预览版的工作目录为只读。')
             if (type(include_file_list) is not bool or not isinstance(task, str) or not task.strip() or len(task) > 8000 or '\x00' in task
                     or not isinstance(models, list) or not 1 <= len(models) <= 3
                     or any(not isinstance(m, str) for m in models) or len(set(models)) != len(models)
@@ -495,6 +505,8 @@ class WorkMode:
 
     async def apply(self, data):
         async with self.lock:
+            if self.browser_preview:
+                raise self.problem(403, '浏览器预览版的工作目录为只读。')
             self.selected(data['workspace_id'])
             job = self.job
             if job is None:
@@ -529,9 +541,16 @@ class WorkMode:
         self.pool.shutdown()
 
 
-def register(app, service, object_body, problem, local_seat, catalog):
-    mode = WorkMode(service, local_seat, catalog, problem)
+def register(app, service, object_body, problem, local_seat, catalog, *,
+             browser_preview=False, startup_workspace=None):
+    mode = WorkMode(service, local_seat, catalog, problem, browser_preview=browser_preview)
     app.on_shutdown.append(mode.close)
+
+    if startup_workspace is not None:
+        async def activate(_app):
+            mode.activate_directory(startup_workspace)
+
+        app.on_startup.append(activate)
 
     async def body(request, keys=(), optional=()):
         data = await object_body(request)

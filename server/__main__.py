@@ -6,6 +6,7 @@ import argparse
 import secrets
 import socket
 import sqlite3
+import sys
 import threading
 import webbrowser
 from pathlib import Path
@@ -23,7 +24,17 @@ def main(argv=None) -> int:
     local.add_argument('--port', type=int, default=0, help='监听端口，0 表示自动选择')
     local.add_argument('--data-dir', type=Path, default=Path.home() / '.agent-roundtable', help='记录目录')
     local.add_argument('--no-browser', action='store_true', help='打印启动链接')
+    browser_preview = sys.platform in ('linux', 'darwin')
+    if browser_preview:
+        local.add_argument('--workspace', type=Path, help='Authorise a folder for read-only work in this session')
     args = parser.parse_args(argv)
+    workspace = None
+    if browser_preview and args.workspace is not None:
+        from .work_files import WorkspaceFiles
+        try:
+            workspace = WorkspaceFiles(args.workspace.absolute())
+        except (OSError, ValueError):
+            local.error('--workspace must be an accessible local directory')
     if not 0 <= args.port <= 65535:
         local.error('--port 必须介于 0 和 65535 之间。')
 
@@ -41,7 +52,8 @@ def main(argv=None) -> int:
                 else:
                     threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
 
-            web.run_app(create_app(authority, token, args.data_dir), sock=listener,
+            web.run_app(create_app(authority, token, args.data_dir, browser_preview=browser_preview,
+                                   startup_workspace=workspace), sock=listener,
                         access_log=None, print=launch)
     except sqlite3.Error as exc:
             parser.exit(1, database_startup_message(exc, args.data_dir) + '\n')
