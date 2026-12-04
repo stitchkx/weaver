@@ -1,4 +1,5 @@
 import asyncio
+import http.client
 import json
 import os
 import tempfile
@@ -41,6 +42,7 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         self.doc = self.root / 'note.md'
         self.doc.write_bytes(b'original')
         self.requests = []
+        self.opencode_sessions = []
         self.both = asyncio.Event()
         self.release = asyncio.Event()
         self.malformed = False
@@ -49,6 +51,8 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             payload = await request.json()
             account = request.headers['Authorization']
             self.requests.append((account, payload))
+            if session := request.headers.get('x-opencode-session'):
+                self.opencode_sessions.append(session)
             if len(self.requests) >= 2:
                 self.both.set()
             await asyncio.wait_for(self.release.wait(), 5)
@@ -76,6 +80,7 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             return web.json_response({'data': [{'id': 'codex/gpt-work-test'}]})
         fake.router.add_get('/v1/models', catalog)
         fake.router.add_post('/v1/chat/completions', model)
+        fake.router.add_post('/inference/go/openai/v1/chat/completions', model)
         target = TestServer(fake)
         await target.start_server()
         self.addAsyncCleanup(target.close)
@@ -121,6 +126,31 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
                     return job
                 await asyncio.sleep(.01)
         return await asyncio.wait_for(poll(), 5)
+
+    async def test_opencode_session_survives_followup_in_work_thread(self):
+        row = await self.client.post('/api/providers', json=dict(
+            name='OpenCode Go', protocol='openai', enabled=True, models=['fixture-model'],
+            base_url='https://opencode.ai/inference/go/openai/v1', api_key='fixture-open-code',
+            source='subscription',
+        ))
+        self.assertEqual(row.status, 200, await row.text())
+        pid = (await row.json())['provider']['id']
+        params = dict(self.params, models=[f'direct/{pid}/fixture-model'])
+
+        def loopback(hostname, port, timeout):
+            self.assertEqual(hostname, 'opencode.ai')
+            return http.client.HTTPConnection(*self.gateway, timeout=timeout)
+
+        self.release.set()
+        with patch('server.direct.http.client.HTTPSConnection', loopback):
+            first = await self.finish((await self.post('run', params))['id'])
+            second = await self.finish((await self.post('run', dict(
+                params, client_id=uuid.uuid4().hex, task='Refine the proposal',
+            )))['id'])
+        self.assertEqual(first['thread_id'], second['thread_id'])
+        self.assertNotEqual(first['id'], second['id'])
+        self.assertEqual(len(self.opencode_sessions), 2)
+        self.assertEqual(self.opencode_sessions[0], self.opencode_sessions[1])
 
     async def test_delivered_file_requires_approval_and_unchanged_bytes(self):
         self.release.set()

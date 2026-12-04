@@ -127,7 +127,8 @@ async def decide(mode, jid, data):
                 raise mode.problem(409, '此历史任务缺少文件快照，请在对话中继续提问。')
             mode.base, mode.context = state['base'], state['context']
             service = mode.service()
-            mode.seats = [mode.local_seat(dict(id=r['seat'], owner='owner', label=r['model'], model=r['model'], room_id=jid, calls=service.calls),
+            tid = job.get('thread_id', jid)
+            mode.seats = [mode.local_seat(dict(id=r['seat'], owner='owner', label=r['model'], model=r['model'], room_id=tid, calls=service.calls),
                                          r['model'] in direct, service.providers) for r in job['calls'] if r['phase']=='proposal' and r['status']=='completed' and r['model'] in needed]
         job.setdefault('round', 0)
         job.setdefault('directions', []).append(dict(id=decision_id, after_round=job['round'], rounds=rounds, text=direction.strip()))

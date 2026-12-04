@@ -1,3 +1,5 @@
+import asyncio
+import http.client
 import json
 import tempfile
 import unittest
@@ -87,6 +89,63 @@ class DirectProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await (await self.client.get('/api/preferences')).json(), {})
         self.assertEqual((await self.client.delete(url)).status, 200)
         self.assertEqual((await (await self.client.get('/api/providers')).json())['providers'], [])
+
+    async def test_minimax_subscription_rejects_non_plan_keys(self):
+        urls = ('https://api.minimax.cn/v1', 'https://api.minimax.io/v1',
+                'https://api.minimax.io:443/v1', 'https://API.MINIMAX.IO/v1/')
+        for url in urls:
+            data = dict(name='MiniMax M Plan', protocol='openai', base_url=url,
+                        models=['MiniMax-M3.1-Flash'], enabled=True, source='subscription')
+            ordinary_key = 'pay-as-you-go-fixture'
+            bad = await self.client.post('/api/providers', json={**data, 'api_key': ordinary_key})
+            self.assertEqual(bad.status, 400)
+            self.assertNotIn(ordinary_key, await bad.text())
+            plan_key = 'sk-' + 'cp-' + 'fixture-test-only'
+            saved = await self.client.post('/api/providers', json={**data, 'api_key': plan_key})
+            self.assertEqual(saved.status, 200)
+            pid = (await saved.json())['provider']['id']
+            rotation = await self.client.put('/api/providers/' + pid, json={'api_key': ordinary_key})
+            self.assertEqual(rotation.status, 400)
+        self.assertFalse(self.calls)
+
+    async def test_opencode_go_session_header_is_stable_per_room_and_provider(self):
+        from server.direct import DirectSeat
+
+        def loopback(hostname, port, timeout):
+            self.assertIn(hostname, ('opencode.ai', 'other.example'))
+            return http.client.HTTPConnection('127.0.0.1', self.upstream.port, timeout=timeout)
+
+        registry = Providers(self.directory)
+        options = dict(name='OpenCode Go', protocol='openai', models=['kimi-k3'], enabled=True,
+                       source='subscription', api_key='opencode-fixture')
+        url = 'https://opencode.ai/inference/go/openai/v1'
+        ids = [registry.save({**options, 'base_url': host})['id'] for host in
+               (url, url, 'https://other.example/inference/go/openai/v1')]
+        room_ids = ('room-one', 'room-one', 'room-two', 'room-one', 'room-one')
+        with patch('server.direct.http.client.HTTPSConnection', loopback):
+            for room, pid in zip(room_ids, [ids[0], ids[0], ids[0], ids[1], ids[2]]):
+                seat = DirectSeat(id='s1', label='Kimi', owner='local', model=f'direct/{pid}/kimi-k3',
+                                  room_id=room, providers=registry)
+                await asyncio.to_thread(seat.reply, [{'role': 'user', 'content': 'Reply OK.'}], 32)
+        sessions = [headers.get('x-opencode-session') for _, headers, _ in self.calls]
+        self.assertTrue(sessions[0])
+        self.assertEqual(sessions[0], sessions[1])
+        self.assertEqual(len(set(sessions[1:4])), 3)
+        self.assertIsNone(sessions[4])
+        self.assertTrue(all('room-' not in value for value in sessions[:4]))
+
+    def test_opencode_discovery_filters_non_chat_and_unavailable_free_models(self):
+        from server.direct import discovered_models
+
+        entries = [dict(id='chat', type='chat', go={'monthly_usage': {'go': 10}}),
+                   dict(id='embedding', type='embedding'), dict(id='decision', type='decision'),
+                   dict(id='free', type='chat', go={'monthly_usage': None})]
+        with patch('server.direct.request_json', return_value={'data': entries}):
+            key = 'fixture-open-code'
+            opencode = ('openai', 'https://OpenCode.ai:443/inference/go/openai/v1', None, key)
+            self.assertEqual(discovered_models(opencode), ['chat'])
+            relay = ('openai', self.address, None, key)
+            self.assertEqual(discovered_models(relay), ['chat', 'embedding', 'decision', 'free'])
 
     async def test_responses_only_relay_without_magpie(self):
         url = await self.register('responses', 'private-token-a', ['org/manual'])

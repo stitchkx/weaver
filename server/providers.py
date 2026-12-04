@@ -115,7 +115,7 @@ class Providers:
                     any(not valid_model(m) for m in models)):
                 raise ProviderError('请输入有效的模型 ID。')
             row['models'] = list(dict.fromkeys(models))
-            endpoint(row['base_url'])
+            url = endpoint(row['base_url'])
             row['base_url'] = row['base_url'].rstrip('/')
             if previous and self._binding(previous) != self._binding(row):
                 row['source'] = 'key'
@@ -132,6 +132,11 @@ class Providers:
                 if hmac.compare_digest(old_key, key):
                     raise ProviderError('新地址需要不同的密钥。')
             active_key = key or (self._key(previous) if previous else '')
+            minimax_plan = (row['source'] == 'subscription' and url.scheme == 'https'
+                            and url.port in (None, 443)
+                            and url.hostname.rstrip('.') in ('api.minimax.cn', 'api.minimax.io'))
+            if minimax_plan and active_key and not active_key.startswith('sk-cp-'):
+                raise ProviderError('请使用 MiniMax M Plan 控制台提供的订阅密钥（以 sk-cp- 开头）。')
             if active_key and any(active_key in value for value in [row['name'], row['base_url'], *models]):
                 raise ProviderError('公开设置不能包含密钥。')
             if key and self.storage == 'windows-dpapi':

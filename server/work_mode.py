@@ -241,10 +241,10 @@ class WorkMode:
                     context['workspace_file_list'] = await asyncio.to_thread(self.file_list_context, min(3000, room - 100))
                     messages = self.messages(context)
             jid = secrets.token_hex(16)
-            self.seats = [self.local_seat(dict(id=f's{i}', owner='owner', label=model, model=model,
-                                               room_id=jid, calls=service.calls), model in direct, service.providers)
-                          for i, model in enumerate(models, 1)]
             tid = self.job.get('thread_id', self.job['id']) if self.job else jid
+            self.seats = [self.local_seat(dict(id=f's{i}', owner='owner', label=model, model=model,
+                                               room_id=tid, calls=service.calls), model in direct, service.providers)
+                          for i, model in enumerate(models, 1)]
             self.job = dict(id=jid, thread_id=tid, turns=turns, workspace_id=self.workspace['id'], task=task, status='running',
                             phase='proposal', reviewed=False, calls=[], changes=[], permission=permission)
             self.job['discussion_context'] = dict(base=base, context=context)

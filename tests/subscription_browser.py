@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from aiohttp import web
-from playwright.async_api import async_playwright
+from playwright.async_api import async_playwright, expect
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server.local import create_app
@@ -37,7 +37,7 @@ async def main():
         host = '127.0.0.1:' + str(app_sock.getsockname()[1])
 
         def local_connection(hostname, port, timeout):
-            assert hostname in {'api.synthetic.new', 'api.nano-gpt.com'}
+            assert hostname in {'api.synthetic.new', 'api.nano-gpt.com', 'api.minimax.cn', 'api.minimax.io', 'opencode.ai'}
             return http.client.HTTPConnection(*upstream_sock.getsockname(), timeout=timeout)
 
         with tempfile.TemporaryDirectory() as tmp, patch('server.local.catalog', return_value=[]), patch('server.direct.http.client.HTTPSConnection', local_connection):
@@ -54,15 +54,18 @@ async def main():
                     panel = page.locator('#subscription-plans')
                     await panel.locator('summary').click()
                     configs = [
-                        ({'env': {'ANTHROPIC_BASE_URL': 'https://api.synthetic.new/anthropic', 'ANTHROPIC_AUTH_TOKEN': key, 'ANTHROPIC_MODEL': 'syn:large:text'}}, '/anthropic/v1/messages'),
-                        ({'base_url': 'https://api.nano-gpt.com/api/v1', 'models': ['example-model'], 'api_key': key}, '/api/subscription/v1/chat/completions'),
+                        ('api.synthetic.new', {'env': {'ANTHROPIC_BASE_URL': 'https://api.synthetic.new/anthropic', 'ANTHROPIC_AUTH_TOKEN': key, 'ANTHROPIC_MODEL': 'syn:large:text'}}, '/anthropic/v1/messages'),
+                        ('api.nano-gpt.com', {'base_url': 'https://api.nano-gpt.com/api/v1', 'models': ['example-model'], 'api_key': key}, '/api/subscription/v1/chat/completions'),
+                        ('api.minimax.cn', {'base_url': 'https://api.minimax.cn/v1', 'models': ['MiniMax-M3.1-Flash'], 'api_key': 'sk-cp-' + key}, '/v1/chat/completions'),
+                        ('api.minimax.io', {'base_url': 'https://api.minimax.io/v1', 'models': ['MiniMax-M3.1-Flash'], 'api_key': 'sk-cp-' + key}, '/v1/chat/completions'),
+                        ('opencode.ai', {'base_url': 'https://opencode.ai/inference/go/openai/v1', 'models': ['kimi-k3'], 'api_key': key}, '/inference/go/openai/v1/chat/completions'),
                     ]
                     async def upload(config):
                         await panel.locator('[type=file]').set_input_files({'name': 'settings.json', 'mimeType': 'application/json', 'buffer': json.dumps(config).encode()})
 
                     await upload({'base_url': 'https://other.invalid', 'api_key': key})
                     await panel.get_by_text('无法导入', exact=False).wait_for()
-                    for config, path in configs:
+                    for upstream_host, config, path in configs:
                         await upload(config)
                         await panel.get_by_text('已读取选定配置', exact=False).wait_for()
                         model = await panel.locator('textarea').input_value()
@@ -85,20 +88,35 @@ async def main():
                         assert len(confirmations) == 2 and all(all(value in msg for value in [name, address, model]) and key not in msg for msg in confirmations)
                         card = page.locator('.provider-row').filter(has_text=name)
                         await page.locator('#provider-filter').select_option('subscription')
-                        assert await card.count() == 1
+                        await expect(card).to_have_count(1)
+                        await card.locator('summary').click()
                         await card.get_by_role('button', name='测试回复', exact=False).click()
                         await page.locator('#provider-status').get_by_text('连接成功', exact=False).wait_for()
                         endpoint, headers, body = calls[-1]
                         assert endpoint == path and body['model'] == model
-                        assert 'x-api-key' not in headers and headers.get('Authorization') == 'Bearer ' + key
+                        sent_key = config['api_key'] if 'api_key' in config else key
+                        assert 'x-api-key' not in headers and headers.get('Authorization') == 'Bearer ' + sent_key
+                        assert not {'tools', 'tool_choice'} & body.keys()
+                        session = headers.get('x-opencode-session')
+                        assert bool(session) == (upstream_host == 'opencode.ai')
+                        if session:
+                            assert headers['User-Agent'].startswith('Weaver/')
                         assert not await panel.locator('[type=password]').input_value()
                     assert len(calls) == len(configs)
                     db = Providers(Path(tmp))
                     assert key not in db.path.read_text()
                     if sys.platform == 'win32':
-                        assert db.storage == 'windows-dpapi' and len(db.routes()) == 2
-                        assert all(db.resolve(row['id'], probe=True)[3] == key for row in db.listing()['providers'])
-                    print('PASS: selected-file import, restricted endpoint rejection, confirmation/cancel, two direct wire protocols, key clearing and', db.storage)
+                        assert db.storage == 'windows-dpapi' and len(db.routes()) == len(configs)
+                        for row in db.listing()['providers']:
+                            expected_key = 'sk-cp-' + key if row['name'].startswith('MiniMax') else key
+                            assert db.resolve(row['id'], probe=True)[3] == expected_key
+                    await page.locator('[data-category="appearance"]').click()
+                    await page.locator('#ui-language').select_option('en')
+                    await page.locator('[data-category="providers"]').click()
+                    await panel.locator('summary').click()
+                    await expect(panel.get_by_label('Subscription API key')).to_be_visible(timeout=1500)
+                    await expect(panel.get_by_role('button', name='Review and save subscription')).to_be_visible()
+                    print('PASS: five subscription presets, file import, confirmation/cancel, provider-specific wire requests, English labels and', db.storage)
                     await browser.close()
             finally:
                 await app.cleanup()

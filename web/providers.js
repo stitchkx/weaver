@@ -35,6 +35,11 @@ const providerSettings = (() => {
     DeepSeek: ['openai', 'https://api.deepseek.com', 'deepseek-flash\ndeepseek-v4-pro'],
     Qwen: ['openai', 'https://dashscope.aliyuncs.com/compatible-mode/v1', ''],
     Gemini: ['openai', 'https://generativelanguage.googleapis.com/v1beta/openai/', ''],
+    OpenRouter: ['openai', 'https://openrouter.ai/api/v1', ''],
+    'Nous Portal API': ['openai', 'https://inference-api.nousresearch.com/v1', ''],
+    'xAI Grok': ['responses', 'https://api.x.ai/v1', ''],
+    'Kimi API': ['openai', 'https://api.moonshot.ai/v1', ''],
+    'Z.AI GLM API': ['openai', 'https://api.z.ai/api/paas/v4', ''],
     custom: ['openai', '', ''],
     'relay-openai': ['openai', '', ''],
     'relay-responses': ['responses', '', ''],
@@ -86,6 +91,7 @@ const providerSettings = (() => {
     $('provider-preset').parentElement.hidden = !!row;
     $('provider-preset-search').parentElement.hidden = !!row;
     filterPresets();
+    updatePresetHelp();
     updateUrlHint();
     $('provider-browser').hidden = true;
     $('provider-add').hidden = true;
@@ -99,6 +105,12 @@ const providerSettings = (() => {
       option.hidden = option.value !== 'custom' && ![option.text, protocol, url].some(value => value.toLowerCase().includes(query));
     }
   }
+  function updatePresetHelp() {
+    const preset = $('provider-preset').value;
+    for (const help of form.querySelectorAll('[data-provider-preset]')) {
+      help.hidden = !!editing || help.dataset.providerPreset !== preset;
+    }
+  }
   $('provider-preset-search').oninput = filterPresets;
   $('provider-preset').onchange = event => {
     const preset = event.target.value;
@@ -107,6 +119,7 @@ const providerSettings = (() => {
     $('provider-protocol').value = protocol;
     $('provider-url').value = url;
     $('provider-models').value = modelIds;
+    updatePresetHelp();
     updateUrlHint();
     $('provider-key').value = '';
     $('discovered-models').replaceChildren();
@@ -490,6 +503,7 @@ const providerSettings = (() => {
         if (!select.value) return;
         const row = providers[Number(select.value)];
         $('provider-preset').value = 'custom';
+        updatePresetHelp();
         $('provider-name').value = row.name; $('provider-url').value = row.base_url;
         $('provider-protocol').value = row.protocol;
         $('provider-protocol').dispatchEvent(new Event('change'));

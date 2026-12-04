@@ -2,7 +2,9 @@
 import http.client
 import json
 from dataclasses import dataclass, field
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from agent_roundtable import __version__
 from agent_roundtable.seats import Reply, Seat, SeatError
 from agent_roundtable.tokens import estimate, estimate_messages
 from .diagnostics import RecentCalls
@@ -30,16 +32,26 @@ class DirectSeat(Seat):
                 target = self.providers.resolve(pid, model)
             except ProviderError as exc:
                 raise SeatError(str(exc)) from None
-            return complete(target, messages, max_tokens)
+            conversation = (pid, self.room_id) if self.room_id else None
+            return complete(target, messages, max_tokens, conversation=conversation)
 
         return self.calls.call('direct', model, execute, **context)
 
 
-def request_json(target, method, suffix, payload=None, timeout=120):
+def _opencode_go(url):
+    return (url.scheme == 'https' and url.hostname.rstrip('.') == 'opencode.ai'
+            and url.port in (None, 443) and url.path.rstrip('/') == '/inference/go/openai/v1')
+
+
+def request_json(target, method, suffix, payload=None, timeout=120, *, conversation=None):
     protocol, address, _, key = target
     url = endpoint(address)
     path = url.path.rstrip('/') + suffix
     headers = {'Accept': 'application/json'}
+    if method == 'POST' and _opencode_go(url):
+        session = uuid5(NAMESPACE_URL, 'Weaver/OpenCode/' + '/'.join(conversation)) if conversation else uuid4()
+        headers['x-opencode-session'] = 'ses_' + session.hex
+        headers['User-Agent'] = f'Weaver/{__version__}'
     if protocol == 'anthropic':
         headers['anthropic-version'] = '2023-06-01'
         if address.rstrip('/') == 'https://api.synthetic.new/anthropic/v1':
@@ -75,7 +87,7 @@ def request_json(target, method, suffix, payload=None, timeout=120):
         conn.close()
 
 
-def complete(target, messages, max_tokens, timeout=120):
+def complete(target, messages, max_tokens, timeout=120, *, conversation=None):
     protocol, address, model, key = target
     payload = {'model': model}
     if protocol == 'anthropic':
@@ -93,7 +105,7 @@ def complete(target, messages, max_tokens, timeout=120):
             endpoint(address).hostname == 'api.openai.com' and model.startswith('gpt-'))
         limit_field = 'max_completion_tokens' if modern else 'max_tokens'
         payload.update(messages=messages, **{limit_field: max_tokens})
-    data = request_json(target, 'POST', suffix, payload, timeout)
+    data = request_json(target, 'POST', suffix, payload, timeout, conversation=conversation)
     try:
         usage = data.get('usage') or {}
         if protocol == 'anthropic':
@@ -142,8 +154,18 @@ def discovered_models(target):
     entries = request_json(target, 'GET', '/models', timeout=15).get('data')
     if not isinstance(entries, list):
         raise SeatError('服务商未返回模型目录。')
-    return list(dict.fromkeys(entry['id'] for entry in entries if isinstance(entry, dict)
-                              and valid_model(entry.get('id')) and target[3] not in entry['id']))
+    models = []
+    opencode_go = _opencode_go(endpoint(target[1]))
+    for entry in entries:
+        if not isinstance(entry, dict) or not valid_model(entry.get('id')) or target[3] in entry['id']:
+            continue
+        if opencode_go:
+            go = entry.get('go')
+            free = isinstance(go, dict) and go.get('monthly_usage', {}) is None
+            if entry.get('type') not in (None, 'chat') or free:
+                continue
+        models.append(entry['id'])
+    return list(dict.fromkeys(models))
 
 
 def discover(providers, pid):

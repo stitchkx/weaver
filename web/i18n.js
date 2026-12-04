@@ -180,7 +180,6 @@
     '搜索预设': 'Search presets',
     '供应商名称、协议或域名': 'Provider name, protocol, or domain',
     '供应商预设': 'Provider preset',
-    '自定义 API 接口': 'Custom API endpoint',
     '第三方中转': 'Third-party relays',
     'OpenAI 兼容中转 · Chat Completions': 'OpenAI-compatible relay · Chat Completions',
     'OpenAI 兼容中转 · Responses': 'OpenAI-compatible relay · Responses',
@@ -233,6 +232,11 @@
     '前往 GitHub 下载': 'Download on GitHub',
   };
   const app = {
+    'provider.customOption': ['自定义 API 接口（手动填写）', 'Custom API endpoint (manual entry)'],
+    'provider.customHelp': ['选择供应商支持的协议，填写接口地址和 API 密钥。可手动填写模型 ID，也可保存后编辑此供应商并点击「读取模型」。', 'Choose a protocol your provider supports and enter its endpoint URL and API key. Enter model IDs manually, or save, edit the provider, and click Load models.'],
+    'provider.geminiCredits': ['符合条件的 Google AI Pro 和 Ultra 用户可在 Google AI Studio 领取每月 Google Cloud 额度，并通过付费 Gemini API 密钥在织雀等外部应用中使用这些额度。', 'In Google AI Studio, eligible Google AI Pro and Ultra subscribers can claim monthly Google Cloud credits and use them with a paid Gemini API key in external apps such as Weaver.'],
+    'provider.geminiCreditsGuide': ['查看领取步骤', 'See how to claim credits'],
+    'provider.nousBilling': ['使用 Nous Portal 开发者 API 密钥时，按用量扣除 API 额度。通过 Hermes 登录使用套餐内额度。', 'Requests made with a Nous Portal developer API key draw from API credits based on usage. Hermes sign-in uses the plan’s included usage.'],
     'app.language': ['界面语言', 'Interface language'],
     'app.requestFailed': ['请求失败（HTTP {status}）', 'Request failed (HTTP {status})'],
     'app.route.unselected': ['尚未选择', 'Not selected'],

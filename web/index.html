@@ -119,7 +119,32 @@
           <small>本机预览地址、协议和模型。请核对地址，并在下方填写该接口的密钥。</small>
         </details>
         <label>搜索预设<input id="provider-preset-search" type="search" placeholder="供应商名称、协议或域名"></label>
-        <label>供应商预设<select id="provider-preset"><option value="custom">自定义 API 接口</option><optgroup label="第三方中转"><option value="relay-openai">OpenAI 兼容中转 · Chat Completions</option><option value="relay-responses">OpenAI 兼容中转 · Responses</option><option value="relay-anthropic">Anthropic 兼容中转 · Messages</option></optgroup><optgroup label="官方 API 密钥"><option>OpenAI</option><option>Anthropic</option><option>DeepSeek</option><option>Qwen</option><option>Gemini</option></optgroup></select></label>
+        <label>供应商预设<select id="provider-preset">
+          <option value="custom" data-i18n="provider.customOption">自定义 API 接口（手动填写）</option>
+          <optgroup label="第三方中转">
+            <option value="relay-openai">OpenAI 兼容中转 · Chat Completions</option>
+            <option value="relay-responses">OpenAI 兼容中转 · Responses</option>
+            <option value="relay-anthropic">Anthropic 兼容中转 · Messages</option>
+          </optgroup>
+          <optgroup label="官方 API 密钥">
+            <option>OpenAI</option>
+            <option value="Anthropic">Claude (Anthropic)</option>
+            <option>DeepSeek</option>
+            <option>Qwen</option>
+            <option>Gemini</option>
+            <option>OpenRouter</option>
+            <option>Nous Portal API</option>
+            <option>xAI Grok</option>
+            <option>Kimi API</option>
+            <option>Z.AI GLM API</option>
+          </optgroup>
+        </select></label>
+        <small class="hint" id="provider-custom-help" data-provider-preset="custom" data-i18n="provider.customHelp" hidden>选择供应商支持的协议，填写接口地址和 API 密钥。可手动填写模型 ID，也可保存后编辑此供应商并点击「读取模型」。</small>
+        <small class="hint" id="provider-gemini-help" data-provider-preset="Gemini" hidden>
+          <span data-i18n="provider.geminiCredits">符合条件的 Google AI Pro 和 Ultra 用户可在 Google AI Studio 领取每月 Google Cloud 额度，并通过付费 Gemini API 密钥在织雀等外部应用中使用这些额度。</span>
+          <a href="https://aistudio.google.com/docs/google-ai-plans" target="_blank" rel="noopener noreferrer" data-i18n="provider.geminiCreditsGuide">查看领取步骤</a>
+        </small>
+        <small class="hint" id="provider-nous-help" data-provider-preset="Nous Portal API" data-i18n="provider.nousBilling" hidden>使用 Nous Portal 开发者 API 密钥时，按用量扣除 API 额度。通过 Hermes 登录使用套餐内额度。</small>
         <label>显示名称<input id="provider-name" required></label>
         <label>接口协议<select id="provider-protocol"><option value="openai">OpenAI Chat Completions</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></select></label>
         <label>接口地址<input id="provider-url" type="url" placeholder="https://relay.example/api/v1" required aria-describedby="provider-url-hint"></label>

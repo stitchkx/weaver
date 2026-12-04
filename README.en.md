@@ -28,7 +28,7 @@ In a test project, choose **Reference files → Fetch weather to draft**, then e
 
 Weaver ships without API keys, subscription sessions, chat history, or workspace files. Your application records are stored on your computer. Model providers receive the messages and context you send them. In Work mode, selected files supply their contents and the optional directory list supplies relative filenames. You can turn that list off under **Reference files**.
 
-The release supports the current API and verified subscription connections. Broader Claude, Cursor, and Google subscription support is planned. The app is free to download. Providers may bill independently under your account terms.
+See [Model providers and subscriptions](docs/SUBSCRIPTIONS.en.md) for supported subscription keys, official API presets, and custom endpoints. The app is free to download. Providers bill under their own account terms.
 
 ## Other platforms
 

@@ -31,11 +31,28 @@ async def main():
         calls.append(request.headers.get('Authorization'))
         return web.json_response({'choices': [{'message': {'content': 'local fixture'}}]})
 
+    custom_calls = []
+
+    async def custom_models(request):
+        custom_calls.append((request.method, request.path, request.headers.get('Authorization')))
+        return web.json_response({'data': [{'id': 'manual-fixture-model'}]})
+
+    async def custom_response(request):
+        custom_calls.append((request.method, request.path, request.headers.get('Authorization'), await request.json()))
+        return web.json_response({'status': 'completed', 'output': [
+            {'type': 'message', 'role': 'assistant', 'content': [{'type': 'output_text', 'text': 'local fixture'}]},
+        ]})
+
     relay = web.Application()
     relay.router.add_post('/v1/chat/completions', upstream)
+    relay.router.add_get('/manual/v1/models', custom_models)
+    relay.router.add_post('/manual/v1/responses', custom_response)
     upstream_runner, relay_host = await serve(relay)
     endpoint = f'http://{relay_host}/v1'
-    with tempfile.TemporaryDirectory() as tmp, patch('server.local.catalog', return_value=[]), patch('server.local.read_catalog', return_value=[]):
+    with (tempfile.TemporaryDirectory() as tmp,
+          patch('server.local.catalog', return_value=[]),
+          patch('server.local.read_catalog', return_value=[]),
+          patch('server.local.check_latest', return_value=None)):
         sock = socket.socket()
         sock.bind(('127.0.0.1', 0))
         host = '127.0.0.1:' + str(sock.getsockname()[1])
@@ -127,11 +144,105 @@ async def main():
                 assert options == ['custom', 'Qwen']
                 await page.locator('#provider-preset').select_option('Qwen')
                 await expect(page.locator('#provider-url')).to_have_value('https://dashscope.aliyuncs.com/compatible-mode/v1')
+                preset_search = page.locator('#provider-preset-search')
+                preset = page.locator('#provider-preset')
+                official = [
+                    ('openrouter.ai', 'OpenRouter', 'openai', 'https://openrouter.ai/api/v1'),
+                    ('inference-api.nousresearch.com', 'Nous Portal API', 'openai', 'https://inference-api.nousresearch.com/v1'),
+                    ('api.x.ai', 'xAI Grok', 'responses', 'https://api.x.ai/v1'),
+                    ('api.moonshot.ai', 'Kimi API', 'openai', 'https://api.moonshot.ai/v1'),
+                    ('api.z.ai', 'Z.AI GLM API', 'openai', 'https://api.z.ai/api/paas/v4'),
+                    ('claude', 'Claude (Anthropic)', 'anthropic', 'https://api.anthropic.com/v1'),
+                    ('generativelanguage.googleapis.com', 'Gemini', 'openai', 'https://generativelanguage.googleapis.com/v1beta/openai/'),
+                ]
+                for query, label, protocol, url in official:
+                    await preset_search.fill(query)
+                    option = preset.get_by_role('option', name=label, exact=True)
+                    await expect(option).to_have_count(1, timeout=1500)
+                    await preset.select_option(label=label)
+                    await expect(page.locator('#provider-protocol')).to_have_value(protocol)
+                    await expect(page.locator('#provider-url')).to_have_value(url)
+                    await expect(page.locator('#provider-key')).to_have_value('')
+
+                gemini_help = page.locator('#provider-gemini-help')
+                nous_help = page.locator('#provider-nous-help')
+                await expect(gemini_help).to_be_visible(timeout=1500)
+                await expect(gemini_help).to_contain_text('付费 Gemini API 密钥')
+                await expect(gemini_help.get_by_role('link')).to_have_attribute('href', 'https://aistudio.google.com/docs/google-ai-plans')
+                await preset_search.fill('nous')
+                await preset.select_option(label='Nous Portal API')
+                await expect(gemini_help).to_be_hidden()
+                await expect(nous_help).to_contain_text('按用量扣除 API 额度')
+                await expect(nous_help).to_contain_text('Hermes')
+
+                await page.locator('[data-category="appearance"]').click()
+                await page.locator('#ui-language').select_option('en')
+                await page.locator('[data-category="providers"]').click()
+                await page.locator('#provider-add').click()
+                await preset.select_option(label='Nous Portal API')
+                await expect(nous_help).to_contain_text('API credits')
+                await preset.select_option(label='Gemini')
+                await expect(nous_help).to_be_hidden()
+                await expect(gemini_help).to_contain_text('eligible Google AI Pro and Ultra subscribers')
+                await expect(gemini_help).to_contain_text('paid Gemini API key in external apps')
+                assert len(calls) == 1 and not custom_calls
+
+                await preset_search.fill('gemini')
+                manual_option = preset.get_by_role('option', name='Custom API endpoint (manual entry)', exact=True)
+                await expect(manual_option).to_have_count(1, timeout=1500)
+                await preset.select_option('custom')
+                custom_help = page.locator('#provider-custom-help')
+                await expect(custom_help).to_be_visible()
+                await expect(custom_help).to_contain_text('Load models')
+                await expect(gemini_help).to_be_hidden()
+                await expect(page.locator('#provider-url')).to_have_value('')
+
+                await page.locator('[data-category="appearance"]').click()
+                await page.locator('#ui-language').select_option('zh-CN')
+                await page.locator('[data-category="providers"]').click()
+                await page.locator('#provider-add').click()
+                await expect(preset).to_have_value('custom')
+                await expect(custom_help).to_contain_text('读取模型')
+                protocol_field = page.locator('#provider-protocol')
+                await expect(protocol_field.locator('option')).to_have_text([
+                    'OpenAI Chat Completions', 'OpenAI Responses', 'Anthropic Messages',
+                ])
+                custom_endpoint = f'http://{relay_host}/manual/v1'
+                await page.locator('#provider-name').fill('Manual Responses')
+                await protocol_field.select_option('responses')
+                await page.locator('#provider-url').fill(custom_endpoint + '/responses')
+                await page.locator('#provider-key').fill('fixture-custom-credential')
+                await page.locator('#provider-form [type=submit]').click()
+                await expect(status).to_contain_text('已保存 Manual Responses')
+                manual = (await rows())[-1]
+                assert (manual['base_url'], manual['protocol'], manual['models'], manual['has_key']) == (custom_endpoint, 'responses', [], True)
+                assert not custom_calls
+
+                manual_row = page.locator('.provider-row').filter(has_text='Manual Responses')
+                await manual_row.get_by_role('button', name='编辑', exact=True).click()
+                await expect(custom_help).to_be_hidden()
+                await page.get_by_role('button', name='读取模型', exact=True).click()
+                await page.get_by_role('checkbox', name='manual-fixture-model').check()
+                await page.locator('#provider-form [type=submit]').click()
+                await expect(status).to_contain_text('已保存 Manual Responses')
+                assert (await rows())[-1]['models'] == ['manual-fixture-model']
+
+                await manual_row.get_by_role('button', name='测试回复', exact=False).click()
+                await expect(status).to_contain_text('连接成功')
+                assert custom_calls == [
+                    ('GET', '/manual/v1/models', 'Bearer fixture-custom-credential'),
+                    ('POST', '/manual/v1/responses', 'Bearer fixture-custom-credential', {
+                        'model': 'manual-fixture-model', 'input': [{'role': 'user', 'content': 'Reply OK.'}],
+                        'max_output_tokens': 32, 'store': False,
+                    }),
+                ]
+
+                await page.locator('#provider-add').click()
                 await page.locator('#provider-cancel').click()
                 await page.set_viewport_size({'width': 390, 'height': 800})
                 assert await page.locator('#provider-browser').evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
                 assert not errors, errors
-                print('PASS: selective import, explicit key consent, skip reasons, rotation, relay test, toggle, TOML, bad file and mobile layout')
+                print('PASS: import, key consent and rotation, relay probe, toggle, TOML, invalid file, official presets and bilingual billing help, custom discovery and Responses probe, mobile layout')
                 await browser.close()
         finally:
             await runner.cleanup()
