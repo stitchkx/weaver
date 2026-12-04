@@ -7,12 +7,43 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from zipfile import ZipFile
 
 
 @unittest.skipUnless(sys.platform == 'win32', 'Windows file sharing semantics')
 class WindowsSmokeTests(unittest.TestCase):
+    def test_job_assignment_failure_survives_failed_process_cleanup(self):
+        from scripts import smoke_windows
+
+        for termination_error, expected_cleanup_error in (
+            (OSError('termination denied'), 'termination denied'),
+            (None, 'still running after terminating the unassigned process'),
+        ):
+            with self.subTest(cleanup_error=expected_cleanup_error):
+                process, thread, job = MagicMock(), MagicMock(), MagicMock()
+                errors = StringIO()
+                with (
+                    patch.object(smoke_windows.win32job, 'CreateJobObject', return_value=job),
+                    patch.object(smoke_windows.win32job, 'QueryInformationJobObject',
+                                 return_value={'BasicLimitInformation': {'LimitFlags': 0}}),
+                    patch.object(smoke_windows.win32job, 'SetInformationJobObject'),
+                    patch.object(smoke_windows.win32process, 'CreateProcess', return_value=(process, thread, 1, 0)),
+                    patch.object(smoke_windows.win32job, 'AssignProcessToJobObject',
+                                 side_effect=RuntimeError('job assignment denied')),
+                    patch.object(smoke_windows.win32api, 'TerminateProcess', side_effect=termination_error),
+                    patch.object(smoke_windows.win32event, 'WaitForSingleObject',
+                                 return_value=smoke_windows.win32event.WAIT_TIMEOUT),
+                    redirect_stderr(errors),
+                    self.assertRaisesRegex(RuntimeError, 'job assignment denied'),
+                    smoke_windows.launch(Path('Weaver.exe'), Path('data'), Path('webview')),
+                ):
+                    self.fail('The process must not be resumed after job assignment fails')
+                self.assertIn(expected_cleanup_error, errors.getvalue())
+                process.Close.assert_called_once()
+                thread.Close.assert_called_once()
+                job.Close.assert_called_once()
+
     def test_taken_database_lock_does_not_hide_startup_failure(self):
         from scripts import smoke_windows
 

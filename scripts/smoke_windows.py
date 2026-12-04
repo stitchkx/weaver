@@ -95,6 +95,12 @@ def stop_job(job, process):
         sleep(0.05)
 
 
+def stop_unassigned_process(process):
+    win32api.TerminateProcess(process, 1)
+    if win32event.WaitForSingleObject(process, 5000) != win32event.WAIT_OBJECT_0:
+        raise RuntimeError('Weaver.exe was still running after terminating the unassigned process')
+
+
 @contextmanager
 def launch(exe, data, profile):
     env = dict(os.environ, WEBVIEW2_USER_DATA_FOLDER=str(profile),
@@ -116,9 +122,8 @@ def launch(exe, data, profile):
         try:
             win32job.AssignProcessToJobObject(job, process)
         except BaseException:
-            win32api.TerminateProcess(process, 1)
-            win32event.WaitForSingleObject(process, 5000)
-            raise
+            with cleanup_after(lambda: stop_unassigned_process(process)):
+                raise
         with cleanup_after(lambda: stop_job(job, process)):
             win32process.ResumeThread(thread)
             yield process, pid
