@@ -485,11 +485,33 @@ async def lost_batch_response():
     print('PASS: batch summary reconciles a lost response with both persisted writes')
 
 
+async def batch_with_failed_status():
+    names = ('first.md', 'second.md')
+    async with work_fixture(proposal_paths=names) as (page, models, _, root):
+        page.on('dialog', lambda dialog: dialog.accept())
+        await page.locator('#work-members').click()
+        await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+        await page.keyboard.press('Escape')
+        await page.locator('#work-task').fill('Write both files')
+        await page.locator('#work-run').click()
+        for name in names:
+            await page.locator('#work-changes section').filter(has_text=name).locator('input').check()
+        await page.route('**/api/work/status', lambda route: route.abort('connectionreset'))
+        await page.locator('#work-apply').click()
+        await expect(page.locator('#work-message')).to_contain_text('未能核实写入结果，请刷新后查看。')
+        for name in names:
+            assert (root / 'Workshop' / name).read_text(encoding='utf-8') == 'Write both files'
+        await expect(page.locator('#work-changes [data-pending-write]')).to_have_count(0)
+        await expect(page.locator('#work-apply')).to_be_disabled()
+        await expect(page.locator('#work-refresh')).to_be_visible()
+    print('PASS: confirmed writes leave the pending list even when final status fails')
+
+
 async def main():
     checks = {'scope': directory_sharing, 'draft': draft_restoration, 'draft-reload': draft_reload_during_restore,
               'shortcut': send_shortcut, 'retry': manual_retry, 'retry-network': retry_after_lost_response,
               'english': english_work, 'english-provider': english_provider_failure,
-              'delivery-versions': delivery_versions, 'cross-thread-delivery': cross_thread_delivery, 'mixed-batch': mixed_batch_results, 'lost-batch': lost_batch_response}
+              'delivery-versions': delivery_versions, 'cross-thread-delivery': cross_thread_delivery, 'mixed-batch': mixed_batch_results, 'lost-batch': lost_batch_response, 'batch-status-failed': batch_with_failed_status}
     for name in sys.argv[1:] or checks:
         await checks[name]()
 

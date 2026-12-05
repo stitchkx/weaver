@@ -1023,6 +1023,7 @@
           if (state.workspace?.id !== workspace.id || threadId(state.job) !== threadId(job)) throw new Error();
           current = state.job;
         } catch {
+          if (current) showJob(current);
           throw new Error('未能核实写入结果，请刷新后查看。');
         }
       }
