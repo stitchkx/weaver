@@ -36,7 +36,7 @@ def register(app, mode, problem):
                                 'code': 'delivery_superseded',
                                 'superseded_by': {'job_id': later['id'], 'change_id': candidate['id']},
                             }, status=409, headers={'Cache-Control': 'no-store'})
-                raise problem(409, '文件内容已在外部修改。')
+                raise problem(409, '文件已被修改（可能是织雀的其他对话或外部程序）。')
         if request.query.get('view') == 'text':
             try:
                 return web.json_response(await asyncio.to_thread(_result, change['path'], data),

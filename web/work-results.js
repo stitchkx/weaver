@@ -5,7 +5,7 @@
     '无法获取这三天的天气。请稍后重试。': 'Could not get weather for these three days. Try again later.',
     '找不到已确认写入的文件。': 'The applied file could not be found.',
     '文件已移动或无法读取。': 'The file moved or could not be read.',
-    '文件内容已在外部修改。': 'The file was changed outside Weaver.',
+    '文件已被修改（可能是织雀的其他对话或外部程序）。': 'The file changed, possibly in another Weaver conversation or an external program.',
     '文件已被后续交付覆盖。': 'A later delivery replaced this file.',
     '无法预览文件。': 'The file could not be previewed.',
   }});
@@ -63,6 +63,7 @@
     host.replaceChildren();
     host.hidden = !results.length;
     if (!results.length) return;
+    const previewButtons = new Map();
     host.append(element('h3', tr('交付文件', 'Delivered files')));
     for (const [turnId, change, turn] of results) {
       const path = `/api/work/results/${encodeURIComponent(turnId)}/${encodeURIComponent(change.id)}?${new URLSearchParams({workspace_id:job.workspace_id})}`;
@@ -71,16 +72,37 @@
       const name = element('strong', label);
       const preview = element('button', tr('预览', 'Preview'));
       preview.type = 'button';
+      previewButtons.set(`${turnId}/${change.id}`, preview);
       preview.setAttribute('aria-label', `${preview.textContent} ${label}`);
       preview.onclick = async () => {
         const version = ++previewVersion;
         $('work-result-preview-title').textContent = label;
         const content = $('work-result-preview-text');
         content.textContent = tr('正在读取…', 'Loading…');
+        const replacement = $('work-result-replacement');
+        replacement.hidden = true;
+        replacement.onclick = null;
+        replacement.textContent = tr('查看替代交付', 'Show replacement delivery');
         resultDialog.showModal();
         try {
-          const saved = await json(path + '&view=text');
-          if (version === previewVersion && resultDialog.open) content.textContent = saved.text;
+          const response = await fetch(path + '&view=text');
+          const saved = await response.json();
+          if (version !== previewVersion || !resultDialog.open) return;
+          if (response.ok) {
+            content.textContent = saved.text;
+          } else {
+            content.textContent = t(saved.error || '无法预览文件。');
+            const target = saved.superseded_by;
+            if (saved.code === 'delivery_superseded' && target) {
+              replacement.onclick = () => {
+                const button = previewButtons.get(`${target.job_id}/${target.change_id}`);
+                if (!button?.isConnected) return;
+                resultDialog.close();
+                button.focus();
+              };
+              replacement.hidden = false;
+            }
+          }
         } catch (error) {
           if (version === previewVersion && resultDialog.open) content.textContent = t(error.message);
         }

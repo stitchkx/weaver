@@ -381,7 +381,36 @@ async def delivery_versions():
         await expect(rows.last).to_contain_text('Turn 1')
         await rows.last.get_by_role('button', name=re.compile('Preview')).click()
         await expect(page.locator('#work-result-preview-text')).to_have_text('A later delivery replaced this file.')
+        await page.get_by_role('button', name='Show replacement delivery').click()
+        await expect(rows.first.get_by_role('button', name=re.compile('Preview'))).to_be_focused()
         print('PASS: same-name deliveries show their turns and older previews explain replacement')
+
+
+async def cross_thread_delivery():
+    async with work_fixture(propose_change=True) as (page, models, _, root):
+        page.on('dialog', lambda dialog: dialog.accept())
+        for task in ('Original delivery', 'Other conversation delivery'):
+            if task != 'Original delivery':
+                await page.locator('#work-new').click()
+            await page.locator('#work-members').click()
+            await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+            await page.keyboard.press('Escape')
+            if task != 'Original delivery':
+                await page.locator('#work-attach').click()
+                await page.locator('#work-files input[value="proposal.md"]').check()
+                await page.keyboard.press('Escape')
+            await page.locator('#work-task').fill(task)
+            await page.locator('#work-run').click()
+            await expect(page.locator('#work-job-task')).to_have_text(task)
+            await page.locator('#work-changes input').check()
+            await page.locator('#work-apply').click()
+            await expect(page.locator('#work-message')).to_contain_text('已将 1 项改动写入')
+        await page.get_by_role('button', name='Original delivery', exact=True).click()
+        await expect(page.locator('#work-job-task')).to_have_text('Original delivery')
+        await page.locator('.work-deliverable').get_by_role('button', name=re.compile('预览')).click()
+        await expect(page.locator('#work-result-preview-text')).to_have_text('文件已被修改（可能是织雀的其他对话或外部程序）。')
+        assert (root / 'Workshop' / 'proposal.md').read_text(encoding='utf-8') == 'Other conversation delivery'
+    print('PASS: cross-conversation replacement does not claim an external edit')
 
 
 async def mixed_batch_results():
@@ -460,7 +489,7 @@ async def main():
     checks = {'scope': directory_sharing, 'draft': draft_restoration, 'draft-reload': draft_reload_during_restore,
               'shortcut': send_shortcut, 'retry': manual_retry, 'retry-network': retry_after_lost_response,
               'english': english_work, 'english-provider': english_provider_failure,
-              'delivery-versions': delivery_versions, 'mixed-batch': mixed_batch_results, 'lost-batch': lost_batch_response}
+              'delivery-versions': delivery_versions, 'cross-thread-delivery': cross_thread_delivery, 'mixed-batch': mixed_batch_results, 'lost-batch': lost_batch_response}
     for name in sys.argv[1:] or checks:
         await checks[name]()
 

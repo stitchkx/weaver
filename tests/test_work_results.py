@@ -52,4 +52,4 @@ class WorkDeliveryTests(unittest.IsolatedAsyncioTestCase):
                     (Path(tmp) / 'note.md').write_bytes(text)
                     async with client.get(url) as response:
                         self.assertEqual(response.status, 409)
-                        self.assertEqual(await response.text(), '文件内容已在外部修改。')
+                        self.assertEqual(await response.text(), '文件已被修改（可能是织雀的其他对话或外部程序）。')
