@@ -68,7 +68,7 @@ function saveChatDraft(key, draft, clientId = null) {
   const result = (draftWrites.get(key) || Promise.resolve()).catch(() => {}).then(write);
   draftWrites.set(key, result);
   return result.then(() => true, () => {
-    if (chatDraftKey() === key) notice(ui.language === 'en' ? 'Could not save the draft locally.' : '草稿暂时无法保存到本机。');
+    if (chatDraftKey() === key && !sending) notice(ui.language === 'en' ? 'Could not save the draft locally.' : '草稿暂时无法保存到本机。');
     return false;
   }).finally(() => { if (draftWrites.get(key) === result) draftWrites.delete(key); });
 }
@@ -733,7 +733,13 @@ $('composer').onsubmit = async event => {
         pendingPost = {id:selected, draft, key:savedId || crypto.randomUUID().replaceAll('-', '')};
       }
       payload.client_id = pendingPost.key;
-      if (!await saveChatDraft(chatDraftKey(), draft, payload.client_id)) return;
+      if (await saveChatDraft(chatDraftKey(), draft, payload.client_id)) {
+        if (originalDraftKey !== chatDraftKey()) void saveChatDraft(originalDraftKey, '');
+      } else {
+        notice(ui.language === 'en'
+          ? 'Could not save the draft locally. After restarting, a repeated send may not be detected.'
+          : '草稿未能保存到本机，重启后可能无法识别重复发送。');
+      }
       if (input.value !== draft) { draftDirty = true; void flushChatDraft(); }
     }
     room = await json(`${roomPath()}/post`, payload);
