@@ -38,10 +38,18 @@ async def storage_failure(page, gateway, language):
 
     await page.route('**/api/drafts', fail)
     page.on('request', lambda req: posts.append(req.post_data_json) if POST.search(req.url) else None)
-    await submit(page, msg, 2)
     expected = ('Could not save the draft locally. After restarting, a repeated send may not be detected.'
                 if language == 'en' else '草稿未能保存到本机，重启后可能无法识别重复发送。')
-    await expect(page.locator('#notice')).to_have_text(expected)
+    warning_before_post = []
+
+    async def observe_warning(route):
+        warning_before_post.append(await page.locator('#notice').text_content())
+        await route.continue_()
+
+    await page.route(POST, observe_warning)
+    await submit(page, msg, 2)
+    assert warning_before_post == [expected], warning_before_post
+    await expect(page.locator('#notice')).to_have_text('')
     assert len(posts) == len(writes) == 1 and posts[0]['client_id'] == writes[0]
     assert gateway.call_count == 2, gateway.call_count
 
@@ -85,6 +93,8 @@ async def slow_storage(page, gateway, new_room):
             await expect(page.locator('#timeline .human p').filter(has_text=message)).to_have_count(1)
             await expect(page.locator('#timeline')).to_contain_text('Fixture reply')
             await expect(page.locator('#message')).to_have_value('')
+            if not new_room:
+                await expect(page.locator('#notice')).to_have_text('')
             await asyncio.sleep(max(0, held_at + 5 - loop.time()))
             release.set()
         assert (await clear.value).ok
