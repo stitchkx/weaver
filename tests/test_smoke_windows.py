@@ -14,6 +14,20 @@ from zipfile import ZipFile
 
 @unittest.skipUnless(sys.platform == 'win32', 'Windows file sharing semantics')
 class WindowsSmokeTests(unittest.TestCase):
+    def test_webview_accepts_ready_marker(self):
+        import asyncio
+        from scripts import smoke_windows
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'desktop-startup.log').touch()
+            (root / 'desktop-ready').write_text('ready', encoding='ascii')
+            with (patch.object(smoke_windows.win32event, 'WaitForSingleObject',
+                               return_value=smoke_windows.win32event.WAIT_TIMEOUT),
+                  redirect_stdout(StringIO()) as output):
+                asyncio.run(smoke_windows.check_webview(None, root / 'profile'))
+            self.assertIn('authenticated WebSocket passed', output.getvalue())
+
     def test_job_assignment_failure_survives_failed_process_cleanup(self):
         from scripts import smoke_windows
 
