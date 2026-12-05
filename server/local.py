@@ -26,6 +26,7 @@ from web import asset
 from .intent_assist import register as register_intent_assist
 from .artifacts import register_artifacts
 from .work_mode import register as register_work_mode
+from .error_log import ErrorLog
 from .diagnostics import RecentCalls
 from .usage import UsageLedger
 from .direct import DirectSeat, discover, probe
@@ -628,6 +629,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
     origin = f'http://{authority}'
     port = authority.rpartition(':')[2]
     cookie_name = f'{COOKIE}_{port}'
+    error_log = ErrorLog(data_dir)
     bootstrap = bootstrap_token
     session = None
     peers: dict[web.WebSocketResponse, tuple[asyncio.Event, set[str]]] = {}
@@ -655,9 +657,11 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
         except web.HTTPException as exc:
             headers = {'Allow': exc.headers['Allow']} if 'Allow' in exc.headers else None
             return web.json_response({'error': '请求无法处理。'}, status=exc.status, headers=headers)
-        except sqlite3.Error:
+        except sqlite3.Error as exc:
+            await asyncio.to_thread(error_log, 'local-storage', exc)
             return web.json_response({'error': '本机记录暂时无法读写。'}, status=503)
-        except Exception:
+        except Exception as exc:
+            await asyncio.to_thread(error_log, 'local-request', exc)
             return web.json_response({'error': '本机服务处理请求失败。'}, status=500)
 
     async def headers(request, response):
@@ -926,7 +930,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
     register_work_mode(app, lambda: service, object_body, Problem,
                        lambda fields, direct, providers: local_seat(fields, direct, providers, service.magpie),
                        lambda: service.gateway_catalog(), browser_preview=browser_preview,
-                       startup_workspace=startup_workspace)
+                       startup_workspace=startup_workspace, error_log=error_log)
     register_preferences(app, data_dir)
     drafts = register_drafts(app, data_dir, lambda: service.store, object_body, Problem)
     register_chatgpt(app, lambda: service.providers.chatgpt)

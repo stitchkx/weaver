@@ -77,12 +77,13 @@ def parse_reply(raw, *, read_only=False):
 
 
 class WorkMode:
-    def __init__(self, service, local_seat, catalog, problem, *, browser_preview=False):
+    def __init__(self, service, local_seat, catalog, problem, *, browser_preview=False, error_log=None):
         self.service = service
         self.local_seat = local_seat
         self.catalog = catalog
         self.problem = problem
         self.browser_preview = browser_preview
+        self.error_log = error_log
         self.lock = asyncio.Lock()
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix='work-seat')
         self.workspace = self.files = self.job = None
@@ -499,7 +500,9 @@ class WorkMode:
         except (ValueError, RecursionError):
             if self.active_pass(job, stop):
                 row.update(status='failed', error='模型返回的变更格式无效。')
-        except Exception:
+        except Exception as exc:
+            if self.error_log is not None:
+                await asyncio.to_thread(self.error_log, 'work-call', exc)
             if self.active_pass(job, stop):
                 row.update(status='failed', error='模型调用失败。')
         finally:
@@ -627,8 +630,8 @@ class WorkMode:
 
 
 def register(app, service, object_body, problem, local_seat, catalog, *,
-             browser_preview=False, startup_workspace=None):
-    mode = WorkMode(service, local_seat, catalog, problem, browser_preview=browser_preview)
+             browser_preview=False, startup_workspace=None, error_log=None):
+    mode = WorkMode(service, local_seat, catalog, problem, browser_preview=browser_preview, error_log=error_log)
     app.on_shutdown.append(mode.close)
 
     if startup_workspace is not None:
