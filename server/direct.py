@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from agent_roundtable import __version__
-from agent_roundtable.seats import Reply, Seat, SeatError
+from agent_roundtable.seats import Reply, Seat, SeatError, UpstreamError
 from agent_roundtable.tokens import estimate, estimate_messages
 from .diagnostics import RecentCalls
 from .providers import ProviderError, Providers, endpoint, valid_model
@@ -73,7 +73,7 @@ def request_json(target, method, suffix, payload=None, timeout=120, *, conversat
         conn.request(method, path, body, headers)
         with conn.getresponse() as response:
             if not 200 <= response.status < 300:
-                raise SeatError(f'服务商请求失败（HTTP {response.status}）。')
+                raise UpstreamError.http('直连服务商', response.status, response.getheader('Retry-After'))
             raw = response.read(2 * 1024 * 1024 + 1)
         if len(raw) > 2 * 1024 * 1024:
             raise ValueError
@@ -81,8 +81,12 @@ def request_json(target, method, suffix, payload=None, timeout=120, *, conversat
         if not isinstance(data, dict):
             raise ValueError
         return data
-    except (OSError, http.client.HTTPException, ValueError, RecursionError):
-        raise SeatError('直连服务不可用或未返回有效数据。') from None
+    except TimeoutError:
+        raise UpstreamError('等待直连服务商响应超时，请稍后重试。', 'timeout') from None
+    except OSError:
+        raise UpstreamError('无法连接直连服务商，请检查网络或服务地址后重试。', 'upstream_unavailable') from None
+    except (http.client.HTTPException, ValueError, RecursionError):
+        raise UpstreamError('直连服务商返回无效数据，请检查服务地址和协议设置。', 'invalid_response') from None
     finally:
         conn.close()
 
@@ -147,7 +151,7 @@ def complete(target, messages, max_tokens, timeout=120, *, conversation=None):
             return Reply(text, *counts, False, model)
         return Reply(text, estimate_messages(messages), estimate(text), True, model)
     except (OSError, http.client.HTTPException, ValueError, KeyError, AttributeError, TypeError, IndexError, RecursionError):
-        raise SeatError('直连服务不可用或未返回有效的纯文本回复。') from None
+        raise UpstreamError('直连服务商未返回有效的纯文本回复，请检查模型和协议设置。', 'invalid_response') from None
 
 
 def discovered_models(target):

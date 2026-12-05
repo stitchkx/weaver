@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 
 from . import provider_keys
 
+PROTOCOLS = ('openai', 'responses', 'anthropic')
+
 
 class ProviderError(Exception):
     def __init__(self, message, status=400):
@@ -39,6 +41,31 @@ def endpoint(value):
 def valid_model(model):
     return (isinstance(model, str) and re.fullmatch(r'[A-Za-z0-9_.:-][A-Za-z0-9_./:@+-]{0,254}', model)
             and not model.endswith('/'))
+
+
+def _validate_key(key):
+    if not isinstance(key, str) or len(key) > 8192 or key and not re.fullmatch(r'[!-~]+', key):
+        raise ProviderError('密钥格式无效。')
+
+
+def discover_draft(data):
+    """Read the catalog with the credentials supplied for this request only."""
+    from agent_roundtable.seats import SeatError
+    from .direct import discovered_models
+
+    if data.keys() != {'protocol', 'base_url', 'api_key'} or data['protocol'] not in PROTOCOLS:
+        raise ProviderError('服务商字段或接口协议无效。')
+    address, key = data['base_url'], data['api_key']
+    endpoint(address)
+    _validate_key(key)
+    if not key:
+        raise ProviderError('请输入供应商密钥以读取模型。')
+    if key in address:
+        raise ProviderError('服务地址不能包含密钥。')
+    try:
+        return {'models': discovered_models((data['protocol'], address.rstrip('/'), None, key))}
+    except SeatError:
+        raise ProviderError('无法读取模型目录，可手动输入模型 ID。', 502) from None
 
 
 class Providers:
@@ -106,7 +133,7 @@ class Providers:
             row['source'] = data.get('source', previous.get('source', 'key'))
             if row['source'] not in ('key', 'subscription'):
                 raise ProviderError('未知的接入方式。')
-            if row['protocol'] not in ('openai', 'responses', 'anthropic') or type(row['enabled']) is not bool:
+            if row['protocol'] not in PROTOCOLS or type(row['enabled']) is not bool:
                 raise ProviderError('协议或启用状态无效。')
             if not isinstance(row['name'], str) or not 1 <= len(row['name'].strip()) <= 100 or not row['name'].isprintable():
                 raise ProviderError('服务商名称无效。')
@@ -120,8 +147,7 @@ class Providers:
             if previous and self._binding(previous) != self._binding(row):
                 row['source'] = 'key'
             key = data.get('api_key', '')
-            if not isinstance(key, str) or len(key) > 8192 or key and not re.fullmatch(r'[!-~]+', key):
-                raise ProviderError('密钥格式无效。')
+            _validate_key(key)
             if previous and self._binding(row) != self._binding(previous) and self._public(previous)['has_key']:
                 if not key:
                     raise ProviderError('更换服务地址或协议须输入新的密钥。')

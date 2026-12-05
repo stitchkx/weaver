@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from aiohttp import web
-from agent_roundtable.seats import SeatError
+from agent_roundtable.seats import SeatError, UpstreamError
 from agent_roundtable.tokens import estimate_messages
 from . import work_picker, work_discussion, work_results, work_weather
 from .work_files import OFFICE, WorkspaceFiles, _parts
@@ -99,10 +99,13 @@ class WorkMode:
                 self.job['persisted'] = False
 
     def status(self):
-        status = dict(workspace=self.workspace, job=self.job)
+        status = dict(workspace=self.workspace, job=self.job_response(self.job) if self.job else None)
         if self.browser_preview:
             status['browser_preview'] = True
         return status
+
+    def job_response(self, job):
+        return dict(job, retryable_seats=list(self.retryable_proposals(job)))
 
     def idle(self):
         if self.job and self.job['status'] in ACTIVE:
@@ -391,14 +394,21 @@ class WorkMode:
             raise self.problem(413, '任务上下文过长，请减少文件或缩短任务。')
         return messages
 
-    def launch(self, seats, messages):
+    def launch(self, seats, messages, *, retry_rows=None):
         phase = self.job['phase']
         self.stop = threading.Event()
         pairs = []
         for seat in seats:
-            row = dict(seat=seat.id, model=seat.model, phase=phase, status='queued', summary='', error=None, usage=None)
-            row['round'] = self.job.get('round', 0)
-            self.job['calls'].append(row)
+            row = dict(seat=seat.id, model=seat.model, phase=phase, status='queued', summary='', error=None,
+                       usage=None, round=self.job.get('round', 0))
+            if retry_rows is None:
+                self.job['calls'].append(row)
+            else:
+                previous = retry_rows[seat.id]
+                row['usage'] = previous['usage']
+                previous.clear()
+                previous.update(row)
+                row = previous
             pairs.append((seat, row))
         self.checkpoint()
         self.runner = asyncio.create_task(self.run_pass(pairs, messages))
@@ -411,7 +421,8 @@ class WorkMode:
                               else 'partial' if success else 'failed')
 
         try:
-            work_discussion.after_pass(self, [row for _, row in pairs])
+            rows = calls if self.job['phase'] == 'proposal' else [row for _, row in pairs]
+            work_discussion.after_pass(self, rows)
         except (self.problem, ValueError):
             self.job.update(status='partial', discussion_error='讨论上下文过长。请在下一条消息中缩小任务范围。', decision=None)
         self.checkpoint()
@@ -429,7 +440,9 @@ class WorkMode:
             row['status'] = 'running'
             reply = await asyncio.get_running_loop().run_in_executor(self.pool, invoke)
             if reply is not None:
-                row['usage'] = dict(input=reply.tokens_in, output=reply.tokens_out, estimated=reply.estimated)
+                usage = row['usage'] or dict(input=0, output=0, estimated=False)
+                row['usage'] = dict(input=usage['input'] + reply.tokens_in, output=usage['output'] + reply.tokens_out,
+                                    estimated=usage['estimated'] or reply.estimated)
             if self.stop.is_set():
                 row['status'] = 'cancelled'
                 return
@@ -455,6 +468,12 @@ class WorkMode:
             for change in self.job['changes']:
                 change['conflict'] = len(alternatives[change['path'].casefold()]) > 1
             row.update(summary=result['summary'], status='completed', question=result.get('question'))
+        except UpstreamError as exc:
+            row.update(status='failed', error=str(exc), error_code=exc.code)
+            if exc.status is not None:
+                row['error_status'] = exc.status
+            if exc.retry_after_s is not None:
+                row['retry_after_s'] = exc.retry_after_s
         except SeatError as exc:
             row.update(status='failed', error=str(exc))
         except (ValueError, RecursionError):
@@ -463,6 +482,44 @@ class WorkMode:
             row.update(status='failed', error='模型调用失败。')
         finally:
             self.checkpoint()
+
+    @staticmethod
+    def retryable_proposals(job):
+        if (job['status'] not in ('failed', 'partial') or job['phase'] != 'proposal'
+                or job.get('restored') or job.get('reviewed') or job.get('directions')
+                or job.get('conclusion') or any(change['applied'] for change in job['changes'])):
+            return {}
+        return {row['seat']: row for row in job['calls']
+                if row['phase'] == 'proposal' and row['status'] == 'failed'}
+
+    async def retry(self, jid, data):
+        async with self.lock:
+            job = self.current(jid)
+            cid, seat_ids = data['client_id'], data['seat_ids']
+            if (not isinstance(cid, str) or not re.fullmatch('[a-f0-9]{32}', cid)
+                    or not isinstance(seat_ids, list) or not 1 <= len(seat_ids) <= 3
+                    or any(not isinstance(sid, str) or not re.fullmatch('s[1-3]', sid) for sid in seat_ids)
+                    or len(set(seat_ids)) != len(seat_ids)):
+                raise self.problem(400, '重试提交标识或席位无效。')
+            receipt = (tuple(sorted(seat_ids)), jid)
+            if cid in self.receipts:
+                if self.receipts[cid] == receipt:
+                    return job
+                raise self.problem(409, '此提交标识已使用。')
+            self.idle()
+            self.selected(job['workspace_id'])
+            failed = self.retryable_proposals(job)
+            if not set(seat_ids) <= failed.keys():
+                raise self.problem(409, '只能重试当前任务中仍可重试的失败提案。')
+            seats = [seat for seat in self.seats if seat.id in seat_ids]
+            messages = self.messages(self.context)
+            await self.authorized([seat.model for seat in seats])
+            if job['status'] == 'cancelled':
+                raise self.problem(409, '任务已结束。')
+            job.update(status='running', decision=None)
+            self.receipts[cid] = receipt
+            self.launch(seats, messages, retry_rows=failed)
+            return job
 
     async def review(self, jid):
         async with self.lock:
@@ -497,7 +554,7 @@ class WorkMode:
         if job['status'] in ACTIVE:
             self.stop.set()
             job['status'] = 'cancelling'
-        elif job.get('decision'):
+        elif job.get('decision') or self.retryable_proposals(job):
             self.stop.set()
             job.update(status='cancelled', decision=None)
         self.checkpoint()
@@ -619,6 +676,9 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
         await body(request)
         return mode.cancel(request.match_info['id'])
 
+    async def retry(request):
+        return await mode.retry(request.match_info['id'], await body(request, ('seat_ids', 'client_id')))
+
     async def review(request):
         await body(request)
         return await mode.review(request.match_info['id'])
@@ -635,7 +695,10 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
     def endpoint(fn):
         async def handle(request):
             try:
-                return web.json_response(await fn(request))
+                result = await fn(request)
+                if result is not None and result is mode.job:
+                    result = mode.job_response(result)
+                return web.json_response(result)
             except (ValueError, OSError) as exc:
                 raise problem(400, str(exc)) from None
         return handle
@@ -645,6 +708,6 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
         app.router.add_get('/api/work/' + route, endpoint(handler), allow_head=False)
     for route, handler in [('pick', pick), ('project', project), ('default-project', default_project),
                            ('new', new_thread), ('open', open_thread),
-                           ('pin', pin), ('run', run), ('jobs/{id}/cancel', cancel),
+                           ('pin', pin), ('run', run), ('jobs/{id}/cancel', cancel), ('jobs/{id}/retry', retry),
                            ('jobs/{id}/review', review), ('jobs/{id}/discuss', discuss), ('apply', apply)]:
         app.router.add_post('/api/work/' + route, endpoint(handler))

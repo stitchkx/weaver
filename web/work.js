@@ -1,21 +1,192 @@
 'use strict';
 (() => {
   const work = (path, body) => json(`/api/work/${path}`, body);
-  const uiText = text => window.weaverI18n.t(text);
+  const uiText = window.weaverI18n.t;
+  window.weaverI18n.addMessages({en:{
+    '可附 {count} 个相对路径': '{count} relative paths available to share',
+    '可附 {count} 个相对路径，共 {total} 个（清单已截断）': '{count} of {total} relative paths available to share (list truncated)',
+    '目录清单不可用': 'File listing unavailable',
+    '长任务或较大的参考文件可能减少可发送的路径数量。': 'Long tasks or large reference files can reduce the number of paths included.',
+    '无法保存工作草稿。': 'Could not save the work draft.',
+    '无法恢复工作草稿。': 'Could not restore the work draft.',
+    '排队中': 'Queued',
+    '进行中': 'In progress',
+    '已完成': 'Completed',
+    '部分完成': 'Partially completed',
+    '失败': 'Failed',
+    '正在取消': 'Cancelling',
+    '已取消': 'Cancelled',
+    '上次退出时中断': 'Interrupted when the app last closed',
+    '提案': 'Proposal',
+    '互审': 'Peer review',
+    '成员讨论': 'Discussion',
+    '共同结论': 'Shared conclusion',
+    '任务结果': 'Task result',
+    '取消置顶': 'Unpin conversation',
+    '置顶对话': 'Pin conversation',
+    '{action}：{title}': '{action}: {title}',
+    '选择参与模型': 'Choose participating models',
+    '只读 · 有待确认改动': 'Read only · Changes pending approval',
+    '描述你想完成的工作。': 'Describe what you want to accomplish.',
+    '选择参与成员后，即可发送第一条消息。': 'Choose participating models to send your first message.',
+    '回答最多 2000 字。': 'Answers can be up to 2,000 characters.',
+    '回答会接着当前任务处理。讨论轮数和预计调用次数见上方。': 'Your answer continues this task. See the discussion rounds and estimated model calls above.',
+    '文件已移动或暂时无法读取。': 'The file moved or is temporarily unavailable.',
+    '预览': 'Preview',
+    '预览 {path}': 'Preview {path}',
+    '目录中没有支持的文件。': 'This folder has no supported files.',
+    '先选择工作目录。': 'Choose a working folder first.',
+    '当前项目：{project}。点击切换。': 'Current project: {project}. Select to switch.',
+    '选择本机目录': 'Choose a local folder',
+    '上次工作记录无法读取。': 'The previous work conversation could not be loaded.',
+    '改动范围较大，请展开完整文件对照。': 'These changes are large. Expand the full file comparison.',
+    '新建空文件。': 'Create an empty file.',
+    '没有逐行改动。': 'No line changes.',
+    '逐行差异': 'Line-by-line differences',
+    '新增第 {line} 行': 'Added line {line}',
+    '删除第 {line} 行': 'Removed line {line}',
+    '无末尾换行': 'No trailing newline',
+    '只显示前 240 条逐行改动，完整内容见下方。': 'Showing the first 240 line changes. See the full files below.',
+    '完整原文与提案': 'Original and proposed files',
+    '原文': 'Original',
+    '（新建文件）': '(New file)',
+    '等待成员提交改动。': 'Waiting for the models to propose changes.',
+    '没有待写入的改动。': 'No changes to apply.',
+    '已写入': 'Applied',
+    '已写入 {project} / {path}': 'Applied to {project} / {path}',
+    '内容冲突，请核对差异并选择一个版本。': 'These versions conflict. Review the differences and choose one version.',
+    '查看文件改动': 'View file changes',
+    '第 {round} 轮': 'Round {round}',
+    '输入 {input} · 输出 {output} tokens': 'Input {input} · Output {output} tokens',
+    '（估算）': ' (estimated)',
+    '用户': 'You',
+    '回答并继续': 'Answered and continued',
+    '再讨论 {rounds} 轮': 'Discuss for {rounds} more round(s)',
+    '现在汇总': 'Summarize now',
+    '之前的轮次': 'Earlier turn',
+    '已选其他版本': 'Another version applied',
+    '未写入': 'Unapplied',
+    '写入此版本': 'Apply this version',
+    '已恢复对话': 'Restored conversation',
+    '仅本次可用': 'Available for this session only',
+    '以后进入工作模式时会打开此项目。': 'Work will open this project by default.',
+    '已取消默认项目。': 'Default project cleared.',
+    '将把各成员的提案交给原参与模型互审。这会再次调用模型并消耗额度。继续？': 'Send each proposal to the participating models for peer review? This makes additional model calls and consumes usage.',
+    '确认将 {count} 项改动写入「{project}」？': 'Apply {count} change(s) to “{project}”?',
+    '已将 {count} 项改动写入 {project}。': 'Applied {count} change(s) to {project}.',
+    '模型返回的变更格式无效。': 'The model returned changes in an invalid format.',
+    '模型调用失败。': 'The model call failed.',
+    '{service}请求失败（HTTP {status}）。': '{service} request failed (HTTP {status}).',
+    'Magpie 本机网关': 'Magpie gateway',
+    '直连服务商': 'Direct provider',
+    '请检查模型与服务商的协议设置。': 'Check the model and provider protocol settings.',
+    '请在服务设置中检查登录状态或 API 凭证。': 'Check your sign-in status or API credentials in provider settings.',
+    '请检查账户用量或余额。': 'Check your account usage or balance.',
+    '请检查账户使用此模型的权限。': 'Check whether your account has access to this model.',
+    '请检查所选模型和服务地址是否仍可用。': 'Check whether the selected model and provider URL are still available.',
+    '服务响应超时，请稍后重试。': 'The provider timed out. Try again later.',
+    '请求受限，请检查账户用量，稍后重试。': 'Rate limited. Check your account usage and try again later.',
+    '服务暂不可用，请稍后重试。': 'The provider is temporarily unavailable. Try again later.',
+    '请检查服务设置后重试。': 'Check your provider settings and try again.',
+    '建议等待 {seconds} 秒。': 'Wait {seconds} seconds before retrying.',
+    'Magpie 本机网关响应超出接收上限，请缩短请求后重试。': 'The Magpie gateway response exceeded the size limit. Shorten the request and try again.',
+    '等待 Magpie 本机网关响应超时，请检查网关状态后重试。': 'The Magpie gateway timed out. Check the gateway and try again.',
+    '无法连接 Magpie 本机网关，请检查 Magpie 是否运行。': 'Could not connect to the Magpie gateway. Check whether Magpie is running.',
+    'Magpie 本机网关响应中断，请检查网关状态后重试。': 'The Magpie gateway response was interrupted. Check the gateway and try again.',
+    'Magpie 本机网关返回无效数据，请检查网关和模型设置。': 'The Magpie gateway returned invalid data. Check the gateway and model settings.',
+    'Magpie 本机网关未返回纯文本回复，请检查所选模型。': 'The Magpie gateway did not return a text reply. Check the selected model.',
+    'Magpie 本机网关返回的文本无效，请稍后重试。': 'The Magpie gateway returned invalid text. Try again later.',
+    '本机网关请求失败。': 'The Magpie gateway request failed.',
+    '本机网关响应过大。': 'The Magpie gateway response exceeded the size limit.',
+    '本机网关响应格式无效。': 'The Magpie gateway returned an invalid response format.',
+    '本机网关响应无效。': 'The Magpie gateway returned an invalid response.',
+    '本机网关不可用或响应无效。': 'The Magpie gateway is unavailable or returned an invalid response.',
+    '本机网关未返回纯文本回复。': 'The Magpie gateway did not return a text reply.',
+    '本机网关返回的文本无效。': 'The Magpie gateway returned invalid text.',
+    '请选择目录中已开放的纯聊天路由。': 'Choose an available chat model from the catalog.',
+    '等待直连服务商响应超时，请稍后重试。': 'The direct provider timed out. Try again later.',
+    '无法连接直连服务商，请检查网络或服务地址后重试。': 'Could not connect to the direct provider. Check your network or provider URL and try again.',
+    '直连服务商返回无效数据，请检查服务地址和协议设置。': 'The direct provider returned invalid data. Check the provider URL and protocol settings.',
+    '直连服务商未返回有效的纯文本回复，请检查模型和协议设置。': 'The direct provider did not return a valid text reply. Check the model and protocol settings.',
+    '直连服务不可用或未返回有效数据。': 'The direct provider is unavailable or returned invalid data.',
+    '直连服务不可用或未返回有效的纯文本回复。': 'The direct provider is unavailable or did not return a valid text reply.',
+    '直连模型已停用或移除。': 'The direct model was disabled or removed.',
+    '请先设置此服务商的密钥。': 'Set an API key for this provider first.',
+    '服务商不存在。': 'The provider could not be found.',
+    '无法读取密钥，请重新输入。': 'Could not read the API key. Enter it again.',
+    '请重新选择已授权的 ChatGPT 席位。': 'Select an authorized ChatGPT seat again.',
+    '请重新选择已授权的 ChatGPT 模型。': 'Select an authorized ChatGPT model again.',
+    '该席位绑定的 ChatGPT 账户已切换，请切回原账户或新建对话。': 'The ChatGPT account linked to this seat changed. Switch back to the original account or start a new conversation.',
+    '请登录 ChatGPT 并允许使用套餐。': 'Sign in to ChatGPT and authorize subscription use.',
+    'ChatGPT 凭证尚不能续期，请稍后重试。': 'ChatGPT credentials cannot be renewed yet. Try again later.',
+    '请重新登录 ChatGPT。': 'Sign in to ChatGPT again.',
+    'ChatGPT 套餐暂时达到用量限制。': 'The ChatGPT subscription has reached its current usage limit.',
+    'ChatGPT 连接中断或返回的数据格式无效。': 'The ChatGPT connection was interrupted or returned invalid data.',
+    'ChatGPT 回复超过本地接收上限。': 'The ChatGPT reply exceeded the local size limit.',
+    '等待 ChatGPT 套餐回复超时。': 'The ChatGPT subscription request timed out.',
+    'ChatGPT 套餐请求未完成，请检查账户用量后重试。': 'The ChatGPT subscription request did not complete. Check your account usage and try again.',
+    'ChatGPT 回复流提前结束。': 'The ChatGPT response stream ended early.',
+    '讨论上下文过长。请在下一条消息中缩小任务范围。': 'The discussion context is too long. Narrow the task in your next message.',
+    '工作任务仍在进行。': 'The work task is still running.',
+    '请重新确认当前工作区。': 'Confirm the current workspace again.',
+    '任务已失效。': 'This task is no longer available.',
+    '请选择或重新设置默认项目。': 'Choose a project or set a new default.',
+    '未找到此工作项目。': 'This work project could not be found.',
+    '未找到此工作对话。': 'This work conversation could not be found.',
+    '工作目录已变更或无法访问。请重新选择目录。': 'The working folder changed or is unavailable. Select it again.',
+    '浏览器预览版的工作目录为只读。': 'The working folder is read only in the browser preview.',
+    '任务、模型或文件选择无效。': 'The task, models, or selected files are invalid.',
+    '此对话已达长度上限。请新建工作对话，原对话可从历史中查看。': 'This conversation reached its length limit. Start a new work chat. The original chat remains in your history.',
+    '请选择当前已开放的模型路由。': 'Choose available models.',
+    '任务上下文过长，请减少文件或缩短任务。': 'The task context is too long. Attach fewer files or shorten the task.',
+    '此提交标识已使用。': 'This submission has already been used.',
+    '只能重试当前任务中仍可重试的失败提案。': 'The failed proposal can no longer be retried.',
+    '任务已结束。': 'This task has ended.',
+    '讨论已经开始，请在当前讨论中继续。': 'The discussion has already started. Continue in the current discussion.',
+    '复核需要至少两份成功提案，且尚未应用变更。': 'Peer review requires at least two successful proposals and no applied changes.',
+    '只读轮次不能写入文件。': 'This turn has read-only access.',
+    '未找到变更。': 'This change could not be found.',
+    '此文件已有变更被应用。': 'Changes have already been applied to this file.',
+    '重试提案': 'Retry proposal',
+    '重试 {model} 的提案': 'Retry proposal from {model}',
+    '使用原始任务及当时共享的文件和路径再次调用此模型。': 'Call this model again with the original task and any files and paths shared with it.',
+  }});
   const labels = {queued:'排队中', running:'进行中', completed:'已完成', partial:'部分完成', failed:'失败', cancelling:'正在取消', cancelled:'已取消', interrupted:'上次退出时中断'};
+  const providerErrorDetails = {
+    invalid_request:'请检查模型与服务商的协议设置。',
+    auth_failure:'请在服务设置中检查登录状态或 API 凭证。',
+    quota_exceeded:'请检查账户用量或余额。',
+    permission_denied:'请检查账户使用此模型的权限。',
+    model_unavailable:'请检查所选模型和服务地址是否仍可用。',
+    timeout:'服务响应超时，请稍后重试。',
+    rate_limited:'请求受限，请检查账户用量，稍后重试。',
+    upstream_unavailable:'服务暂不可用，请稍后重试。',
+  };
   const READ_ONLY = 'read_only', CONFIRM_WRITE = 'confirm_write';
   let workspace = null, job = null, routes = [], catalogUnavailable = false;
   let permission = CONFIRM_WRITE, defaultProjectId = null, browserPreview = false;
   let busy = false, timer, pollVersion = 0, previewVersion = 0;
   let lastSubmission = null;
   const files = new Set(), participants = new Set(), picks = new Map();
+  const fileListOption = $('work-file-list-option');
+  const includeList = $('work-include-file-list');
+  const fileListLabel = element('span');
+  let fileListScope = null;
+  let filePaths = null, draftScope = null;
+  const pendingDrafts = new Map(), draftWrites = new Map();
+  includeList.defaultChecked = includeList.checked = false;
+  fileListOption.classList.add('work-choice');
+  fileListOption.replaceChildren(includeList,fileListLabel);
+  $('work-context-hint').before(fileListOption);
   const visible = () => !$('work-view').hidden;
   const active = () => ['running','cancelling'].includes(job?.status);
   const questionPending = () => Boolean(job?.decision?.questions.length) && !active();
   const savedDefault = () => defaultProjectId && (!workspace || workspace.project_id === defaultProjectId);
   const message = text => { $('work-message').textContent = text; };
-  const defaultContextHint = () => uiText('Enter 发送 · Shift + Enter 换行');
-  const phaseLabel = phase => ({proposal:'提案', review:'互审', discussion:'成员讨论', synthesis:'共同结论'})[phase] || phase;
+  const modifierShortcut = () => preferences.sendShortcut === 'modifier';
+  const defaultContextHint = () => uiText(modifierShortcut() ? 'app.shortcut.modifier' : 'app.shortcut.enter');
+  const phaseLabel = phase => uiText(({proposal:'提案', review:'互审', discussion:'成员讨论', synthesis:'共同结论'})[phase] || phase);
+  const statusLabel = status => uiText(labels[status] || status);
   const narrow = matchMedia('(max-width:720px)');
   const threadId = record => record?.thread_id || record?.id;
   const pathKey = path => path.toLowerCase();
@@ -38,6 +209,95 @@
     input.style.height = 'auto';
     input.style.height = `${input.scrollHeight + 2}px`;
   }
+  const draftKey = (project, record) => project ? `work:${project.project_id}:${threadId(record) || 'new'}` : null;
+  function saveDraft(key) {
+    const pending = pendingDrafts.get(key);
+    if (!pending || pending.writing) return;
+    clearTimeout(pending.timer);
+    pending.writing = true;
+    const writing = (draftWrites.get(key) || Promise.resolve()).then(async () => {
+      try {
+        const response = await fetch('/api/drafts', {
+          method:'text' in pending.body && 'files' in pending.body ? 'PUT' : 'PATCH',
+          headers:{'Content-Type':'application/json'},
+          body:JSON.stringify(pending.body), keepalive:true,
+        });
+        if (!response.ok) throw Error(response.status);
+        if (pendingDrafts.get(key) === pending) pendingDrafts.delete(key);
+      } catch {
+        if (draftScope?.key === key && pendingDrafts.get(key) === pending) message(uiText('无法保存工作草稿。'));
+      } finally {
+        pending.writing = false;
+        if (draftWrites.get(key) === writing) draftWrites.delete(key);
+      }
+    });
+    draftWrites.set(key,writing);
+  }
+  function queueDraft(key, changes) {
+    if (!key) return;
+    const previous = pendingDrafts.get(key);
+    clearTimeout(previous?.timer);
+    const timer = setTimeout(() => saveDraft(key),250);
+    pendingDrafts.set(key,{body:{key,...previous?.body,...changes},timer});
+  }
+  function draftChanged(field) {
+    if (!draftScope) return;
+    const text = $('work-task').value;
+    if (draftScope.loaded) queueDraft(draftScope.key,{text,files:[...files]});
+    else {
+      draftScope[field] = true;
+      queueDraft(draftScope.key,field === 'text' ? {text} : {files:[...files]});
+    }
+  }
+  function flushDraft() {
+    saveDraft(draftScope?.key);
+  }
+  function selectDraft(key) {
+    if ((draftScope?.key || null) === key) return;
+    flushDraft();
+    draftScope = key ? {key,loaded:false} : null;
+    $('work-task').value = ''; files.clear(); sizeDraft();
+    for (const input of $('work-files').querySelectorAll('input')) input.checked = false;
+  }
+  async function restoreDraft() {
+    const scope = draftScope;
+    if (!scope || scope.loaded) return;
+    const {key} = scope;
+    try {
+      const pending = pendingDrafts.get(key)?.body || {};
+      const saved = 'text' in pending && 'files' in pending ? pending : {
+        ...await json(`/api/drafts?${new URLSearchParams({key})}`), ...pending,
+      };
+      if (scope !== draftScope) return;
+      if (!scope.text) $('work-task').value = saved.text;
+      sizeDraft();
+      if (!scope.files) {
+        if (!filePaths && saved.files.length) return;
+        files.clear();
+        for (const path of saved.files) if (filePaths?.has(path)) files.add(path);
+        for (const input of $('work-files').querySelectorAll('input')) input.checked = files.has(input.value);
+      }
+      scope.loaded = true;
+      if (!scope.files && files.size !== saved.files.length) draftChanged('files');
+      controls();
+    } catch {
+      if (scope === draftScope) {
+        message(uiText('无法恢复工作草稿。'));
+        $('work-refresh').hidden = false;
+      }
+    }
+  }
+  function completeDraft(next, submitted) {
+    const key = draftKey(workspace,next), previous = draftScope?.key;
+    if ($('work-task').value === submitted) $('work-task').value = '';
+    if (previous !== key) {
+      const cleared = draftScope?.loaded || draftScope?.files ? {text:'',files:[]} : {text:''};
+      queueDraft(previous,cleared); saveDraft(previous);
+      draftScope = {key,loaded:true};
+    }
+    draftChanged('text'); saveDraft(key);
+    sizeDraft();
+  }
   function threadRow(project, thread, pinnedSection = false) {
     const row = element('div',undefined,'work-thread-row');
     const currentProject = project.id === workspace?.project_id;
@@ -48,8 +308,8 @@
     row.append(title);
     if (currentProject) {
       const pin = element('button',thread.pinned ? '★' : '☆','work-pin');
-      pin.type = 'button'; pin.title = thread.pinned ? '取消置顶' : '置顶对话';
-      pin.setAttribute('aria-label',`${pin.title}：${thread.title}`);
+      pin.type = 'button'; pin.title = uiText(thread.pinned ? '取消置顶' : '置顶对话');
+      pin.setAttribute('aria-label',uiText('{action}：{title}',{action:pin.title,title:thread.title}));
       pin.onclick = () => action(async () => {
         await work('pin',{workspace_id:workspace.id,thread_id:thread.id,pinned:!thread.pinned});
         await refreshProjects();
@@ -115,15 +375,13 @@
       if (thread && thread.id !== threadId(job)) {
         switchThread(await work('open',{workspace_id:workspace.id,thread_id:thread.id}));
       }
-      await refreshProjects();
+      await Promise.all([refreshProjects(),refreshComposer()]);
       sidebar(false,$('work-task'));
-      if (changed) await listFiles();
     });
   }
   function switchThread(status) {
-    $('work-task').value = ''; files.clear(); lastSubmission = null; ++previewVersion;
+    lastSubmission = null; ++previewVersion;
     $('work-preview').hidden = true;
-    for (const input of $('work-files').querySelectorAll('input')) input.checked = false;
     showWorkspace(status); sidebar(false,$('work-task')); sizeDraft();
   }
   function controls() {
@@ -142,14 +400,14 @@
     const selected = [...participants];
     const members = $('work-members');
     members.textContent = selected.map(route => route.split('/').at(-1)).join(' · ') || uiText('选择模型');
-    members.title = selected.length ? selected.map(routeLabel).join('\n') : '选择参与模型';
+    members.title = selected.length ? selected.map(routeLabel).join('\n') : uiText('选择参与模型');
     $('work-browse').disabled ||= browserPreview;
     const staged = document.querySelector(pendingChangeSelector);
     const permissionLocked = active() || questionPending();
     const currentPermission = browserPreview ? READ_ONLY : permissionLocked ? job.permission ?? CONFIRM_WRITE : permission;
     const approval = $('work-approval');
     approval.textContent = uiText(currentPermission === READ_ONLY ? '只读' : staged ? '待确认写入' : '确认写入');
-    approval.title = currentPermission === READ_ONLY && staged ? '只读 · 有待确认改动' : approval.textContent;
+    approval.title = currentPermission === READ_ONLY && staged ? uiText('只读 · 有待确认改动') : approval.textContent;
     for (const [id, choice] of [['work-permission-read-only',READ_ONLY],['work-permission-confirm',CONFIRM_WRITE]]) {
       const button = $(id);
       if (button) {
@@ -158,23 +416,30 @@
       }
     }
     $('work-see-changes').hidden = !staged;
-    $('work-empty-title').textContent = workspace ? window.weaverI18n.t('在「{project}」中开始工作',{project:workspace.name}) : uiText('选择项目，开始工作');
+    $('work-empty-title').textContent = workspace ? uiText('在「{project}」中开始工作',{project:workspace.name}) : uiText('选择项目，开始工作');
     $('work-get-started').textContent = uiText(workspace ? '选择成员' : '选择工作目录');
     $('work-get-started').hidden = browserPreview && !workspace || !!workspace && participants.size > 0;
     $('work-get-started').disabled = busy;
-    $('work-empty-hint').textContent = workspace ? (participants.size ? '描述你想完成的工作，按 Enter 发送。' : '选择参与成员后，即可发送第一条消息。') : uiText(browserPreview ? '使用 --workspace 启动织雀以选择一个只读目录。' : '选择工作目录，和成员一起处理文件。');
+    $('work-empty-hint').textContent = uiText(workspace ? (participants.size ? '描述你想完成的工作。' : '选择参与成员后，即可发送第一条消息。') :
+      browserPreview ? '使用 --workspace 启动织雀以选择一个只读目录。' : '选择工作目录，和成员一起处理文件。');
     const answering = questionPending();
     const composer = $('work-task'), send = $('work-run');
     const sendLabel = uiText(answering ? '发送回答并继续任务' : '发送工作消息');
     const answer = composer.value.trim();
     composer.placeholder = uiText(answering ? '回答成员的问题…' : '描述任务，或继续追问…');
     send.title = sendLabel; send.setAttribute('aria-label',sendLabel);
+    send.setAttribute('aria-keyshortcuts',modifierShortcut() ? 'Control+Enter Meta+Enter' : 'Enter');
     send.disabled = busy || active() || !workspace || !answer || (answering ? answer.length > 2000 : !participants.size);
-    $('work-file-list-option').hidden = !workspace || answering;
-    const includeList = $('work-include-file-list');
-    includeList.disabled = busy || active();
-    $('work-context-hint').textContent = answering ? (answer.length > 2000 ? '回答最多 2000 字。' : '回答会接着当前任务处理。讨论轮数和预计调用次数见上方。') :
-      (workspace && includeList.checked ? `${uiText('附目录清单')} · ${defaultContextHint()}` : defaultContextHint());
+    fileListOption.hidden = !workspace || answering;
+    includeList.disabled = busy || active() || !fileListScope?.count;
+    const {count, total} = fileListScope || {};
+    const scope = count === undefined ? uiText('目录清单不可用') : uiText(count < total ?
+      '可附 {count} 个相对路径，共 {total} 个（清单已截断）' : '可附 {count} 个相对路径',{count,total});
+    fileListLabel.textContent = `${uiText('附目录清单')} · ${scope}`;
+    fileListOption.title = uiText('长任务或较大的参考文件可能减少可发送的路径数量。');
+    includeList.setAttribute('aria-description',fileListOption.title);
+    const answerHint = uiText(answer.length > 2000 ? '回答最多 2000 字。' : '回答会接着当前任务处理。讨论轮数和预计调用次数见上方。');
+    $('work-context-hint').textContent = answering ? `${answerHint} ${defaultContextHint()}` : defaultContextHint();
     for (const id of ['work-discuss-go','work-discuss-stop']) {
       const button = $(id);
       if (button) button.disabled = busy || active();
@@ -185,7 +450,7 @@
     $('work-review').disabled = busy;
     $('work-apply').hidden = job?.permission === READ_ONLY || !job?.changes.length;
     $('work-apply').disabled = busy || active() || !picks.size;
-    for (const button of $('work-turns').querySelectorAll('[data-prior-write]')) {
+    for (const button of $('work-results').querySelectorAll('[data-prior-write], [data-work-retry]')) {
       button.disabled = busy || active();
     }
     for (const [id,set,max] of [['work-files',files,12],['work-routes',participants,3]]) {
@@ -199,7 +464,11 @@
     input.onchange = () => change(input.checked);
     label.append(input,element('span',text)); return label;
   }
-  function toggleSet(set,key,checked) { if (checked) set.add(key); else set.delete(key); controls(); }
+  function toggleSet(set,key,checked) {
+    if (checked) set.add(key); else set.delete(key);
+    if (set === files) draftChanged('files');
+    controls();
+  }
   function showRoutes() {
     $('work-routes').replaceChildren(...routes.map(route => {
       const label = checkbox(routeLabel(route), participants.has(route), on => toggleSet(participants,route,on));
@@ -207,11 +476,11 @@
       return label;
     }));
     if (!routes.length) {
-      const settings = element('button','配置模型供应商'); settings.type = 'button';
+      const settings = element('button',uiText('配置模型供应商')); settings.type = 'button';
       settings.onclick = () => openSettings('providers');
-      $('work-routes').append(catalogUnavailable ? '模型列表暂时无法加载。' : '暂无可用模型。',settings);
+      $('work-routes').append(uiText(catalogUnavailable ? '模型列表暂时无法加载。' : '暂无可用模型。'),settings);
       if (catalogUnavailable) {
-        const retry = element('button','重试加载模型'); retry.type = 'button';
+        const retry = element('button',uiText('重试加载模型')); retry.type = 'button';
         retry.onclick = () => action(sync);
         $('work-routes').append(retry);
       }
@@ -239,7 +508,7 @@
         }
         $('work-preview-title').focus({preventScroll:true});
       }
-    } catch (error) { if (version === previewVersion) message(error.message); }
+    } catch (error) { if (version === previewVersion) message(uiText(error.message)); }
   }
   document.addEventListener('work:search-file', ({detail}) => {
     if (detail.workspaceId !== workspace?.id || busy) return;
@@ -255,7 +524,7 @@
       void action(async () => {
         await listFiles();
         const refreshed = find();
-        if (!refreshed) throw Error('文件已移动或暂时无法读取。');
+        if (!refreshed) throw Error(uiText('文件已移动或暂时无法读取。'));
         if (files.size < 12) {
           refreshed.checked = true;
           toggleSet(files,detail.path,true);
@@ -264,39 +533,70 @@
     }
   });
   async function listFiles() {
+    fileListScope = null;
     const paths = workspace ? (await work('files')).files : [];
-    for (const file of files) if (!paths.includes(file)) files.delete(file);
-    $('work-files').replaceChildren(...paths.map(path => {
+    filePaths = new Set(paths);
+    // Work sends at most 80 paths under a 3,000-character listing budget.
+    const depth = path => path.split('/').length;
+    const ranked = paths.slice().sort((a,b) => depth(a) - depth(b) || (a < b ? -1 : Number(a > b)));
+    let count = 0, remaining = 3000;
+    for (const path of ranked) {
+      const points = [...path];
+      if (points.length > 512 || /[\\:<>"|?*\p{C}\p{Z}]/u.test(path.replaceAll(' ','')) ||
+          path.split('/').some(part => !part || /[. ]$/.test(part))) continue;
+      remaining -= points.length + 4;
+      if (count === 80 || remaining < 0) break;
+      count++;
+    }
+    fileListScope = {count,total:paths.length};
+    if (!count) includeList.checked = false;
+    const selected = files.size;
+    for (const file of files) if (!filePaths.has(file)) files.delete(file);
+    if (files.size !== selected) draftChanged('files');
+    showFiles();
+  }
+  function showFiles() {
+    $('work-files').replaceChildren(...Array.from(filePaths || [], path => {
       const row = element('div',undefined,'work-file-row');
-      const button = element('button','预览'); button.type = 'button'; button.setAttribute('aria-label',`预览 ${path}`);
+      const button = element('button',uiText('预览')); button.type = 'button';
+      button.setAttribute('aria-label',uiText('预览 {path}',{path}));
       button.onclick = () => preview(path);
       row.append(checkbox(path,files.has(path),on => toggleSet(files,path,on)),button); return row;
     }));
-    if (!paths.length) $('work-files').textContent = workspace ? '目录中没有支持的文件。' : '先选择工作目录。';
+    if (!filePaths?.size) $('work-files').textContent = uiText(workspace ? '目录中没有支持的文件。' : '先选择工作目录。');
+  }
+  async function refreshComposer() {
+    try { await listFiles(); }
+    finally { await restoreDraft(); }
   }
   function showJobModels(record) {
     participants.clear();
     for (const call of record.calls) if (call.phase === 'proposal' && routes.includes(call.model)) participants.add(call.model);
     showRoutes();
   }
+  function showFolder() {
+    $('work-folder').textContent = workspace?.name || uiText('选择目录…');
+    $('work-folder').title = workspace ? uiText('当前项目：{project}。点击切换。',{project:workspace.name}) : uiText('选择本机目录');
+  }
   function showWorkspace(status) {
     const previousWorkspace = workspace;
     const changed = status.workspace?.id !== workspace?.id;
     workspace = status.workspace;
+    selectDraft(draftKey(workspace,status.job));
     browserPreview = status.browser_preview === true;
     if (browserPreview) permission = READ_ONLY;
-    $('work-folder').textContent = workspace?.name || uiText('选择目录…');
-    $('work-folder').title = workspace ? `当前项目：${workspace.name}。点击切换。` : '选择本机目录';
+    showFolder();
     $('work-local-search').hidden = !workspace;
     if (changed) {
-      files.clear(); picks.clear(); lastSubmission = null; ++previewVersion;
-      if (previousWorkspace) $('work-task').value = '';
-      sizeDraft(); $('work-files').replaceChildren(); $('work-preview').hidden = true; $('work-preview-text').textContent = '';
+      if (previousWorkspace?.project_id !== workspace?.project_id) includeList.checked = false;
+      filePaths = fileListScope = null;
+      picks.clear(); lastSubmission = null; ++previewVersion;
+      $('work-files').replaceChildren(); $('work-preview').hidden = true; $('work-preview-text').textContent = '';
       document.dispatchEvent(new Event('work:workspace-change'));
     }
     if (status.job && (changed || threadId(status.job) !== threadId(job))) showJobModels(status.job);
     showJob(status.job);
-    if (workspace?.warning) message(workspace.warning);
+    if (workspace?.warning) message(uiText(workspace.warning));
   }
   function changedLines(before, after) {
     const split = text => text?.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) || [];
@@ -332,32 +632,32 @@
   function renderChangedLines(host, change) {
     const rows = changedLines(change.original,change.text);
     if (rows === null) {
-      host.append(element('p','改动范围较大，请展开完整文件对照。'));
+      host.append(element('p',uiText('改动范围较大，请展开完整文件对照。')));
       return;
     }
     if (!rows.length) {
-      host.append(element('p',change.original === null ? '新建空文件。' : '没有逐行改动。'));
+      host.append(element('p',uiText(change.original === null ? '新建空文件。' : '没有逐行改动。')));
       return;
     }
     const list = element('ul',undefined,'work-line-diff');
-    list.setAttribute('aria-label','逐行差异');
+    list.setAttribute('aria-label',uiText('逐行差异'));
     for (const {kind,number,text} of rows.slice(0,240)) {
       const added = kind === 'added';
       const row = element('li',undefined,`work-line-${kind}`);
       const label = element('span',`${added ? '+' : '−'} ${number}`,'work-line-number');
-      label.setAttribute('aria-label',`${added ? '新增' : '删除'}第 ${number} 行`);
-      const ending = text.endsWith('\r\n') ? 'CRLF' : text.endsWith('\n') ? 'LF' : text.endsWith('\r') ? 'CR' : '无末尾换行';
+      label.setAttribute('aria-label',uiText(added ? '新增第 {line} 行' : '删除第 {line} 行',{line:number}));
+      const ending = text.endsWith('\r\n') ? 'CRLF' : text.endsWith('\n') ? 'LF' : text.endsWith('\r') ? 'CR' : uiText('无末尾换行');
       row.append(label,element('code',text.replace(/(?:\r\n|\r|\n)$/,'')),element('small',ending)); list.append(row);
     }
     host.append(list);
-    if (rows.length > 240) host.append(element('p','只显示前 240 条逐行改动，完整内容见下方。'));
+    if (rows.length > 240) host.append(element('p',uiText('只显示前 240 条逐行改动，完整内容见下方。')));
   }
   function appendDiff(parent, change) {
     const summary = element('div');
-    const full = element('details'); full.append(element('summary','完整原文与提案'));
+    const full = element('details'); full.append(element('summary',uiText('完整原文与提案')));
     const diff = element('div',undefined,'work-diff');
-    for (const [title,text] of [['原文',change.original ?? '（新建文件）'],['提案',change.text]]) {
-      const side = element('div'); side.append(element('strong',title),element('pre',text)); diff.append(side);
+    for (const [title,text] of [['原文',change.original ?? uiText('（新建文件）')],['提案',change.text]]) {
+      const side = element('div'); side.append(element('strong',uiText(title)),element('pre',text)); diff.append(side);
     }
     full.append(diff); parent.append(summary,full);
     function show() {
@@ -374,55 +674,109 @@
       if (!groups.has(key)) groups.set(key,[]);
       groups.get(key).push(c);
     }
-    const host = $('work-changes'); host.replaceChildren();
-    if (!groups.size && job.permission !== READ_ONLY) host.textContent = active() ? '等待成员提交改动。' : '没有待写入的改动。';
+    const host = $('work-changes');
+    const opened = new Map(Array.from(host.querySelectorAll('[data-change-id][open]'), panel =>
+      [panel.dataset.changeId,panel.querySelector('details').open]));
+    host.replaceChildren();
+    if (!groups.size && job.permission !== READ_ONLY) host.textContent = uiText(active() ? '等待成员提交改动。' : '没有待写入的改动。');
     for (const choices of groups.values()) {
       const path = choices[0].path;
       const group = element('section',undefined,'work-change'); group.append(element('h3',path));
       const written = choices.find(c => c.applied);
       group.toggleAttribute('data-pending-write',!written);
       if (written || !choices.some(c => c.id === picks.get(path))) picks.delete(path);
-      if (written) group.append(element('p',`已写入 ${workspace.name} / ${path}`));
-      else if (choices.some(c => c.conflict)) group.append(element('p','内容冲突，请核对差异并选择一个版本。'));
+      if (written) group.append(element('p',uiText('已写入 {project} / {path}',{project:workspace.name,path})));
+      else if (choices.some(c => c.conflict)) group.append(element('p',uiText('内容冲突，请核对差异并选择一个版本。')));
       const options = [];
       for (const c of choices) {
-        const label = checkbox(`${phaseLabel(c.phase)} · ${routeLabel(c.model)}${c.applied ? ' · 已写入' : ''}`,picks.get(path) === c.id,on => {
+        const label = checkbox([phaseLabel(c.phase),routeLabel(c.model),...(c.applied ? [uiText('已写入')] : [])].join(' · '),picks.get(path) === c.id,on => {
           if (on) picks.set(path,c.id); else picks.delete(path);
           for (const [input,id] of options) input.checked = picks.get(path) === id;
           controls();
         });
         const input = label.querySelector('input'); input.value = c.id; input.disabled = !!written || active() || busy; options.push([input,c.id]);
-        const details = element('details'); details.append(element('summary','查看文件改动'));
-        appendDiff(details,c); group.append(label,details);
+        const details = element('details'); details.append(element('summary',uiText('查看文件改动')));
+        details.dataset.changeId = c.id;
+        appendDiff(details,c);
+        if (opened.has(c.id)) { details.open = true; details.querySelector('details').open = opened.get(c.id); }
+        group.append(label,details);
       }
       host.append(group);
     }
   }
-  function agentReply(call) {
+  function retryProposal(seat) {
+    if (!job?.retryable_seats?.includes(seat)) return;
+    void action(async () => {
+      const path = `jobs/${encodeURIComponent(job.id)}`;
+      const clientId = crypto.randomUUID().replaceAll('-','');
+      let next;
+      try {
+        next = await work(`${path}/retry`,{seat_ids:[seat],client_id:clientId});
+      } catch (error) {
+        // The server may have started this retry before its response was lost.
+        const current = await work(path).catch(() => null);
+        if (current) showJob(current);
+        throw error;
+      }
+      showJob(next);
+    });
+  }
+  function callError(call) {
+    if (window.weaverI18n.language !== 'en') return uiText(call.error);
+    if (!call.error_status) {
+      const legacy = /^(ChatGPT |服务商)请求失败（HTTP (\d{3})）。$/.exec(call.error);
+      if (!legacy) return uiText(call.error);
+      const service = legacy[1] === 'ChatGPT ' ? 'ChatGPT' : uiText('直连服务商');
+      return uiText('{service}请求失败（HTTP {status}）。',{service,status:legacy[2]});
+    }
+    const service = uiText(call.model.startsWith('direct/') ? '直连服务商' : 'Magpie 本机网关');
+    const parts = [uiText('{service}请求失败（HTTP {status}）。',{service,status:call.error_status}),
+                   uiText(providerErrorDetails[call.error_code] || '请检查服务设置后重试。')];
+    if (call.retry_after_s > 0) parts.push(uiText('建议等待 {seconds} 秒。',{seconds:call.retry_after_s}));
+    return parts.join(' ');
+  }
+  function agentReply(call, retryable = false) {
     const reply = element('article',undefined,'work-call');
     const author = element('div',undefined,'work-byline');
-    const round = call.phase === 'discussion' && call.round ? ` · 第 ${call.round} 轮` : '';
-    const status = labels[call.status] || call.status;
-    author.append(element('strong',routeLabel(call.model)),element('span',`${phaseLabel(call.phase)}${round} · ${status}`,'work-meta'));
+    const phase = [phaseLabel(call.phase)];
+    if (call.phase === 'discussion' && call.round) phase.push(uiText('第 {round} 轮',{round:call.round}));
+    phase.push(statusLabel(call.status));
+    author.append(element('strong',routeLabel(call.model)),element('span',phase.join(' · '),'work-meta'));
     reply.append(author);
     if (call.error || call.summary) {
       const answer = element('div',undefined,'work-answer');
-      answer.append(call.error || window.roundtableMarkdown.render(call.summary)); reply.append(answer);
+      answer.append(call.error ? callError(call) : window.roundtableMarkdown.render(call.summary)); reply.append(answer);
     }
-    if (call.usage) reply.append(element('small',`输入 ${call.usage.input} · 输出 ${call.usage.output} tokens${call.usage.estimated ? '（估算）' : ''}`,'work-meta'));
+    if (call.usage) {
+      const usage = uiText('输入 {input} · 输出 {output} tokens',call.usage);
+      reply.append(element('small',usage + (call.usage.estimated ? uiText('（估算）') : ''),'work-meta'));
+    }
+    if (retryable) {
+      const retry = element('button',uiText('重试提案'));
+      retry.type = 'button'; retry.dataset.workRetry = '';
+      retry.title = uiText('使用原始任务及当时共享的文件和路径再次调用此模型。');
+      retry.setAttribute('aria-label',uiText('重试 {model} 的提案',{model:routeLabel(call.model)}));
+      retry.onclick = () => retryProposal(call.seat);
+      reply.append(retry);
+    }
     return reply;
   }
-  function appendExchanges(round, turn) {
+  function appendExchanges(round, turn, retryableSeats = []) {
     const directions = [...(turn.directions || [])];
     const single = turn.calls.filter(call => call.phase === 'proposal' && call.status === 'completed').length === 1;
-    const directionBubble = decision => element('p',`用户 · ${single ? '回答并继续' : decision.rounds ? `再讨论 ${decision.rounds} 轮` : '现在汇总'}${decision.text ? `\n${decision.text}` : ''}`,'work-user');
+    const directionBubble = decision => {
+      const direction = uiText(single ? '回答并继续' : decision.rounds ? '再讨论 {rounds} 轮' : '现在汇总',decision);
+      return element('p',`${uiText('用户')} · ${direction}${decision.text ? `\n${decision.text}` : ''}`,'work-user');
+    };
     let previousRound;
     for (const call of turn.calls || []) {
       const next = directions[0];
       const beginsRound = call.phase === 'discussion' && previousRound !== call.round;
       if (next && ((beginsRound && call.round > next.after_round) || call.phase === 'synthesis')) round.append(directionBubble(directions.shift()));
       if (call.phase === 'discussion') previousRound = call.round;
-      if (call.phase !== 'synthesis' || call.status !== 'completed' || !turn.conclusion) round.append(agentReply(call));
+      if (call.phase !== 'synthesis' || call.status !== 'completed' || !turn.conclusion) {
+        round.append(agentReply(call,call.phase === 'proposal' && call.status === 'failed' && retryableSeats.includes(call.seat)));
+      }
       if (call.question && !turn.decision?.questions.some(q => q.model === call.model && q.text === call.question)) {
         round.append(element('p',call.question,'work-answer'));
       }
@@ -430,8 +784,8 @@
     for (const decision of directions) round.append(directionBubble(decision));
   }
   function priorTurn(turn) {
-    const round = element('article'); round.setAttribute('aria-label','之前的轮次');
-    const prompt = element('p',turn.task,'work-user'); prompt.setAttribute('aria-label','用户消息');
+    const round = element('article'); round.setAttribute('aria-label',uiText('之前的轮次'));
+    const prompt = element('p',turn.task,'work-user'); prompt.setAttribute('aria-label',uiText('用户消息'));
     round.append(prompt); appendExchanges(round, turn);
     if (turn.conclusion) {
       const single = turn.calls.filter(call => call.phase === 'proposal' && call.status === 'completed').length === 1;
@@ -443,10 +797,10 @@
       details.dataset.priorChange = change.id;
       const written = writtenPaths.has(pathKey(change.path));
       const status = change.applied ? '已写入' : written ? '已选其他版本' : '未写入';
-      details.append(element('summary',`${change.path} · ${phaseLabel(change.phase)} · ${routeLabel(change.model)} · ${status}`));
+      details.append(element('summary',`${change.path} · ${phaseLabel(change.phase)} · ${routeLabel(change.model)} · ${uiText(status)}`));
       appendDiff(details,change);
       if (!written && turn.permission !== READ_ONLY) {
-        const button = element('button','写入此版本','work-primary'); button.type = 'button';
+        const button = element('button',uiText('写入此版本'),'work-primary'); button.type = 'button';
         button.dataset.priorWrite = '';
         button.onclick = () => applySelected(turn.id,[change.id]);
         details.append(button);
@@ -455,7 +809,7 @@
     }
     return round;
   }
-  function showJob(next) {
+  function showJob(next, localize = false) {
     const prior = job, changed = prior?.id !== next?.id;
     const scroll = $('work-scroll');
     const follow = changed || scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 48;
@@ -463,17 +817,21 @@
     job = next; $('work-results').hidden = !job; $('work-empty').hidden = !!job;
     $('work-title').textContent = job?.turns?.[0]?.task || job?.task || uiText('新工作对话');
     if (job) {
-      if (changed || JSON.stringify(prior?.turns) !== JSON.stringify(job.turns)) {
+      if (changed || localize || JSON.stringify(prior?.turns) !== JSON.stringify(job.turns)) {
         const opened = new Set(Array.from($('work-turns').querySelectorAll('[data-prior-change][open]'), panel => panel.dataset.priorChange));
         $('work-turns').replaceChildren(...(job.turns || []).map(priorTurn));
         for (const panel of $('work-turns').querySelectorAll('[data-prior-change]')) panel.open = opened.has(panel.dataset.priorChange);
       }
       $('work-job-task').textContent = job.task;
-      $('work-progress').textContent = `${job.restored ? '已恢复对话 · ' : ''}${phaseLabel(job.phase)} · ${labels[job.status] || job.status}${job.persisted === false ? ' · 仅本次可用' : ''}`;
-      if (changed || prior?.decision?.id !== job.decision?.id || Boolean(prior?.conclusion) !== Boolean(job.conclusion) || JSON.stringify(prior?.calls) !== JSON.stringify(job.calls)) {
-        $('work-agents').replaceChildren(); appendExchanges($('work-agents'), job);
+      const progress = [phaseLabel(job.phase),statusLabel(job.status)];
+      if (job.restored) progress.unshift(uiText('已恢复对话'));
+      if (job.persisted === false) progress.push(uiText('仅本次可用'));
+      $('work-progress').textContent = progress.join(' · ');
+      if (changed || localize || prior?.decision?.id !== job.decision?.id || Boolean(prior?.conclusion) !== Boolean(job.conclusion) ||
+          JSON.stringify(prior?.calls) !== JSON.stringify(job.calls) || JSON.stringify(prior?.retryable_seats) !== JSON.stringify(job.retryable_seats)) {
+        $('work-agents').replaceChildren(); appendExchanges($('work-agents'),job,job.retryable_seats);
       }
-      if (changed || prior?.status !== job.status || JSON.stringify(prior?.changes) !== JSON.stringify(job.changes)) changesView();
+      if (changed || localize || prior?.status !== job.status || JSON.stringify(prior?.changes) !== JSON.stringify(job.changes)) changesView();
     } else {
       for (const id of ['work-turns','work-agents','work-changes']) $(id).replaceChildren();
       $('work-progress').textContent = ''; $('work-job-task').textContent = '';
@@ -488,8 +846,8 @@
     const body = {rounds:Number(rounds.value),direction:direction.trim(),decision_id:job.decision.id};
     void action(async () => {
       const next = await work(`jobs/${encodeURIComponent(job.id)}/discuss`,body);
-      if (draft !== undefined && $('work-task').value === draft) $('work-task').value = '';
-      sizeDraft(); showJob(next);
+      if (draft !== undefined) completeDraft(next,draft);
+      showJob(next);
       if (draft !== undefined) $('work-task').focus();
     });
   }
@@ -505,7 +863,7 @@
       try {
         const next = await work(`jobs/${encodeURIComponent(job.id)}`);
         if (version === pollVersion) showJob(next);
-      } catch (error) { if (version === pollVersion) { message(error.message); $('work-refresh').hidden = false; return; } }
+      } catch (error) { if (version === pollVersion) { message(uiText(error.message)); $('work-refresh').hidden = false; return; } }
       if (version === pollVersion) poll();
     },700);
   }
@@ -513,7 +871,7 @@
     if (busy) return;
     busy = true; stopPoll(); controls(); message(''); $('work-refresh').hidden = true;
     try { await fn(); }
-    catch (error) { message(error.message); $('work-refresh').hidden = false; }
+    catch (error) { message(uiText(error.message)); $('work-refresh').hidden = false; }
     finally {
       busy = false;
       for (const input of $('work-changes').querySelectorAll('input')) {
@@ -531,7 +889,7 @@
         showWorkspace(await work('project',{project_id:defaultProjectId,restore:true}));
         showProjects();
       }
-      await listFiles();
+      await refreshComposer();
     };
     const [navigation, catalog] = await Promise.allSettled([local(),json('/api/models')]);
     const wasUnavailable = catalogUnavailable;
@@ -550,8 +908,11 @@
     document.body.classList.toggle('work-mode',on); $('work-view').hidden = !on;
     placeModeSwitch(); closeWorkMenus();
     $('mode-chat').setAttribute('aria-pressed',String(!on)); $('mode-work').setAttribute('aria-pressed',String(on));
-    if (on) { drawer(false); sidebar(false); sizeDraft(); void action(sync); } else stopPoll();
+    if (on) { drawer(false); sidebar(false); sizeDraft(); void action(sync); }
+    else { flushDraft(); stopPoll(); }
   }
+  document.addEventListener('visibilitychange',() => { if (document.hidden) flushDraft(); });
+  window.addEventListener('pagehide',flushDraft);
   $('mode-chat').onclick = () => mode(false); $('mode-work').onclick = () => mode(true);
   $('work-sidebar-toggle').onclick = () => sidebar(true,$('work-close-sidebar'));
   $('work-close-sidebar').onclick = () => sidebar(false,$('work-sidebar-toggle'));
@@ -563,7 +924,7 @@
   $('preferences').addEventListener('close',() => { if (visible()) void action(sync); });
   $('work-pick').onclick = () => action(async () => {
     closeWorkMenus();
-    showWorkspace(await work('pick',{})); await Promise.all([listFiles(),refreshProjects()]);
+    showWorkspace(await work('pick',{})); await Promise.all([refreshComposer(),refreshProjects()]);
     sidebar(false,$('work-task'));
   });
   $('work-browse').onclick = () => $('work-pick').click();
@@ -572,10 +933,11 @@
     const result = await work('default-project',{project_id:projectId});
     defaultProjectId = result.default_project_id;
     showProjects();
-    message(projectId ? '以后进入工作模式时会打开此项目。' : '已取消默认项目。');
+    message(uiText(projectId ? '以后进入工作模式时会打开此项目。' : '已取消默认项目。'));
   }));
   $('work-new').onclick = () => action(async () => {
-    switchThread(await work('new',{workspace_id:workspace.id})); await refreshProjects();
+    switchThread(await work('new',{workspace_id:workspace.id}));
+    await Promise.all([restoreDraft(),refreshProjects()]);
   });
   $('work-members-panel').addEventListener('toggle',event => {
     if (event.newState === 'open') $('work-routes').querySelector('input:not(:disabled),button')?.focus();
@@ -596,16 +958,15 @@
   };
   $('work-get-started').onclick = () => workspace ? $('work-members-panel').showPopover() : $('work-pick').click();
   $('work-include-file-list').onchange = controls;
+  window.addEventListener('weaver:send-shortcut-change',controls);
   window.addEventListener('weaver:languagechange',() => {
-    showProjects(); showRoutes(); controls();
-    if (!workspace) $('work-folder').textContent = uiText('选择目录…');
-    if (!job) $('work-title').textContent = uiText('新工作对话');
+    showProjects(); showRoutes(); showFiles(); showFolder(); showJob(job,true);
   });
-  $('work-task').oninput = () => { sizeDraft(); controls(); };
+  $('work-task').oninput = () => { draftChanged('text'); sizeDraft(); controls(); };
   $('work-task').addEventListener('compositionstart',() => { composing = true; });
   $('work-task').addEventListener('compositionend',() => { composing = false; });
   $('work-task').onkeydown = event => {
-    if (event.key !== 'Enter' || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.isComposing || composing || event.keyCode === 229) return;
+    if (composing || !sendsWithShortcut(event)) return;
     event.preventDefault();
     if (!event.repeat && !$('work-run').disabled) $('work-form').requestSubmit();
   };
@@ -618,28 +979,29 @@
     }
     void action(async () => {
       const body = {workspace_id:workspace.id,task:draft.trim(),models:[...participants],files:[...files],
-                    include_file_list:$('work-include-file-list').checked,permission};
+                    include_file_list:includeList.checked && Boolean(fileListScope?.count),permission};
       const signature = JSON.stringify(body);
       if (lastSubmission?.signature !== signature) lastSubmission = {signature,id:crypto.randomUUID()};
       const next = await work('run',{...body,client_id:lastSubmission.id});
       lastSubmission = null;
-      if ($('work-task').value === draft) $('work-task').value = '';
-      sizeDraft(); showJob(next); $('work-task').focus(); await refreshProjects();
+      completeDraft(next,draft);
+      showJob(next); $('work-task').focus(); await refreshProjects();
     });
   };
   $('work-stop').onclick = () => action(async () => showJob(await work(`jobs/${encodeURIComponent(job.id)}/cancel`,{})));
   $('work-review').onclick = () => {
-    if (confirm('将把各成员的提案交给原参与模型互审。这会再次调用模型并消耗额度。继续？'))
+    if (confirm(uiText('将把各成员的提案交给原参与模型互审。这会再次调用模型并消耗额度。继续？')))
       void action(async () => showJob(await work(`jobs/${encodeURIComponent(job.id)}/review`,{})));
   };
   function applySelected(jobId, selected) {
     const turn = job?.id === jobId ? job : job?.turns?.find(item => item.id === jobId);
     if (busy || active() || !turn || turn.permission === READ_ONLY || !selected.length) return;
-    if (!confirm(`确认将 ${selected.length} 项改动写入「${workspace.name}」？`)) return;
+    const values = {count:selected.length,project:workspace.name};
+    if (!confirm(uiText('确认将 {count} 项改动写入「{project}」？',values))) return;
     void action(async () => {
       for (const id of selected) showJob(await work('apply',{workspace_id:workspace.id,job_id:jobId,change_id:id}));
       ++previewVersion; $('work-preview').hidden = true;
-      await listFiles(); message(`已将 ${selected.length} 项改动写入 ${workspace.name}。`);
+      await listFiles(); message(uiText('已将 {count} 项改动写入 {project}。',values));
     });
   }
   $('work-apply').onclick = () => applySelected(job.id,[...picks.values()]);

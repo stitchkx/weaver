@@ -10,7 +10,7 @@
 - **工作**：本机项目、置顶会话、默认目录和逐行差异。可选只读或确认写入，交付文件可从会话预览和下载。
 - **模型**：连接你自己运行的 [Magpie](https://github.com/yetone/magpie)，或在设置中配置自己的模型服务。软件不附带账号、套餐或 API 密钥。
 
-从 GitHub Releases 下载 Windows x64 ZIP，完整解压并运行 `Weaver.exe`。在「设置 → 外观」切换简体中文和 English。在「设置 → 供应商」连接模型后即可对话。欢迎在 GitHub 提交功能建议和可复现的错误报告，请用示例数据重现问题。
+从 GitHub Releases 下载适合自己电脑的 Windows x64 或 ARM64 ZIP，完整解压并运行 `Weaver.exe`。ARM64 版需要同架构的 Microsoft .NET Desktop Runtime 8.0 或更新版本。在「设置 → 外观」切换简体中文和 English。在「设置 → 供应商」连接模型后即可对话。欢迎在 GitHub 提交功能建议和可复现的错误报告，请用示例数据重现问题。
 
 > 软件免费提供，源码公开，**仅限非商业用途**。模型服务可能收费。完整条款见 [LICENSE.md](LICENSE.md) 和 [NOTICE](NOTICE)。
 
@@ -40,7 +40,7 @@ Linux x64／ARM64 浏览器版为预览版本，使用终端启动。macOS Intel
 
 ## Windows 桌面版
 
-解压 `weaver-<版本>-windows-x64-desktop.zip`，双击 `Weaver.exe`。程序在自己的窗口里运行，不打开浏览器；关闭窗口即退出。需要 Microsoft Edge WebView2 运行库（Windows 10/11 通常自带）。同一个记录目录同时只能打开一个织雀窗口。
+选择并解压 `weaver-<版本>-windows-x64-desktop.zip` 或 `weaver-<版本>-windows-arm64-desktop.zip`，双击 `Weaver.exe`。程序在自己的窗口里运行，关闭窗口即退出。需要 Microsoft Edge WebView2 运行库（Windows 10/11 通常自带）。同一个记录目录同时只能打开一个织雀窗口。
 
 从 v0.1.0 升级时，关闭旧窗口，从 GitHub Releases 下载新版并解压到新目录。打开 `Weaver.exe` 会沿用原来的本机记录。
 
@@ -85,7 +85,7 @@ Windows 个人本机版可在「设置 → 供应商 → ChatGPT Plus / Pro」�
 
 使用 Magpie 时，先启动 [Magpie](https://github.com/yetone/magpie) 并在其中登录。织雀默认尝试连接本机 `127.0.0.1:3425`，若使用其他端口，在「设置 → 供应商 → Magpie 本机网关」修改。织雀不需要 Magpie 的安装目录，也不导入它的账号文件。真实订阅验收覆盖 GPT。Claude、Cursor、Google 的更广泛套餐接入列入后续版本。
 
-你可以直接问「这个工作目录有哪些文件？」。「参考文件」面板内的「附目录清单」默认开启。勾选文件可让成员读正文。可在项目菜单设定默认工作目录，也可从输入框旁切换「只读」或「确认写入」。
+「参考文件」里可以预览正文并勾选要发给模型的文件。输入框旁的「目录清单」默认关闭，可以按项目显式开启并查看会附带多少个相对路径。可在项目菜单设定默认工作目录，也可从输入框旁切换「只读」或「确认写入」。
 
 **生成天气 Excel。** 在测试项目里打开「参考文件 → 查天气并加到草稿」，输入公开地点名称和经纬度，例如柏林 `52.52, 13.41`。织雀从 Open-Meteo 获取 UTC 最近三个完整日的历史数据，将日期、天气代码、温度、降水和来源放进草稿。检查后发给所选模型，确认写入 `weather-report.xlsx`。会话的「交付文件」可以预览或下载。天气数据来源见 [Open-Meteo 历史天气 API](https://open-meteo.com/en/docs/historical-weather-api)。
 

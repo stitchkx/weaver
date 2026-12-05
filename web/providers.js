@@ -27,8 +27,24 @@ const providerSettings = (() => {
     Object.entries(gatewayMessages).map(([key, values]) => [`magpie.${key}`, values[index]]),
   )])));
   const magpieText = (key, values) => ui.t(`magpie.${key}`, values);
+  const discoveryMessages = {
+    action: ['读取模型', 'Load models'],
+    missingAddress: ['请输入接口地址。', 'Enter the endpoint URL.'],
+    missingKey: ['请输入供应商密钥以读取模型。', 'Enter the provider API key to load models.'],
+    loading: ['正在读取模型目录…', 'Loading models…'],
+    loaded: ['勾选需要的模型，然后保存供应商。', 'Select the models you want and save the provider.'],
+    empty: ['接口未返回模型，可手动填写模型 ID。', 'The endpoint returned no models. You can enter model IDs manually.'],
+  };
+  ui.addMessages(Object.fromEntries(['zh-CN', 'en'].map((locale, index) => [locale, Object.fromEntries(
+    Object.entries(discoveryMessages).map(([key, values]) => [`provider.discovery.${key}`, values[index]]),
+  )])));
+  const discoveryText = key => ui.t(`provider.discovery.${key}`);
   const form = $('provider-form');
   const status = $('provider-status');
+  const discoverButton = $('provider-discover');
+  const discovered = $('discovered-models');
+  discoverButton.textContent = discoveryText('action');
+  discoverButton.hidden = false;
   const presets = {
     OpenAI: ['openai', 'https://api.openai.com/v1', ''],
     Anthropic: ['anthropic', 'https://api.anthropic.com/v1', ''],
@@ -54,10 +70,17 @@ const providerSettings = (() => {
   let magpieSettings;
   let editing = null;
   let generation = 0;
+  let discoveryVersion = 0;
   let refreshId = 0;
   let busy = false;
   let category = '';
 
+  function resetDiscovery() {
+    discoveryVersion++;
+    discoverButton.disabled = false;
+    discovered.replaceChildren();
+    if (!form.hidden) status.textContent = '';
+  }
   function closeEditor() {
     resetImport();
     $('codex-import').open = false;
@@ -68,7 +91,7 @@ const providerSettings = (() => {
     generation++;
     form.reset();
     $('provider-key').value = '';
-    $('discovered-models').replaceChildren();
+    resetDiscovery();
     editing = null;
     form.hidden = true;
     $('provider-browser').hidden = false;
@@ -86,7 +109,6 @@ const providerSettings = (() => {
     $('provider-url').value = row?.base_url || '';
     $('provider-models').value = row?.models.join('\n') || '';
     $('provider-enabled').checked = row?.enabled ?? true;
-    $('provider-discover').hidden = !row;
     $('provider-delete').hidden = !row;
     $('provider-preset').parentElement.hidden = !!row;
     $('provider-preset-search').parentElement.hidden = !!row;
@@ -122,13 +144,18 @@ const providerSettings = (() => {
     updatePresetHelp();
     updateUrlHint();
     $('provider-key').value = '';
-    $('discovered-models').replaceChildren();
+    resetDiscovery();
   };
   function updateUrlHint() {
     const suffix = protocols[$('provider-protocol').value][1];
     $('provider-url-hint').textContent = `可粘贴基础地址或以 ${suffix} 结尾的完整请求地址。请保留中转商给出的路径。`;
   }
-  $('provider-protocol').onchange = updateUrlHint;
+  $('provider-protocol').onchange = () => {
+    updateUrlHint();
+    resetDiscovery();
+  };
+  $('provider-url').oninput = resetDiscovery;
+  $('provider-key').oninput = resetDiscovery;
   function baseAddress(value, protocol) {
     if (editing?.base_url === value && editing.protocol === protocol) return value;
     // Match the raw path only, without rewriting a URL's credentials, query or fragment.
@@ -294,6 +321,7 @@ const providerSettings = (() => {
   $('provider-search').oninput = list;
   $('provider-filter').onchange = list;
   window.addEventListener('weaver:languagechange', () => {
+    discoverButton.textContent = discoveryText('action');
     if (!magpieSettings) return;
     const draft = $('magpie-port')?.value;
     list();
@@ -353,28 +381,52 @@ const providerSettings = (() => {
   function manualModels() {
     return [...new Set($('provider-models').value.split(/[\n,，]+/).map(id => id.trim()).filter(Boolean))];
   }
-  $('provider-discover').onclick = () => run(async () => {
-    const version = generation;
-    status.textContent = '正在从已保存的接口读取模型…';
-    const {models: ids} = await json(`${path(editing)}/discover`, {});
-    if (version !== generation) return;
-    const found = $('discovered-models');
-    found.replaceChildren();
-    const selectedIds = new Set(manualModels());
-    for (const id of new Set(ids)) {
-      const label = element('label');
-      const box = element('input');
-      box.type = 'checkbox'; box.checked = selectedIds.has(id);
-      box.value = id;
-      box.onchange = () => {
-        const selected = new Set(manualModels());
-        if (box.checked) selected.add(id); else selected.delete(id);
-        $('provider-models').value = [...selected].join('\n');
-      };
-      label.append(box, document.createTextNode(id)); found.append(label);
+  discoverButton.onclick = async () => {
+    if (busy || discoverButton.disabled) return;
+    resetDiscovery();
+    const version = discoveryVersion;
+    const protocol = $('provider-protocol').value;
+    const address = $('provider-url').value.trim();
+    const api_key = $('provider-key').value;
+    const current = () => version === discoveryVersion && !form.hidden && prefsDialog.open &&
+      protocol === $('provider-protocol').value && api_key === $('provider-key').value &&
+      address === $('provider-url').value.trim();
+    try {
+      const base_url = baseAddress(address, protocol);
+      if (!base_url) throw Error(discoveryText('missingAddress'));
+
+      const useSavedKey = !api_key && editing?.has_key && editing.protocol === protocol &&
+        editing.base_url === base_url.replace(/\/+$/, '');
+      if (!api_key && !useSavedKey) throw Error(discoveryText('missingKey'));
+
+      discoverButton.disabled = true;
+      status.textContent = discoveryText('loading');
+      const {models: ids} = useSavedKey
+        ? await json(`${path(editing)}/discover`, {})
+        : await json(`${root}/discover`, {protocol, base_url, api_key});
+      if (!current()) return;
+      const selectedIds = new Set(manualModels());
+      for (const id of new Set(ids)) {
+        const {input, label} = checkbox(id);
+        input.checked = selectedIds.has(id);
+        input.value = id;
+        input.onchange = () => {
+          const selected = new Set(manualModels());
+          if (input.checked) selected.add(id); else selected.delete(id);
+          $('provider-models').value = [...selected].join('\n');
+        };
+        discovered.append(label);
+      }
+      status.textContent = discoveryText(ids.length ? 'loaded' : 'empty');
+    } catch (error) {
+      if (current()) status.textContent = error.message;
+    } finally {
+      if (version === discoveryVersion) {
+        if (current()) discoverButton.disabled = false;
+        else resetDiscovery();
+      }
     }
-    status.textContent = ids.length ? '勾选需要的模型，然后保存供应商。' : '接口未返回模型，可手动填写模型 ID。';
-  });
+  };
   $('provider-models').oninput = () => {
     const selected = new Set(manualModels());
     for (const box of $('discovered-models').querySelectorAll('input')) box.checked = selected.has(box.value);
@@ -382,6 +434,7 @@ const providerSettings = (() => {
   form.onsubmit = event => {
     event.preventDefault();
     run(async () => {
+      if (discoverButton.disabled) resetDiscovery();
       const row = editing;
       const protocol = $('provider-protocol').value;
       const payload = {name: $('provider-name').value.trim(), protocol, base_url: baseAddress($('provider-url').value.trim(), protocol), models: manualModels(), enabled: $('provider-enabled').checked};
@@ -482,6 +535,7 @@ const providerSettings = (() => {
   $('codex-file').onchange = async event => {
     const file = event.target.files[0];
     const version = ++generation;
+    resetDiscovery();
     const select = $('codex-entries');
     select.replaceChildren(); select.parentElement.hidden = true;
     select.onchange = null;

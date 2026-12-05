@@ -19,7 +19,7 @@ from aiohttp import WSMsgType, web
 from agent_roundtable.budget import BudgetConfig
 from agent_roundtable.chat import ChatRoom, ChatTurn
 from agent_roundtable.room import OPEN, Room, RoomConfig
-from agent_roundtable.seats import GatewaySeat, SeatError
+from agent_roundtable.seats import GatewaySeat, SeatError, UpstreamError
 from agent_roundtable.tokens import estimate_messages
 from web import asset
 
@@ -29,13 +29,14 @@ from .work_mode import register as register_work_mode
 from .diagnostics import RecentCalls
 from .usage import UsageLedger
 from .direct import DirectSeat, discover, probe
-from .providers import Providers, ProviderError
+from .providers import Providers, ProviderError, discover_draft
 from .chatgpt import register as register_chatgpt
 
 from .imports import save_archive
 from .store import Store
 from .chat_history import checkpoint, restore
 from .updates import check_latest
+from .drafts import register_drafts
 from .preferences import Preferences, register_preferences
 from .names import model_names, present
 from .magpie import DEFAULT_PORT, ENV_PORT, LOOPBACK, MagpieSettings, valid_port
@@ -90,7 +91,7 @@ def decode_json(data: bytes):
     return json.loads(data.decode('utf-8'), parse_constant=reject_constant)
 
 
-class GatewayOffline(SeatError):
+class GatewayOffline(UpstreamError):
     pass
 
 
@@ -108,20 +109,23 @@ def gateway_json(method: str, path: str, payload: dict | None = None, *, port: i
         with connection.getresponse() as response:
             received_headers = True
             if not 200 <= response.status < 300:
-                raise SeatError('本机网关请求失败。')
+                raise UpstreamError.http('Magpie 本机网关', response.status, response.getheader('Retry-After'))
             raw = response.read(MAX_GATEWAY_BODY + 1)
         if len(raw) > MAX_GATEWAY_BODY:
-            raise SeatError('本机网关响应过大。')
+            raise UpstreamError('Magpie 本机网关响应超出接收上限，请缩短请求后重试。', 'invalid_response')
         result = decode_json(raw)
         if not isinstance(result, dict):
-            raise SeatError('本机网关响应格式无效。')
+            raise ValueError()
         return result
+    except TimeoutError:
+        failure = UpstreamError if received_headers else GatewayOffline
+        raise failure('等待 Magpie 本机网关响应超时，请检查网关状态后重试。', 'timeout') from None
     except (OSError, http.client.HTTPException):
         if not received_headers:
-            raise GatewayOffline('本机网关不可用。') from None
-        raise SeatError('本机网关响应无效。') from None
+            raise GatewayOffline('无法连接 Magpie 本机网关，请检查 Magpie 是否运行。', 'upstream_unavailable') from None
+        raise UpstreamError('Magpie 本机网关响应中断，请检查网关状态后重试。', 'upstream_unavailable') from None
     except (ValueError, RecursionError):
-        raise SeatError('本机网关不可用或响应无效。') from None
+        raise UpstreamError('Magpie 本机网关返回无效数据，请检查网关和模型设置。', 'invalid_response') from None
     finally:
         connection.close()
 
@@ -181,11 +185,11 @@ class LocalSeat(GatewaySeat):
         message = first.get('message') if isinstance(first, dict) else None
         if (not isinstance(message, dict) or not isinstance(message.get('content'), str)
                 or not message['content'].strip() or message.get('tool_calls') or message.get('function_call')):
-            raise SeatError('本机网关未返回纯文本回复。')
+            raise UpstreamError('Magpie 本机网关未返回纯文本回复，请检查所选模型。', 'invalid_response')
         try:
             message['content'].encode('utf-8')
         except UnicodeError:
-            raise SeatError('本机网关返回的文本无效。') from None
+            raise UpstreamError('Magpie 本机网关返回的文本无效，请稍后重试。', 'invalid_response') from None
         usage = data.get('usage')
         if not isinstance(usage, dict) or not all(type(usage.get(k)) is int and usage[k] >= 0
                                                   for k in ('prompt_tokens', 'completion_tokens')):
@@ -499,13 +503,17 @@ class Service:
         self.gateway_workers.shutdown(wait=True)
         self.worker.shutdown(wait=True)
 
-    def remove_history(self, room_id, user):
+    def remove_history(self, room_id, user, drafts):
         if room_id in self.intent_busy:
             raise Problem(409, '正在识别草稿，请在用量记账后删除。')
         active = self.rooms.get(room_id)
         if active:
             active.roles.require(user, 'stop')
-        if not self.store.delete(room_id):
+        try:
+            deleted = drafts.delete_chat(room_id, self.store.delete)
+        except (OSError, ValueError):
+            raise Problem(500, '无法删除本机草稿，请检查记录目录后重试。') from None
+        if not deleted:
             raise Problem(404, '对话不存在。')
         self.rooms.pop(room_id, None)
         self.accepted_posts.pop(room_id, None)
@@ -773,6 +781,10 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
     async def discover_provider(request):
         return web.json_response(await asyncio.to_thread(discover, service.providers, request.match_info['id']))
 
+    async def discover_new_provider(request):
+        data = await object_body(request)
+        return web.json_response(await asyncio.to_thread(discover_draft, data))
+
     async def test_provider(request):
         return web.json_response(await asyncio.to_thread(probe, service.providers, request.match_info['id'], service.calls))
 
@@ -838,7 +850,8 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
         return web.json_response(present(await get_snapshot(request)))
 
     async def remove_history(request):
-        await service.command(service.remove_history, room_id(request), request[SESSION_USER])
+        rid = room_id(request)
+        await service.command(service.remove_history, rid, request[SESSION_USER], drafts)
         return web.json_response({'ok': True})
 
     async def pin(request):
@@ -915,6 +928,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
                        lambda: service.gateway_catalog(), browser_preview=browser_preview,
                        startup_workspace=startup_workspace)
     register_preferences(app, data_dir)
+    drafts = register_drafts(app, data_dir, lambda: service.store, object_body, Problem)
     register_chatgpt(app, lambda: service.providers.chatgpt)
     register_artifacts(app, lambda: service.store, object_body, Problem)
     for path in ASSETS:
@@ -931,6 +945,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
 
         web.put('/api/providers/{id}', save_provider), web.delete('/api/providers/{id}', delete_provider),
         web.post('/api/providers/{id}/test', test_provider),
+        web.post('/api/providers/discover', discover_new_provider),
         web.post('/api/providers/{id}/discover', discover_provider),
         web.post('/api/session', authenticate), web.get('/api/models', models),
         web.get('/api/rooms', rooms), web.post('/api/rooms', create), web.post('/api/preview', preview),

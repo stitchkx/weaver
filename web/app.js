@@ -49,6 +49,51 @@ async function json(path, body, method) {
   return (await request(path, body, method)).json();
 }
 const roomPath = () => `/api/rooms/${encodeURIComponent(selected)}`;
+const chatDrafts = new Map();
+const draftWrites = new Map();
+let chatDraftTimer;
+let draftDirty = false;
+const chatDraftKey = () => selected ? `chat:${selected}` : preferences.temporaryChats === true ? 'temporary:new' : 'chat:new';
+
+function saveChatDraft(key, draft) {
+  chatDrafts.set(key, draft);
+  if (key === 'temporary:new') return Promise.resolve(true);
+  const write = () => fetch('/api/drafts', {
+    method:'PUT', headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({key,text:draft,files:[]}), keepalive:true,
+  }).then(response => { if (!response.ok) throw new Error(); });
+  const result = (draftWrites.get(key) || Promise.resolve()).catch(() => {}).then(write);
+  draftWrites.set(key, result);
+  return result.then(() => true, () => {
+    if (chatDraftKey() === key) notice(ui.language === 'en' ? 'Could not save the draft locally.' : '草稿暂时无法保存到本机。');
+    return false;
+  }).finally(() => { if (draftWrites.get(key) === result) draftWrites.delete(key); });
+}
+
+function flushChatDraft() {
+  clearTimeout(chatDraftTimer);
+  if (!draftDirty) return Promise.resolve();
+  draftDirty = false;
+  return saveChatDraft(chatDraftKey(), input.value);
+}
+
+async function restoreChatDraft() {
+  const key = chatDraftKey();
+  if (chatDrafts.has(key) || key === 'temporary:new') {
+    input.value = chatDrafts.get(key) || '';
+    return;
+  }
+  try {
+    const {text: saved} = await json(`/api/drafts?key=${encodeURIComponent(key)}`);
+    if (!chatDrafts.has(key)) chatDrafts.set(key, saved);
+    if (chatDraftKey() === key && !draftDirty && !input.value) {
+      input.value = chatDrafts.get(key);
+      render();
+    }
+  } catch { /* Keep the local composer usable when storage is unavailable. */ }
+}
+
+window.addEventListener('pagehide', () => { void flushChatDraft(); });
 // 席位默认不选任何模型：每个模型都花用户自己的套餐或余额，只有用户亲手选的才能参与。
 // （以前会自动把未选择的席位填成目录里的前几个模型，用户只选一个模型时消息也会发给其他付费模型。）
 function defaultModel() {
@@ -79,6 +124,7 @@ function appearance() {
   $('send-shortcut').value = modified ? 'modifier' : 'enter';
   $('shortcut-hint').textContent = text(modified ? 'app.shortcut.modifier' : 'app.shortcut.enter');
   $('send').setAttribute('aria-keyshortcuts', modified ? 'Control+Enter Meta+Enter' : 'Enter');
+  window.dispatchEvent(new Event('weaver:send-shortcut-change'));
   const font = ['small','large'].includes(preferences.chatFont) ? preferences.chatFont : 'standard';
   $('chat-font').value = document.documentElement.dataset.chatFont = font;
   const motion = preferences.chatMotion === 'reduce' ? 'reduce' : 'system';
@@ -581,13 +627,16 @@ function render() {
   historyList();
 }
 function select(id) {
+  if (ready) void flushChatDraft();
   pendingAction = null; tools.open = false; showEmoji(false);
   $('conversation-search').close(); $('edit-message').close();
   $('search-query').value = ''; $('search-results').replaceChildren(); $('edit-text').value = '';
   pendingRenewal = null; $('renew-status').textContent = '';
   if (id !== selected) pendingPost = null;
   revision++; selected = id; room = null;
-  input.value = ''; rendered = []; timeline.replaceChildren(); notice(); drawer(false); render();
+  input.value = ''; rendered = []; timeline.replaceChildren(); notice(); drawer(false);
+  if (ready) void restoreChatDraft();
+  render();
 }
 async function openRoom(id) {
   if (sending) return;
@@ -600,6 +649,9 @@ async function openRoom(id) {
 }
 $('new-chat').onclick = () => { if (!sending) { select(''); input.focus(); } };
 input.oninput = () => {
+  draftDirty = true;
+  clearTimeout(chatDraftTimer);
+  if (ready) chatDraftTimer = setTimeout(flushChatDraft, 250);
   if (pendingPost && pendingPost.draft !== input.value) pendingPost = null;
   $('send').disabled = !ready || sending || (selected ? !room : !routesReady()) || !input.value.trim();
 };
@@ -627,12 +679,14 @@ $('emoji-toggle').onclick = () => {
 $('composer').addEventListener('keydown', event => {
   if (event.key === 'Escape' && !$('emoji-palette').hidden) { showEmoji(false); $('emoji-toggle').focus(); }
 });
+function sendsWithShortcut(event) {
+  return event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.isComposing &&
+    event.keyCode !== 229 && (event.ctrlKey || event.metaKey) === (preferences.sendShortcut === 'modifier');
+}
 input.onkeydown = event => {
   if (mentionChooser.keydown(event)) return;
-  const modified = event.ctrlKey || event.metaKey;
-  if (event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.isComposing && event.keyCode !== 229 &&
-      modified === (preferences.sendShortcut === 'modifier')) {
-    event.preventDefault(); if (!$('send').disabled) $('composer').requestSubmit();
+  if (sendsWithShortcut(event)) {
+    event.preventDefault(); if (!event.repeat && !$('send').disabled) $('composer').requestSubmit();
   }
 };
 $('composer').onsubmit = async event => {
@@ -640,6 +694,8 @@ $('composer').onsubmit = async event => {
   const draft = input.value, message = draft.trim();
   if (!message || $('send').disabled || room?.archived) return;
   if (room && /^\/(续|renew)\s+\d+$/.test(message) && !window.confirm(text('app.chat.confirmCommand', {command:message}))) return;
+  const originalDraftKey = chatDraftKey();
+  void flushChatDraft();
   sending = true; revision++; notice(); render();
   try {
     if (!selected) {
@@ -648,6 +704,10 @@ $('composer').onsubmit = async event => {
       const created = await json('/api/rooms', {mode:'chat', topic, models:seats.map(seat => seat.model),
         room_tokens:roomTokens, ...savedLimits(), converge_at:0.8, max_rounds:4, blind:false});
       selected = String(created.id);
+      clearTimeout(chatDraftTimer);
+      draftDirty = false;
+      const moved = await saveChatDraft(chatDraftKey(), input.value);
+      if (moved) void saveChatDraft(originalDraftKey, '');
       if (seats.some((seat, position) => seat.index !== position)) {
         (preferences.roomSeatOrder ||= {})[selected] = seats.map(seat => seat.index);
         changed();
@@ -664,7 +724,16 @@ $('composer').onsubmit = async event => {
     }
     room = await json(`${roomPath()}/post`, payload);
     pendingPost = null;
-    if (input.value === draft) input.value = '';
+    if (originalDraftKey !== chatDraftKey()) void saveChatDraft(originalDraftKey, '');
+    if (input.value === draft) {
+      clearTimeout(chatDraftTimer);
+      draftDirty = false;
+      input.value = '';
+      void saveChatDraft(chatDraftKey(), '');
+    } else {
+      draftDirty = true;
+      void flushChatDraft();
+    }
     $('scroll').scrollTop = $('scroll').scrollHeight;
   } catch (error) { notice(error.message); }
   finally { revision++; sending = false; render(); refresh(); }
@@ -738,7 +807,10 @@ async function start() {
     if (catalog.status === 'fulfilled') models = catalog.value.models;
 
     if (catalog.status === 'rejected' && historyResult.status === 'rejected') throw historyResult.reason;
-    ready = true; render(); connect();
+    ready = true;
+    if (draftDirty) void flushChatDraft();
+    else void restoreChatDraft();
+    render(); connect();
     await window.roundtableArtifacts?.follow(location.hash);
     setInterval(() => { if (!document.hidden && (connectionState !== 'online' || room?.thinking)) refresh(); }, 2000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });

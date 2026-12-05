@@ -1,5 +1,13 @@
 (() => {
   'use strict';
+  const {t, addMessages} = window.weaverI18n;
+  addMessages({en:{
+    '无法获取这三天的天气。请稍后重试。': 'Could not get weather for these three days. Try again later.',
+    '找不到已确认写入的文件。': 'The applied file could not be found.',
+    '文件已移动或无法读取。': 'The file moved or could not be read.',
+    '文件内容已在外部修改。': 'The file was changed outside Weaver.',
+    '无法预览文件。': 'The file could not be previewed.',
+  }});
   const tr = (zh, en) => document.documentElement.lang === 'en' ? en : zh;
   const weather = $('work-weather-form');
   const weatherStatus = $('work-weather-status');
@@ -39,7 +47,7 @@
       input.dispatchEvent(new Event('input'));
       $('work-weather-dialog').close();
       input.focus();
-    } catch (error) { weatherStatus.textContent = error.message; }
+    } catch (error) { weatherStatus.textContent = t(error.message); }
     finally { submit.disabled = false; }
   };
   function renderResults(job) {
@@ -70,7 +78,7 @@
           const saved = await json(path + '&view=text');
           if (version === previewVersion && resultDialog.open) content.textContent = saved.text;
         } catch (error) {
-          if (version === previewVersion && resultDialog.open) content.textContent = error.message;
+          if (version === previewVersion && resultDialog.open) content.textContent = t(error.message);
         }
       };
       const download = element('button', tr('下载', 'Download'));
@@ -87,7 +95,7 @@
           link.download = change.path.split('/').at(-1);
           link.click();
           setTimeout(() => URL.revokeObjectURL(url), 1000);
-        } catch (error) { message.textContent = error.message; }
+        } catch (error) { message.textContent = t(error.message); }
         finally { download.disabled = false; }
       };
       row.append(name, preview, download);

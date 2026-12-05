@@ -36,7 +36,10 @@ class DirectProviderTests(unittest.IsolatedAsyncioTestCase):
             if self.reply_mode == 'fail':
                 return web.Response(status=401, text='private-token-a')
             if req.path == '/v1/models':
-                return web.json_response({'data': [{'id': 'org/manual'}, {'id': 'private-token-a'}]})
+                return web.json_response({'data': [
+                    {'id': 'org/manual'}, {'id': 'org/manual'}, {'id': 'has spaces'},
+                    {'id': 'org/private-token-a'}, {'id': 7},
+                ], 'metadata': 'private-token-a'})
             if req.path == '/v1/responses':
                 return web.json_response({'status': 'completed', 'output': [
                     {'type': 'reasoning'}, {'type': 'message', 'role': 'assistant', 'content': [
@@ -89,6 +92,44 @@ class DirectProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await (await self.client.get('/api/preferences')).json(), {})
         self.assertEqual((await self.client.delete(url)).status, 200)
         self.assertEqual((await (await self.client.get('/api/providers')).json())['providers'], [])
+
+    async def test_draft_discovery_uses_request_credentials_and_does_not_save(self):
+        route = '/api/providers/discover'
+        key = 'private-token-a'
+        draft = {'protocol': 'anthropic', 'base_url': self.address + '/', 'api_key': key}
+        response = await self.client.post(route, json=draft)
+        self.assertEqual(response.status, 200, await response.text())
+        self.assertEqual(await response.json(), {'models': ['org/manual']})
+        path, headers, payload = self.calls.pop()
+        self.assertEqual(path, '/v1/models')
+        self.assertEqual(headers['x-api-key'], key)
+        self.assertEqual(headers['anthropic-version'], '2023-06-01')
+        self.assertNotIn('Authorization', headers)
+        self.assertIsNone(payload)
+
+        for invalid in ({'base_url': self.address + '?key=' + key},
+                        {'base_url': self.address + '/' + key},
+                        {'base_url': 'http://public.example/v1'},
+                        {'base_url': f'https://user:{key}@example.invalid/v1'},
+                        {'protocol': 'unknown'}, {'api_key': ''}, {'api_key': key + '\r\n'},
+                        {'api_key': None}, {'name': 'unexpected'}):
+            with self.subTest(invalid=invalid):
+                response = await self.client.post(route, json={**draft, **invalid})
+                self.assertEqual(response.status, 400)
+                self.assertNotIn(key, await response.text())
+        self.assertFalse(self.calls)
+
+        for mode in ('fail', 'redirect'):
+            self.reply_mode = mode
+            response = await self.client.post(route, json={**draft, 'protocol': 'responses'})
+            self.assertEqual(response.status, 502)
+            self.assertNotIn(key, await response.text())
+        self.assertEqual([path for path, _, _ in self.calls], ['/v1/models', '/v1/models'])
+        self.assertTrue(all(headers['Authorization'] == 'Bearer ' + key for _, headers, _ in self.calls))
+        self.assertEqual((await (await self.client.get('/api/providers')).json())['providers'], [])
+        self.assertFalse((self.directory / 'providers.json').exists())
+        with patch('server.local.gateway_json', return_value={'data': []}):
+            self.assertEqual((await (await self.client.get('/api/diagnostics')).json())['recentCalls'], [])
 
     async def test_minimax_subscription_rejects_non_plan_keys(self):
         urls = ('https://api.minimax.cn/v1', 'https://api.minimax.io/v1',

@@ -13,7 +13,7 @@ English · [简体中文](README.md) · [Security](SECURITY.md)
 
 ## Get started
 
-1. Download the Windows x64 desktop ZIP from [GitHub Releases](https://github.com/stitchkx/weaver/releases). Extract the whole folder and launch `Weaver.exe`. Weaver uses the Microsoft Edge WebView2 runtime.
+1. Download the Windows x64 or ARM64 desktop ZIP for your computer from [GitHub Releases](https://github.com/stitchkx/weaver/releases). Extract the whole folder and launch `Weaver.exe`. Weaver uses Microsoft Edge WebView2. The ARM64 build also needs Microsoft .NET Desktop Runtime 8.0 or later for ARM64.
 2. From **Settings → Appearance**, choose **English** or **简体中文**. Some advanced panels and provider errors may still appear in Chinese. User content and model replies keep their original language.
 3. Connect a model. Start [Magpie](https://github.com/yetone/magpie) on the same computer or configure a provider under **Settings → Providers**. By default, Weaver checks for a Magpie-compatible gateway at `127.0.0.1:3425`. If the gateway uses another port, set it in the Magpie settings panel. Installing Magpie and signing in are separate steps. Weaver does not import its account files.
 4. To work with files, switch to **Work**, add a project folder, and pick one to three models. The menu above the composer can save that folder as the default. The permissions menu offers **Read only** and **Confirm writes**. In the latter mode, select a proposal, review its diff, and approve it to write the file.
@@ -26,7 +26,7 @@ In a test project, choose **Reference files → Fetch weather to draft**, then e
 
 ## Your data and model accounts
 
-Weaver ships without API keys, subscription sessions, chat history, or workspace files. Your application records are stored on your computer. Model providers receive the messages and context you send them. In Work mode, selected files supply their contents and the optional directory list supplies relative filenames. You can turn that list off under **Reference files**.
+Weaver ships without API keys, subscription sessions, chat history, or workspace files. Your application records are stored on your computer. Model providers receive the messages and context you send them. In Work mode, selected files supply their contents. Use the composer’s directory-list control to opt in to sharing a list of relative paths and see how many paths will be sent.
 
 See [Model providers and subscriptions](docs/SUBSCRIPTIONS.en.md) for supported subscription keys, official API presets, and custom endpoints. The app is free to download. Providers bill under their own account terms.
 

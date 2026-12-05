@@ -74,6 +74,7 @@
       dialog.close();
       select(String(created.id));
       input.value = draft;
+      input.dispatchEvent(new Event('input'));
       notice(`新对话草稿 · ${routeLabel(route)}。请检查内容后发送。`);
       input.focus();
     } catch (error) { status.textContent = error.message; }

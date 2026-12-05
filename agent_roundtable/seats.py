@@ -13,15 +13,62 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 from .tokens import estimate, estimate_messages
 
 
 class SeatError(RuntimeError):
     pass
+
+
+class UpstreamError(SeatError):
+    """A safe message and structured metadata for a failed model request."""
+
+    def __init__(self, message, code, *, status=None, retry_after_s=None):
+        super().__init__(message)
+        self.code = code
+        self.status = status
+        self.retry_after_s = retry_after_s
+
+    @classmethod
+    def http(cls, service, status, retry_after=None):
+        code, detail = {
+            400: ('invalid_request', '请检查模型与服务商的协议设置。'),
+            401: ('auth_failure', '请在服务设置中检查登录状态或 API 凭证。'),
+            402: ('quota_exceeded', '请检查账户用量或余额。'),
+            403: ('permission_denied', '请检查账户使用此模型的权限。'),
+            404: ('model_unavailable', '请检查所选模型和服务地址是否仍可用。'),
+            408: ('timeout', '请稍后重试。'),
+            429: ('rate_limited', '请求受限，请检查账户用量，稍后重试。'),
+            504: ('timeout', '服务响应超时，请稍后重试。'),
+        }.get(status, ('upstream_unavailable', '服务暂不可用，请稍后重试。') if 500 <= status < 600
+              else ('http_error', '请检查服务设置后重试。'))
+        delay = _retry_delay(retry_after) if status in (429, 503) else None
+        if delay is not None and delay > 0:
+            detail += f' 建议等待 {delay} 秒。'
+        return cls(f'{service}请求失败（HTTP {status}）。{detail}', code, status=status, retry_after_s=delay)
+
+
+def _retry_delay(value):
+    if not value or len(value) > 64:
+        return None
+    value = value.strip()
+    if re.fullmatch('[0-9]{1,15}', value):
+        return int(value)
+    try:
+        when = parsedate_to_datetime(value)
+        if when.tzinfo is not None:
+            return max(0, math.ceil((when - datetime.now(timezone.utc)).total_seconds()))
+    except (ValueError, OverflowError):
+        pass
+    return None
 
 
 @dataclass

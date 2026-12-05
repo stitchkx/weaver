@@ -32,10 +32,18 @@ async def main():
         return web.json_response({'choices': [{'message': {'content': 'local fixture'}}]})
 
     custom_calls = []
+    stale_started = asyncio.Event()
+    stale_release = asyncio.Event()
 
     async def custom_models(request):
-        custom_calls.append((request.method, request.path, request.headers.get('Authorization')))
-        return web.json_response({'data': [{'id': 'manual-fixture-model'}]})
+        authorization = request.headers['Authorization']
+        custom_calls.append((request.method, request.path, authorization))
+        key = authorization.removeprefix('Bearer ')
+        if key == 'fixture-stale-credential':
+            stale_started.set()
+            await asyncio.wait_for(stale_release.wait(), timeout=10)
+            return web.json_response({'data': [{'id': 'stale-fixture-model'}]})
+        return web.json_response({'data': [{'id': 'manual-fixture-model'}, {'id': 'org/' + key}]})
 
     async def custom_response(request):
         custom_calls.append((request.method, request.path, request.headers.get('Authorization'), await request.json()))
@@ -194,6 +202,8 @@ async def main():
                 custom_help = page.locator('#provider-custom-help')
                 await expect(custom_help).to_be_visible()
                 await expect(custom_help).to_contain_text('Load models')
+                discover = page.locator('#provider-discover')
+                await expect(discover).to_have_text('Load models')
                 await expect(gemini_help).to_be_hidden()
                 await expect(page.locator('#provider-url')).to_have_value('')
 
@@ -208,29 +218,71 @@ async def main():
                     'OpenAI Chat Completions', 'OpenAI Responses', 'Anthropic Messages',
                 ])
                 custom_endpoint = f'http://{relay_host}/manual/v1'
-                await page.locator('#provider-name').fill('Manual Responses')
+                address = page.locator('#provider-url')
+                key_field = page.locator('#provider-key')
+                model_field = page.locator('#provider-models')
+                model_choice = page.get_by_role('checkbox', name='manual-fixture-model')
                 await protocol_field.select_option('responses')
-                await page.locator('#provider-url').fill(custom_endpoint + '/responses')
-                await page.locator('#provider-key').fill('fixture-custom-credential')
+                await address.fill(custom_endpoint + '/responses')
+                await discover.click()
+                await expect(status).to_contain_text('请输入供应商密钥')
+                assert not custom_calls
+
+                before_discovery = await rows()
+                provider_file = Path(tmp) / 'providers.json'
+                disk_before = provider_file.read_bytes()
+                await model_field.fill('manually-added-model')
+                await key_field.fill('fixture-stale-credential')
+                await discover.click()
+                await asyncio.wait_for(stale_started.wait(), timeout=5)
+                await expect(discover).to_be_disabled()
+                await key_field.fill('fixture-custom-credential')
+                await discover.click()
+                await expect(model_choice).to_be_visible()
+                async with page.expect_response(lambda response: response.url.endswith('/api/providers/discover')) as stale:
+                    stale_release.set()
+                assert (await stale.value).ok
+                await (await stale.value).finished()
+                await page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+                await expect(page.get_by_role('checkbox', name='stale-fixture-model')).to_have_count(0)
+                await model_choice.check()
+                await expect(model_field).to_have_value('manually-added-model\nmanual-fixture-model')
+                assert 'fixture-custom-credential' not in await page.locator('#settings-providers').inner_text()
+                assert await rows() == before_discovery and provider_file.read_bytes() == disk_before
+
+                await model_field.fill('manual-fixture-model')
+                await page.locator('#provider-name').fill('Manual Responses')
                 await page.locator('#provider-form [type=submit]').click()
                 await expect(status).to_contain_text('已保存 Manual Responses')
                 manual = (await rows())[-1]
-                assert (manual['base_url'], manual['protocol'], manual['models'], manual['has_key']) == (custom_endpoint, 'responses', [], True)
-                assert not custom_calls
+                assert (manual['base_url'], manual['protocol'], manual['models'], manual['has_key']) == (
+                    custom_endpoint, 'responses', ['manual-fixture-model'], True,
+                )
 
                 manual_row = page.locator('.provider-row').filter(has_text='Manual Responses')
                 await manual_row.get_by_role('button', name='编辑', exact=True).click()
                 await expect(custom_help).to_be_hidden()
-                await page.get_by_role('button', name='读取模型', exact=True).click()
-                await page.get_by_role('checkbox', name='manual-fixture-model').check()
-                await page.locator('#provider-form [type=submit]').click()
-                await expect(status).to_contain_text('已保存 Manual Responses')
-                assert (await rows())[-1]['models'] == ['manual-fixture-model']
+                await expect(key_field).to_have_value('')
+                await discover.click()
+                await expect(model_choice).to_be_checked()
+                await address.fill(custom_endpoint + '/different')
+                await expect(model_choice).to_have_count(0)
+                await discover.click()
+                await expect(status).to_contain_text('请输入供应商密钥')
+                await address.fill(custom_endpoint)
+                await key_field.fill('fixture-edit-credential')
+                await discover.click()
+                await expect(model_choice).to_be_checked()
+                await page.locator('#provider-cancel').click()
+                assert (await rows())[-1] == manual
 
                 await manual_row.get_by_role('button', name='测试回复', exact=False).click()
                 await expect(status).to_contain_text('连接成功')
                 assert custom_calls == [
+                    ('GET', '/manual/v1/models', 'Bearer fixture-stale-credential'),
                     ('GET', '/manual/v1/models', 'Bearer fixture-custom-credential'),
+                    ('GET', '/manual/v1/models', 'Bearer fixture-custom-credential'),
+                    ('GET', '/manual/v1/models', 'Bearer fixture-edit-credential'),
                     ('POST', '/manual/v1/responses', 'Bearer fixture-custom-credential', {
                         'model': 'manual-fixture-model', 'input': [{'role': 'user', 'content': 'Reply OK.'}],
                         'max_output_tokens': 32, 'store': False,
@@ -242,9 +294,10 @@ async def main():
                 await page.set_viewport_size({'width': 390, 'height': 800})
                 assert await page.locator('#provider-browser').evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
                 assert not errors, errors
-                print('PASS: import, key consent and rotation, relay probe, toggle, TOML, invalid file, official presets and bilingual billing help, custom discovery and Responses probe, mobile layout')
+                print('PASS: import, key consent and rotation, relay probe, toggle, TOML, invalid file, official presets and bilingual help, draft and saved discovery, stale discovery response, Responses probe, mobile layout')
                 await browser.close()
         finally:
+            stale_release.set()
             await runner.cleanup()
             await upstream_runner.cleanup()
 

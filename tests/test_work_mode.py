@@ -46,6 +46,8 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         self.both = asyncio.Event()
         self.release = asyncio.Event()
         self.malformed = False
+        self.upstream_errors = {}
+        self.invalid_response = False
 
         async def model(request):
             payload = await request.json()
@@ -56,6 +58,12 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             if len(self.requests) >= 2:
                 self.both.set()
             await asyncio.wait_for(self.release.wait(), 5)
+            if account in self.upstream_errors:
+                status, headers = self.upstream_errors[account]
+                return web.json_response({'error': 'private upstream body with ' + account},
+                                         status=status, headers=headers)
+            if self.invalid_response:
+                return web.Response(text='private non-JSON response with ' + account)
             seat = account[-1]
             peer = 'peer_proposals' in json.loads(payload['messages'][1]['content'])
             text = 'merged' if peer else f'proposal {seat}'
@@ -126,6 +134,228 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
                     return job
                 await asyncio.sleep(.01)
         return await asyncio.wait_for(poll(), 5)
+
+    async def test_upstream_http_failures_report_safe_classifications(self):
+        self.release.set()
+        cases = [
+            (429, {'Retry-After': '12'}, 'rate_limited', '12 秒'),
+            (401, {}, 'auth_failure', '凭证'),
+            (403, {}, 'permission_denied', '权限'),
+            (404, {}, 'model_unavailable', '模型'),
+            (503, {'Retry-After': 'private-header'}, 'upstream_unavailable', '稍后'),
+        ]
+        routes = [('Bearer magpie', 'codex/gpt-work-test', 'Magpie'),
+                  ('Bearer test-account-a', self.routes[0], '直连服务商')]
+        with patch('server.local.GATEWAY', self.gateway):
+            for account, route, source in routes:
+                for status, headers, code, hint in cases:
+                    with self.subTest(route=route, status=status):
+                        self.upstream_errors[account] = (status, headers)
+                        job = await self.finish((await self.post('run', dict(
+                            self.params, client_id=uuid.uuid4().hex, models=[route],
+                        )))['id'])
+                        self.assertEqual(job['status'], 'failed')
+                        row, = job['calls']
+                        self.assertEqual((row['error_code'], row['error_status']), (code, status))
+                        self.assertEqual(row.get('retry_after_s'), 12 if status == 429 else None)
+                        self.assertIn(source, row['error'])
+                        self.assertIn(f'HTTP {status}', row['error'])
+                        self.assertIn(hint, row['error'])
+                        for private in ('private upstream body', account, 'private-header'):
+                            self.assertNotIn(private, json.dumps(job))
+        self.assertEqual(len(self.requests), len(cases) * len(routes))
+
+    async def test_upstream_invalid_response_has_safe_actionable_error(self):
+        self.release.set()
+        self.invalid_response = True
+        with patch('server.local.GATEWAY', self.gateway):
+            job = await self.finish((await self.post('run', dict(
+                self.params, models=['codex/gpt-work-test', self.routes[0]],
+            )))['id'])
+        self.assertEqual(job['status'], 'failed')
+        self.assertEqual({row.get('error_code') for row in job['calls']}, {'invalid_response'})
+        self.assertTrue(all('检查' in row['error'] for row in job['calls']))
+        self.assertNotIn('private non-JSON response', json.dumps(job))
+
+    async def test_upstream_transport_failures_have_safe_actionable_errors(self):
+        original = http.client.HTTPConnection.request
+        for error, code in ((TimeoutError, 'timeout'), (ConnectionRefusedError, 'upstream_unavailable')):
+            with self.subTest(error=error):
+                def disconnected(connection, method, *args, **kwargs):
+                    if method == 'POST':
+                        raise error('private transport details')
+                    return original(connection, method, *args, **kwargs)
+
+                with (patch('server.local.GATEWAY', self.gateway),
+                      patch.object(http.client.HTTPConnection, 'request', disconnected)):
+                    job = await self.finish((await self.post('run', dict(
+                        self.params, client_id=uuid.uuid4().hex, models=['codex/gpt-work-test', self.routes[0]],
+                    )))['id'])
+                self.assertEqual(job['status'], 'failed')
+                self.assertEqual({row.get('error_code') for row in job['calls']}, {code})
+                self.assertNotIn('private transport details', json.dumps(job))
+
+    async def test_retry_replaces_only_failed_proposal_using_original_snapshot(self):
+        self.malformed = True
+        self.release.set()
+        jid = (await self.post('run', self.params))['id']
+        initial = await self.finish(jid)
+        successful, failed = initial['calls']
+        self.assertEqual((initial['status'], failed['status']), ('partial', 'failed'))
+        self.assertEqual(failed['usage']['output'], 5)
+        self.assertEqual(len(self.requests), 2)
+        original = dict(self.requests)['Bearer test-account-b']
+
+        self.doc.write_text('external edit', encoding='utf-8')
+        self.malformed = False
+        path = f'jobs/{jid}/retry'
+        retry = dict(seat_ids=['s2'], client_id=uuid.uuid4().hex)
+        started = await self.post(path, retry)
+        self.assertEqual(started['retryable_seats'], [])
+        done = await self.finish(jid)
+        self.assertEqual(initial['retryable_seats'], ['s2'])
+        self.assertEqual(done['status'], 'completed')
+        self.assertEqual(done['retryable_seats'], [])
+        self.assertEqual(done['workspace_id'], initial['workspace_id'])
+        self.assertEqual(done['thread_id'], initial['thread_id'])
+        self.assertEqual(done['discussion_context'], initial['discussion_context'])
+        self.assertEqual(len(done['calls']), 2)
+        self.assertEqual(done['calls'][0], successful)
+        self.assertEqual(done['calls'][1]['usage'], dict(input=14, output=10, estimated=False))
+        self.assertIsNone(done['calls'][1]['error'])
+        self.assertEqual(done['decision']['remaining'], 3)
+        preserved = {change['id']: change for change in done['changes'] if change['seat'] == 's1'}
+        for change in initial['changes']:
+            self.assertEqual(dict(preserved[change['id']], conflict=change['conflict']), change)
+        self.assertTrue(all(c['conflict'] for c in done['changes'] if c['path'] == 'note.md'))
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.requests[-1], ('Bearer test-account-b', original))
+        self.assertEqual(self.doc.read_bytes(), b'external edit')
+
+    async def test_retry_replays_receipt_without_repeating_a_failed_attempt(self):
+        self.release.set()
+        self.upstream_errors = {f'Bearer test-account-{seat}': (429, {'Retry-After': '4'})
+                                for seat in ('a', 'b')}
+        jid = (await self.post('run', self.params))['id']
+        initial = await self.finish(jid)
+        self.assertEqual(initial['retryable_seats'], ['s1', 's2'])
+
+        self.release.clear()
+        path = f'jobs/{jid}/retry'
+        retry = dict(seat_ids=['s2'], client_id=uuid.uuid4().hex)
+        try:
+            starts = await asyncio.gather(self.post(path, retry), self.post(path, retry))
+            self.assertTrue(all(job['status'] == 'running' for job in starts))
+            await self.post(path, dict(retry, client_id=uuid.uuid4().hex), 409)
+            await self.post(path, dict(retry, seat_ids=['s1']), 409)
+        finally:
+            self.release.set()
+        again = await self.finish(jid)
+        self.assertEqual(again['retryable_seats'], ['s1', 's2'])
+        self.assertEqual(await self.post(path, retry), again)
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.requests[-1][0], 'Bearer test-account-b')
+
+        self.upstream_errors.clear()
+        batch = dict(seat_ids=['s2', 's1'], client_id=uuid.uuid4().hex)
+        await self.post(path, batch)
+        done = await self.finish(jid)
+        self.assertEqual(await self.post(path, dict(batch, seat_ids=['s1', 's2'])), done)
+        self.assertEqual(done['status'], 'completed')
+        self.assertEqual(done['retryable_seats'], [])
+        self.assertTrue(all('error_code' not in row and 'retry_after_s' not in row for row in done['calls']))
+        self.assertEqual(len(self.requests), 5)
+
+    async def test_retry_rejects_invalid_scope_and_closed_proposals(self):
+        self.malformed = True
+        self.release.set()
+        jid = (await self.post('run', self.params))['id']
+        initial = await self.finish(jid)
+        path = f'jobs/{jid}/retry'
+        retry = dict(seat_ids=['s2'], client_id=uuid.uuid4().hex)
+        for invalid in (dict(retry, client_id='not-hex'), dict(retry, seat_ids=[]),
+                        dict(retry, seat_ids=[{}]), dict(retry, seat_ids=['s2', 's2']),
+                        dict(retry, models=self.routes), dict(retry, permission='read_only')):
+            await self.post(path, invalid, 400)
+        await self.post(path, dict(retry, seat_ids=['s1', 's2']), 409)
+        await self.post(path, dict(retry, seat_ids=['s3']), 409)
+        await self.post(path, dict(retry, client_id=self.params['client_id']), 409)
+        wrong_origin = await self.client.post('/api/work/' + path, json=retry,
+                                              headers={'Origin': 'http://localhost:9000'})
+        self.assertEqual(wrong_origin.status, 403)
+        await self.post(f'jobs/{uuid.uuid4().hex}/retry', retry, 404)
+        self.assertEqual(await self.get('jobs/' + jid), initial)
+
+        applied = await self.post('apply', dict(workspace_id=self.workspace, job_id=jid,
+                                                change_id=initial['changes'][0]['id']))
+        self.assertEqual(applied['retryable_seats'], [])
+        await self.post(path, retry, 409)
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_retry_keeps_read_only_and_requires_current_route(self):
+        self.malformed = True
+        self.release.set()
+        jid = (await self.post('run', dict(self.params, permission='read_only')))['id']
+        failed = await self.finish(jid)
+        retry = dict(seat_ids=['s2'], client_id=uuid.uuid4().hex)
+        path = f'jobs/{jid}/retry'
+        provider = '/api/providers/' + self.routes[1].split('/')[1]
+        disabled = await self.client.put(provider, json={'enabled': False})
+        self.assertEqual(disabled.status, 200, await disabled.text())
+        await self.post(path, retry, 400)
+        self.assertEqual(await self.get('jobs/' + jid), failed)
+        self.assertEqual(len(self.requests), 2)
+        enabled = await self.client.put(provider, json={'enabled': True})
+        self.assertEqual(enabled.status, 200, await enabled.text())
+
+        self.malformed = False
+        await self.post(path, retry)
+        done = await self.finish(jid)
+        self.assertEqual(done['status'], 'completed')
+        self.assertEqual(done['permission'], 'read_only')
+        self.assertEqual(done['changes'], [])
+        self.assertIn('This turn is read-only', self.requests[-1][1]['messages'][0]['content'])
+        self.assertEqual(self.doc.read_bytes(), b'original')
+        self.assertEqual(len(self.requests), 3)
+
+    async def test_restored_failed_proposal_requires_a_new_turn(self):
+        self.malformed = True
+        self.release.set()
+        jid = (await self.post('run', self.params))['id']
+        failed = await self.finish(jid)
+        await self.post('new', dict(workspace_id=self.workspace))
+        opened = await self.post('open', dict(workspace_id=self.workspace, thread_id=failed['thread_id']))
+        self.assertTrue(opened['job']['restored'])
+        self.assertEqual(opened['job']['retryable_seats'], [])
+        await self.post(f'jobs/{jid}/retry', dict(seat_ids=['s2'], client_id=uuid.uuid4().hex), 409)
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_cancel_during_retry_discards_inflight_proposal(self):
+        self.malformed = True
+        self.release.set()
+        jid = (await self.post('run', self.params))['id']
+        failed = await self.finish(jid)
+        self.malformed = False
+        self.both.clear()
+        self.release.clear()
+        path = f'jobs/{jid}'
+        retry = dict(seat_ids=['s2'], client_id=uuid.uuid4().hex)
+        try:
+            await self.post(path + '/retry', retry)
+            await asyncio.wait_for(self.both.wait(), 4)
+            cancelled = await self.post(path + '/cancel', {})
+            self.assertEqual(cancelled['status'], 'cancelling')
+        finally:
+            self.release.set()
+        done = await self.finish(jid)
+        self.assertEqual(done['status'], 'cancelled')
+        self.assertEqual(done['retryable_seats'], [])
+        self.assertEqual(done['changes'], failed['changes'])
+        self.assertEqual(done['calls'][0], failed['calls'][0])
+        self.assertEqual(done['calls'][1]['status'], 'cancelled')
+        self.assertEqual(await self.post(path + '/retry', retry), done)
+        await self.post(path + '/retry', dict(retry, client_id=uuid.uuid4().hex), 409)
+        self.assertEqual(len(self.requests), 3)
 
     async def test_opencode_session_survives_followup_in_work_thread(self):
         row = await self.client.post('/api/providers', json=dict(

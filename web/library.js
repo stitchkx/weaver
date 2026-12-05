@@ -23,9 +23,12 @@ window.roundtableLibrary = (() => {
       bar.append(button(message.pinned ? '取消置顶' : '置顶', () => pin(snapshot, message)));
     }
     if (message.tag === 'summary') {
-      bar.append(button('从总结新开对话', () => {
-        if (sending || (input.value.trim() && !confirm('用这份总结替换当前草稿？'))) return;
-        select(''); input.value = `根据这份讨论总结继续：\n\n${message.display_text || message.text}\n\n`;
+      bar.append(button('从总结新开对话', async () => {
+        if (sending) return;
+        select('');
+        await restoreChatDraft();
+        if (selected || sending || (input.value.trim() && !confirm('用这份总结替换新对话中的草稿？'))) return;
+        input.value = `根据这份讨论总结继续：\n\n${message.display_text || message.text}\n\n`;
         input.dispatchEvent(new Event('input')); input.focus();
       }));
     }
@@ -43,14 +46,36 @@ window.roundtableLibrary = (() => {
     if (!pins.length) memory.append(element('p','本对话还没有置顶的发言。','hint'));
   }
   temporary.onchange = async () => {
-    preferences.temporaryChats = temporary.checked;
-    changed(); await savePreferences();
+    const switchDraft = ready && !selected;
+    const next = temporary.checked;
+    temporary.disabled = true;
+    try {
+      if (switchDraft) {
+        await flushChatDraft();
+        await draftWrites.get(chatDraftKey())?.catch(() => {});
+      }
+      preferences.temporaryChats = next;
+      changed();
+      await savePreferences();
+      if (switchDraft) {
+        input.value = '';
+        await restoreChatDraft();
+        render();
+      }
+    } finally {
+      temporary.disabled = false;
+    }
   };
   remove.onclick = async () => {
     const current = room;
     if (!current || sending || !confirm(`删除本机对话「${current.topic}」、全部发言及关联作品？此操作无法撤销。`)) return;
     try {
       await json(`/api/rooms/${current.id}`, {}, 'DELETE');
+      if (selected === current.id) {
+        clearTimeout(chatDraftTimer);
+        draftDirty = false;
+      }
+      chatDrafts.delete(`chat:${current.id}`);
       prefsDialog.close(); select(''); rooms=rooms.filter(r=>r.id!==current.id); render(); await refresh();
     } catch (error) { notice(error.message); }
   };

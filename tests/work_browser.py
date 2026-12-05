@@ -1,0 +1,365 @@
+"""Run with uv run --no-project --with playwright --with aiohttp tests/work_browser.py."""
+import asyncio
+from contextlib import asynccontextmanager
+import json
+from pathlib import Path
+import re
+import socket
+import sys
+import tempfile
+from unittest.mock import patch
+
+from aiohttp import web
+from playwright.async_api import async_playwright, expect
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from agent_roundtable.seats import UpstreamError
+from server.local import create_app
+from server.work_files import WorkspaceFiles
+
+
+@asynccontextmanager
+async def work_fixture(second_model_failures=0, propose_change=False, second_model_error=None):
+    models = ['codex/gpt-first', 'codex/gpt-second']
+    calls = []
+
+    def gateway(method, path, payload):
+        context = json.loads(payload['messages'][1]['content'])
+        calls.append((payload['model'], context))
+        changes = [{'path': 'proposal.md', 'text': 'Proposed text'}] if propose_change else []
+        output = json.dumps(dict(summary='Fixture proposal', changes=changes))
+        if payload['model'] == models[1] and sum(model == models[1] for model, _ in calls) <= second_model_failures:
+            if second_model_error is not None:
+                raise second_model_error
+            output = 'malformed proposal'
+        return {'choices': [{'message': {'content': output}}],
+                'usage': {'prompt_tokens': 7, 'completion_tokens': 5}}
+
+    with socket.socket() as sock, tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        project = root / 'Workshop'
+        project.mkdir()
+        second = root / 'Archive'
+        second.mkdir()
+        (second / 'archive.md').write_text('separate fixture', encoding='utf-8')
+        for index in range(82):
+            (project / f'note-{index:02d}.md').write_text('fixture text', encoding='utf-8')
+        sock.bind(('127.0.0.1', 0))
+        host = f'127.0.0.1:{sock.getsockname()[1]}'
+        app = create_app(host, 'demo', root / 'data', startup_workspace=WorkspaceFiles(project))
+        runner = web.AppRunner(app)
+        with (patch('server.local.catalog', return_value=models),
+              patch('server.local.gateway_json', side_effect=gateway),
+              patch('server.work_picker.pick_directory', return_value=str(second))):
+            async with async_playwright() as pw:
+                browser = await pw.chromium.launch(channel='chrome')
+                await runner.setup()
+                try:
+                    await web.SockSite(runner, sock).start()
+                    page = await browser.new_page()
+                    page.set_default_timeout(5000)
+                    errors = []
+                    page.on('pageerror', lambda error: errors.append(str(error)))
+                    await page.goto(f'http://{host}/#token=demo')
+                    await page.locator('#mode-work').click()
+                    await expect(page.locator('#work-folder')).to_have_text('Workshop')
+                    await expect(page.locator('#work-new')).to_be_enabled()
+                    yield page, models, calls, root
+                    assert not errors, errors
+                finally:
+                    await runner.cleanup()
+                    await browser.close()
+
+
+async def directory_sharing():
+    async with work_fixture() as (page, models, calls, _):
+        scope = page.locator('#work-include-file-list')
+        await expect(scope).to_be_visible(timeout=1500)
+        await expect(scope).not_to_be_checked()
+        await page.locator('#work-members').click()
+        await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+        await page.keyboard.press('Escape')
+        await page.locator('#work-attach').click()
+        await page.locator('#work-files input[value="note-00.md"]').check()
+        await page.keyboard.press('Escape')
+        await page.locator('#work-task').fill('Summarize the selected file')
+        await page.locator('#work-run').click()
+        await expect(page.locator('#work-progress')).to_contain_text('已完成')
+        assert len(calls) == 1 and calls[0][1]['files'] == {'note-00.md': 'fixture text'}, calls
+        assert 'workspace_file_list' not in calls[0][1], calls
+        await scope.check()
+        await expect(page.locator('#work-file-list-option')).to_contain_text('80')
+        await expect(page.locator('#work-file-list-option')).to_contain_text('82')
+        await page.locator('#work-task').fill('List available files')
+        await page.locator('#work-run').click()
+        await expect(page.locator('#work-job-task')).to_have_text('List available files')
+        await expect(page.locator('#work-progress')).to_contain_text('已完成')
+        shared = calls[1][1]['workspace_file_list']
+        assert len(shared['paths']) == 80 and shared['truncated'], shared
+        assert all('/' not in path and '\\' not in path for path in shared['paths']), shared
+        await page.locator('#work-pick').click()
+        await expect(page.locator('#work-folder')).to_have_text('Archive')
+        await expect(scope).not_to_be_checked()
+        await expect(page.locator('#work-file-list-option')).to_contain_text('1')
+        print('PASS: directory sharing starts off, selected file contents can be sent alone, and enabled scope matches the 80-path cap')
+
+
+async def draft_restoration():
+    async with work_fixture() as (page, models, calls, _):
+        field = page.locator('#work-task')
+        await page.locator('#work-members').click()
+        await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+        await page.keyboard.press('Escape')
+        await field.fill('Published task')
+        await page.locator('#work-run').click()
+        await expect(page.locator('#work-progress')).to_contain_text('已完成')
+        await expect(page.locator('#work-new')).to_be_enabled()
+        await page.locator('#work-attach').click()
+        await page.locator('#work-files input[value="note-01.md"]').check()
+        await page.keyboard.press('Escape')
+        await field.fill('Draft for published task')
+        await page.locator('#work-new').click()
+        await expect(field).to_have_value('')
+        await field.fill('Draft for new conversation')
+        await page.get_by_role('button', name='Published task', exact=True).click()
+        await expect(field).to_have_value('Draft for published task', timeout=2000)
+        await page.locator('#work-attach').click()
+        await expect(page.locator('#work-files input[value="note-01.md"]')).to_be_checked()
+        await page.keyboard.press('Escape')
+        await page.reload()
+        await page.locator('#mode-work').click()
+        await expect(field).to_have_value('Draft for published task')
+        await page.locator('#work-new').click()
+        await expect(field).to_have_value('Draft for new conversation')
+        await page.locator('#work-pick').click()
+        await expect(page.locator('#work-folder')).to_have_text('Archive')
+        await expect(field).to_have_value('')
+        await field.fill('Draft for another project')
+        await page.get_by_role('button', name='Published task', exact=True).click()
+        await expect(field).to_have_value('Draft for published task')
+        await page.get_by_role('button', name=re.compile('Archive$')).last.click()
+        await expect(page.locator('#work-folder')).to_have_text('Archive')
+        await expect(field).to_have_value('Draft for another project')
+        await page.get_by_role('button', name='Published task', exact=True).click()
+        await expect(field).to_have_value('Draft for published task')
+        await expect(page.locator('#work-new')).to_be_enabled()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def delay_draft(route):
+            response = await route.fetch()
+            started.set()
+            await release.wait()
+            await route.fulfill(response=response)
+
+        await page.route(re.compile(r'/api/drafts\?key=work(?:%3A|:)'), delay_draft)
+        await page.reload()
+        await page.locator('#mode-work').click()
+        try:
+            await asyncio.wait_for(started.wait(), 5)
+            await field.fill('Draft typed during restore')
+        finally:
+            release.set()
+        await expect(page.locator('#work-new')).to_be_enabled()
+        await expect(field).to_have_value('Draft typed during restore')
+        await page.locator('#work-attach').click()
+        await expect(page.locator('#work-files input[value="note-01.md"]')).to_be_checked()
+        await page.keyboard.press('Escape')
+        await page.unroute(re.compile(r'/api/drafts\?key=work(?:%3A|:)'), delay_draft)
+        async with page.expect_response(lambda response: response.url.endswith('/api/drafts') and
+                                        response.request.method == 'PUT' and
+                                        response.request.post_data_json['text'] == 'Draft saved when leaving Work') as saved:
+            await field.fill('Draft saved when leaving Work')
+            await page.locator('#mode-chat').click()
+        response = await saved.value
+        assert response.ok and response.request.post_data_json['files'] == ['note-01.md']
+        await page.reload()
+        await page.locator('#mode-work').click()
+        await expect(field).to_have_value('Draft saved when leaving Work')
+        await page.locator('#work-attach').click()
+        await expect(page.locator('#work-files input[value="note-01.md"]')).to_be_checked()
+        assert len(calls) == 1, calls
+        print('PASS: drafts restore by project and thread, preserve an edit during reload, and make no inference calls')
+
+
+async def draft_reload_during_restore():
+    async with work_fixture() as (page, _, calls, _):
+        field = page.locator('#work-task')
+        await page.locator('#work-attach').click()
+        await page.locator('#work-files input[value="note-01.md"]').check()
+        await page.keyboard.press('Escape')
+        async with page.expect_response(lambda response: response.url.endswith('/api/drafts')
+                                        and response.request.method in ('PUT', 'PATCH')
+                                        and response.request.post_data_json['text'] == 'Saved draft') as saved:
+            await field.fill('Saved draft')
+        response = await saved.value
+        assert response.ok
+        key = response.request.post_data_json['key']
+        draft_url = re.compile(r'/api/drafts\?key=work(?:%3A|:)')
+        loading, release = asyncio.Event(), asyncio.Event()
+
+        async def hold_draft(route):
+            loading.set()
+            await release.wait()
+            await route.continue_()
+
+        await page.route(draft_url, hold_draft)
+        await page.reload()
+        await page.locator('#mode-work').click()
+        try:
+            await asyncio.wait_for(loading.wait(), 5)
+            await field.fill('Edited before restore')
+            await page.reload()
+        finally:
+            await page.unroute_all(behavior='ignoreErrors')
+            release.set()
+        await page.wait_for_function('''async key => {
+            const draft = await json(`/api/drafts?${new URLSearchParams({key})}`);
+            return draft.text === 'Edited before restore';
+        }''', arg=key, polling=50)
+        await page.locator('#mode-work').click()
+        await expect(field).to_have_value('Edited before restore')
+        await page.locator('#work-attach').click()
+        await expect(page.locator('#work-files input[value="note-01.md"]')).to_be_checked()
+        assert not calls, calls
+        print('PASS: reload during draft restoration saves the text edit and preserves the saved reference files')
+
+
+async def send_shortcut():
+    async with work_fixture() as (page, models, calls, _):
+        field = page.locator('#work-task')
+        await page.locator('#work-members').click()
+        await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+        await page.keyboard.press('Escape')
+        await field.fill('Send with Enter')
+        await field.press('Enter')
+        await expect(page.locator('#work-progress')).to_contain_text('已完成')
+        await page.locator('#send-shortcut').select_option('modifier', force=True)
+        await expect(page.locator('#work-run')).to_have_attribute('aria-keyshortcuts', 'Control+Enter Meta+Enter', timeout=2000)
+        await expect(page.locator('#work-context-hint')).to_contain_text('Ctrl')
+        await field.fill('Send with modifier')
+        await field.press('Enter')
+        await expect(field).to_have_value('Send with modifier\n')
+        assert len(calls) == 1, calls
+        await field.press('Control+Enter')
+        await expect(page.locator('#work-job-task')).to_have_text('Send with modifier')
+        await expect(page.locator('#work-progress')).to_contain_text('已完成')
+        assert len(calls) == 2, calls
+        print('PASS: Work uses the shared Enter and Ctrl/Command+Enter setting and hint')
+
+
+async def manual_retry():
+    async with work_fixture(second_model_failures=1) as (page, models, calls, _):
+        await page.locator('#work-members').click()
+        for model in models:
+            await page.locator(f'#work-routes input[value="{model}"]').check()
+        await page.keyboard.press('Escape')
+        await page.locator('#work-task').fill('Produce two proposals')
+        await page.locator('#work-run').click()
+        await expect(page.locator('#work-progress')).to_contain_text('部分完成')
+        assert sorted(model for model, _ in calls) == sorted(models), calls
+        retry = page.get_by_role('button', name=f'重试 Magpie / {models[1]} 的提案')
+        await expect(retry).to_be_visible(timeout=2000)
+        async with page.expect_request(lambda req: req.url.endswith('/retry')) as sent:
+            await retry.click()
+        request = await sent.value
+        assert request.post_data_json['seat_ids'] == ['s2']
+        await expect(page.locator('#work-progress')).to_contain_text('已完成')
+        assert len(calls) == 3 and calls[-1][0] == models[1], calls
+        assert calls[-1][1] == next(context for model, context in calls if model == models[1])
+        await expect(retry).to_have_count(0)
+        print('PASS: one explicit retry resends only the failed model’s proposal with the original context')
+
+
+async def retry_after_lost_response():
+    async with work_fixture(second_model_failures=2) as (page, models, calls, _):
+        await page.locator('#work-members').click()
+        for model in models:
+            await page.locator(f'#work-routes input[value="{model}"]').check()
+        await page.keyboard.press('Escape')
+        await page.locator('#work-task').fill('Retry a failed proposal twice')
+        await page.locator('#work-run').click()
+        retry = page.get_by_role('button', name=f'重试 Magpie / {models[1]} 的提案')
+
+        async def lose_response(route):
+            response = await route.fetch()
+            assert response.ok
+            await route.abort()
+
+        await page.route('**/retry', lose_response, times=1)
+        async with page.expect_request('**/retry') as first:
+            await retry.click()
+        first_request = await first.value
+        await expect(page.locator('#work-refresh')).to_be_visible()
+        await page.wait_for_function("async path => (await json(path)).status === 'partial'",
+                                     arg=first_request.url.removesuffix('/retry'), polling=50)
+        assert len(calls) == 3 and calls[-1][0] == models[1], calls
+        async with page.expect_request('**/retry') as second:
+            await retry.click()
+        second_request = await second.value
+        assert second_request.post_data_json['client_id'] != first_request.post_data_json['client_id']
+        await expect(page.locator('#work-progress')).to_have_text('提案 · 已完成')
+        assert len(calls) == 4 and calls[-1] == calls[-2], calls
+        print('PASS: a lost retry response does not consume the next explicit retry click')
+
+
+async def english_provider_failure():
+    error = UpstreamError.http('Magpie 本机网关', 429, '12')
+    async with work_fixture(second_model_failures=1, second_model_error=error) as (page, models, _, _):
+        await page.locator('#ui-language').select_option('en', force=True)
+        await page.locator('#work-members').click()
+        await page.locator(f'#work-routes input[value="{models[1]}"]').check()
+        await page.keyboard.press('Escape')
+        await page.locator('#work-task').fill('Show an upstream error')
+        await page.locator('#work-run').click()
+        failure = page.locator('#work-agents .work-answer')
+        await expect(failure).to_have_text('Magpie gateway request failed (HTTP 429). '
+                                           'Rate limited. Check your account usage and try again later. '
+                                           'Wait 12 seconds before retrying.')
+        await page.locator('#ui-language').select_option('zh-CN', force=True)
+        await expect(failure).to_have_text(str(error))
+        print('PASS: provider failure details, HTTP status, and retry delay switch languages in Work')
+
+
+async def english_work():
+    async with work_fixture(propose_change=True) as (page, models, _, _):
+        await page.locator('#ui-language').select_option('en', force=True)
+        await expect(page.locator('#work-empty-hint')).to_contain_text('Choose participating models', timeout=2000)
+        await page.locator('#work-members').click()
+        for model in models:
+            await page.locator(f'#work-routes input[value="{model}"]').check()
+        await page.keyboard.press('Escape')
+        await page.locator('#work-attach').click()
+        await page.get_by_role('button', name='Preview note-00.md', exact=True).click()
+        await expect(page.locator('#work-preview-text')).to_have_text('fixture text')
+        await page.get_by_text('Search file contents', exact=True).click()
+        await page.get_by_role('searchbox', name='Find text in the workspace').fill('fixture text')
+        await page.get_by_role('button', name='Search', exact=True).click()
+        await page.get_by_role('button', name='Add to reference files note-00.md', exact=True).click()
+        await expect(page.get_by_role('button', name='Remove from reference files note-00.md', exact=True)).to_be_visible()
+        await page.locator('#ui-language').select_option('zh-CN', force=True)
+        await page.get_by_role('button', name='移出参考文件 note-00.md', exact=True).click()
+        await expect(page.get_by_role('button', name='加入参考文件 note-00.md', exact=True)).to_be_visible()
+        await page.locator('#ui-language').select_option('en', force=True)
+        await page.keyboard.press('Escape')
+        await page.locator('#work-task').fill('Compare proposals')
+        await page.locator('#work-run').click()
+        await expect(page.locator('#work-progress')).to_have_text('Proposal · Completed')
+        await expect(page.locator('#work-discuss')).to_contain_text('How many more rounds should they discuss?')
+        await page.locator('#work-changes summary').filter(has_text='View file changes').first.click()
+        await expect(page.locator('#work-changes')).to_contain_text('Original and proposed files')
+        await page.locator('#ui-language').select_option('zh-CN', force=True)
+        await expect(page.locator('#work-progress')).to_have_text('提案 · 已完成')
+        await expect(page.locator('#work-discuss')).to_contain_text('成员已提交意见，还要讨论几轮？')
+        print('PASS: Work composer, file search and selection, proposal, discussion, and diff controls switch languages in place')
+
+
+async def main():
+    checks = {'scope': directory_sharing, 'draft': draft_restoration, 'draft-reload': draft_reload_during_restore,
+              'shortcut': send_shortcut, 'retry': manual_retry, 'retry-network': retry_after_lost_response,
+              'english': english_work, 'english-provider': english_provider_failure}
+    for name in sys.argv[1:] or checks:
+        await checks[name]()
+
+
+if __name__ == '__main__':
+    asyncio.run(main())
