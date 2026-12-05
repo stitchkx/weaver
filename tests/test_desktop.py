@@ -11,6 +11,15 @@ from server.desktop import Server, main
 
 
 class DesktopServerTests(unittest.TestCase):
+    def test_stop_waits_for_server_cleanup_without_a_join_deadline(self):
+        with tempfile.TemporaryDirectory() as directory:
+            server = Server(Path(directory))
+            self.assertTrue(server.start())
+            with patch.object(server.thread, 'join', wraps=server.thread.join) as join:
+                server.stop()
+                join.assert_called_once_with()
+            self.assertTrue(server.loop.is_closed())
+
     def test_corrupt_database_reports_recovery_guidance(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'rooms.sqlite3'

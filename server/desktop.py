@@ -69,7 +69,7 @@ class Server:
             self.loop.close()
             self.ready.set()
             return
-        self.ready.set()
+        self.loop.call_soon(self.ready.set)
         self.loop.run_forever()
         self.loop.run_until_complete(self.runner.cleanup())
         self.loop.close()
@@ -83,7 +83,8 @@ class Server:
     def stop(self):
         if self.loop.is_running():
             self.loop.call_soon_threadsafe(self.loop.stop)
-            self.thread.join(30)
+            # Cleanup owns SQLite and waits for model workers that can still write.
+            self.thread.join()
 
 
 def _verify_smoke_window(window, log_path: Path) -> None:

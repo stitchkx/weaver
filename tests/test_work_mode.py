@@ -57,7 +57,9 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
                 self.opencode_sessions.append(session)
             if len(self.requests) >= 2:
                 self.both.set()
-            await asyncio.wait_for(self.release.wait(), 5)
+            context = json.loads(payload['messages'][1]['content'])
+            gate = getattr(self, 'followup_release', None) if context['task'] == 'Follow-up' else None
+            await asyncio.wait_for((self.release if gate is None else gate).wait(), 5)
             if account in self.upstream_errors:
                 status, headers = self.upstream_errors[account]
                 return web.json_response({'error': 'private upstream body with ' + account},
@@ -69,7 +71,6 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             text = 'merged' if peer else f'proposal {seat}'
             result = json.dumps(dict(summary=text, changes=[dict(path='note.md', text=text),
                                                               dict(path=f'{seat}.md', text=text)]))
-            context = json.loads(payload['messages'][1]['content'])
             if context.get('phase') == 'discussion':
                 result = json.dumps(dict(summary='Discussed peer ' + seat, changes=[], question=(
                     'Which finish?' if getattr(self, 'ask_once', False) and seat=='b' and len(context['user_decisions'])==1 else None)))
@@ -134,6 +135,21 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
                     return job
                 await asyncio.sleep(.01)
         return await asyncio.wait_for(poll(), 5)
+
+    async def wait_for_usage(self, path, expected):
+        async def poll():
+            while True:
+                job = await self.get(path)
+                rows = job['turns'][0]['calls'] if job['turns'] else job['calls']
+                if sum((r['usage'] or {}).get('input', 0) for r in rows) == expected:
+                    return job
+                await asyncio.sleep(.01)
+        return await asyncio.wait_for(poll(), 4)
+
+    async def unblock_model_calls(self):
+        self.release.set()
+        if hasattr(self, 'followup_release'):
+            self.followup_release.set()
 
     async def test_upstream_http_failures_report_safe_classifications(self):
         self.release.set()
@@ -344,10 +360,10 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             await self.post(path + '/retry', retry)
             await asyncio.wait_for(self.both.wait(), 4)
             cancelled = await self.post(path + '/cancel', {})
-            self.assertEqual(cancelled['status'], 'cancelling')
+            self.assertEqual(cancelled['status'], 'cancelled')
         finally:
             self.release.set()
-        done = await self.finish(jid)
+        done = await self.wait_for_usage(path, 21)
         self.assertEqual(done['status'], 'cancelled')
         self.assertEqual(done['retryable_seats'], [])
         self.assertEqual(done['changes'], failed['changes'])
@@ -926,12 +942,14 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.requests), 2)
 
     async def test_cancel_drains_and_does_not_replay(self):
+        self.addAsyncCleanup(self.unblock_model_calls)
         jid = (await self.post('run', self.params))['id']
         await asyncio.wait_for(self.both.wait(), 4)
-        self.assertEqual((await self.post(f'jobs/{jid}/cancel', {}))['status'], 'cancelling')
-        await self.post('pick', {},409)
+        self.assertEqual((await self.post(f'jobs/{jid}/cancel', {}))['status'], 'cancelled')
+        self.picker.return_value = None
+        self.assertEqual((await self.post('pick', {}))['workspace']['id'], self.workspace)
         self.release.set()
-        final = await self.finish(jid)
+        final = await self.wait_for_usage('jobs/' + jid, 14)
         self.assertEqual(final['status'], 'cancelled')
         self.assertEqual(final['changes'], [])
         self.assertTrue(all(c['status']=='cancelled' and c['usage']['input']==7 for c in final['calls']))
@@ -943,3 +961,64 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         await self.post('pick', {})
         await self.post('run', self.params,409)
         self.assertEqual(len(self.requests), 2)
+
+    async def test_late_cancelled_replies_cannot_finish_or_add_changes_to_next_job(self):
+        self.addAsyncCleanup(self.unblock_model_calls)
+        self.followup_release = asyncio.Event()
+        first = await self.post('run', self.params)
+        await asyncio.wait_for(self.both.wait(), 4)
+        self.both.clear()
+        await self.post(f"jobs/{first['id']}/cancel", {})
+        next_job = await asyncio.wait_for(self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex, task='Follow-up', models=self.routes[:1],
+        )), 1)
+        path = 'jobs/' + next_job['id']
+        self.assertNotEqual(next_job['id'], first['id'])
+        await asyncio.wait_for(self.both.wait(), 1)
+        self.release.set()
+        current = await self.wait_for_usage(path, 14)
+        old, = current['turns']
+        self.assertEqual(old['status'], 'cancelled')
+        self.assertEqual(old['changes'], [])
+        self.assertTrue(all(r['status'] == 'cancelled' and not r['summary'] for r in old['calls']))
+        self.assertEqual(current['status'], 'running')
+        self.assertEqual(current['changes'], [])
+        self.assertIsNone(current.get('decision'))
+        self.followup_release.set()
+        done = await self.finish(next_job['id'])
+        self.assertEqual(done['status'], 'completed')
+        self.assertEqual(len(done['calls']), 1)
+        self.assertEqual(len(done['changes']), 2)
+        await self.post('new', dict(workspace_id=self.workspace))
+        restored = (await self.post('open', dict(workspace_id=self.workspace, thread_id=first['thread_id'])))['job']
+        self.assertEqual(restored['turns'][0], old)
+
+    async def test_shutdown_keeps_store_available_for_detached_call_usage(self):
+        self.addAsyncCleanup(self.unblock_model_calls)
+        first = await self.post('run', self.params)
+        await asyncio.wait_for(self.both.wait(), 4)
+        await self.post(f"jobs/{first['id']}/cancel", {})
+        other = self.root.with_name('other')
+        other.mkdir()
+        self.picker.return_value = str(other)
+        self.assertIsNone((await asyncio.wait_for(self.post('pick', {}), 1))['job'])
+
+        stopped = asyncio.create_task(self.client.close())
+        try:
+            await asyncio.wait({stopped}, timeout=.05)
+            self.assertFalse(stopped.done(), 'shutdown must not close storage before late usage is recorded')
+        finally:
+            self.release.set()
+            await asyncio.wait_for(stopped, 4)
+
+        app = create_app('127.0.0.1:9000', 'restart', self.root.parent)
+        async with TestClient(TestServer(app), cookie_jar=CookieJar(unsafe=True),
+                              headers={'Host': '127.0.0.1:9000', 'Origin': 'http://127.0.0.1:9000'}) as reopened:
+            async with reopened.post('/api/session', json={'token': 'restart'}) as response:
+                self.assertEqual(response.status, 200)
+            async with reopened.get('/api/usage?days=1') as response:
+                self.assertEqual(response.status, 200)
+                rows = (await response.json())['rows']
+            self.assertEqual(sum(r['calls'] for r in rows), 2)
+            self.assertEqual(sum(r['input'] for r in rows), 14)
+            self.assertEqual(sum(r['output'] for r in rows), 10)
