@@ -2,7 +2,7 @@
 import argparse
 import asyncio
 from contextlib import ExitStack, contextmanager
-from hashlib import file_digest
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -223,8 +223,11 @@ def run(archive, arch, version):
             if not (data / 'rooms.sqlite3').is_file():
                 raise RuntimeError('Weaver did not create its database in the throwaway data directory')
             close_window(process, pid)
+    digest = sha256()
     with archive.open('rb') as stream:
-        print(f'PASS {archive.name} SHA-256 {file_digest(stream, "sha256").hexdigest()}')
+        for chunk in iter(lambda: stream.read(128 * 1024), b''):
+            digest.update(chunk)
+    print(f'PASS {archive.name} SHA-256 {digest.hexdigest()}')
 
 
 def main():

@@ -76,12 +76,14 @@ class MagpieGatewayTests(unittest.IsolatedAsyncioTestCase):
         url = '/api/rooms/' + room
         response = await client.post(url + '/post', json={'text': 'Test gateway route'})
         self.assertEqual(response.status, 200, await response.text())
-        async with asyncio.timeout(5):
+        async def wait_for_reply():
             while True:
                 result = await (await client.get(url)).json()
                 if not result['thinking']:
                     return [row['text'] for row in result['messages'] if row['kind'] == 'ai']
                 await asyncio.sleep(.02)
+
+        return await asyncio.wait_for(wait_for_reply(), timeout=5)
 
     async def test_default_loopback_discovers_only_approved_models(self):
         gateway, calls = await self.fake_gateway()
@@ -91,7 +93,9 @@ class MagpieGatewayTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((host, port), ('127.0.0.1', 3425))
             return HTTPConnection('127.0.0.1', gateway.port, **options)
 
-        self.enterContext(patch('server.local.http.client.HTTPConnection', side_effect=connect))
+        opener = patch('server.local.http.client.HTTPConnection', side_effect=connect)
+        opener.start()
+        self.addCleanup(opener.stop)
         client = await self.weaver()
         self.assertEqual((await client.get('/api/magpie')).status, 401)
         await self.authorize(client)

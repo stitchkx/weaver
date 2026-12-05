@@ -1,5 +1,6 @@
 """Regression tests for the Windows archive smoke test's error handling."""
-from contextlib import contextmanager, redirect_stderr
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from hashlib import sha256
 from io import StringIO
 from pathlib import Path
 import shutil
@@ -43,6 +44,28 @@ class WindowsSmokeTests(unittest.TestCase):
                 process.Close.assert_called_once()
                 thread.Close.assert_called_once()
                 job.Close.assert_called_once()
+
+    def test_success_reports_archive_sha256(self):
+        from scripts import smoke_windows
+
+        @contextmanager
+        def simulate_launch(exe, data, profile):
+            data.mkdir()
+            (data / 'rooms.sqlite3').touch()
+            yield None, 0
+
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / 'fixture.zip'
+            with ZipFile(archive, 'w') as package:
+                package.writestr('Weaver/Weaver.exe', b'x' * 150_000)
+            output = StringIO()
+            with (patch.object(smoke_windows, 'launch', simulate_launch),
+                  patch.object(smoke_windows, 'check_exe'),
+                  patch.object(smoke_windows, 'check_webview'),
+                  patch.object(smoke_windows, 'close_window'), redirect_stdout(output)):
+                smoke_windows.run(archive, 'x64', '0.1.4')
+            self.assertIn(f'PASS fixture.zip SHA-256 {sha256(archive.read_bytes()).hexdigest()}',
+                          output.getvalue())
 
     def test_taken_database_lock_does_not_hide_startup_failure(self):
         from scripts import smoke_windows
