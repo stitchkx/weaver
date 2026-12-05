@@ -507,11 +507,56 @@ async def batch_with_failed_status():
     print('PASS: confirmed writes leave the pending list even when final status fails')
 
 
+async def localized_write_errors():
+    for language in ('en', 'zh-CN'):
+        names = ('storage.md', 'unknown.md', 'conflict.md', 'single.md')
+        errors = dict(zip(names, [(503, '本机记录暂时无法读写。'), (507, '合成未知写入错误。'),
+                                  (409, '此文件已有变更被应用。'), (507, '合成未知写入错误。')]))
+        async with work_fixture(proposal_paths=names) as (page, models, _, _):
+            page.on('dialog', lambda dialog: dialog.accept())
+            await page.locator('#ui-language').select_option(language, force=True)
+            await page.locator('#work-members').click()
+            await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+            await page.keyboard.press('Escape')
+            await page.locator('#work-task').fill('Apply fixture files')
+            await page.locator('#work-run').click()
+            inputs = {name: page.locator('#work-changes section').filter(has_text=name).locator('input') for name in names}
+            by_id = {}
+            for name, input_ in inputs.items():
+                by_id[await input_.get_attribute('value')] = errors[name]
+                if name != 'single.md':
+                    await input_.check()
+
+            async def fail(route):
+                status, message = by_id[route.request.post_data_json['change_id']]
+                await route.fulfill(status=status, json={'error': message})
+
+            await page.route('**/api/work/apply', fail)
+            await page.locator('#work-apply').click()
+            notice = page.locator('#work-message')
+            if language == 'en':
+                await expect(notice).to_contain_text('Applied: 0. Failed: 3.')
+                assert not re.search(r'[\u3400-\u9fff]', await notice.inner_text())
+                for reason in ('Local records are temporarily unavailable.', 'Write failed (HTTP 507).',
+                               'Changes have already been applied to this file.'):
+                    await expect(notice).to_contain_text(reason)
+            else:
+                for _, reason in errors.values():
+                    await expect(notice).to_contain_text(reason)
+            for name in names[:-1]:
+                await inputs[name].uncheck()
+            await inputs['single.md'].check()
+            await page.locator('#work-apply').click()
+            await expect(notice).to_have_text('Write failed (HTTP 507).' if language == 'en' else errors['single.md'][1])
+    print('PASS: write errors translate known reasons and localize unknown reasons')
+
+
 async def main():
     checks = {'scope': directory_sharing, 'draft': draft_restoration, 'draft-reload': draft_reload_during_restore,
               'shortcut': send_shortcut, 'retry': manual_retry, 'retry-network': retry_after_lost_response,
               'english': english_work, 'english-provider': english_provider_failure,
-              'delivery-versions': delivery_versions, 'cross-thread-delivery': cross_thread_delivery, 'mixed-batch': mixed_batch_results, 'lost-batch': lost_batch_response, 'batch-status-failed': batch_with_failed_status}
+              'delivery-versions': delivery_versions, 'cross-thread-delivery': cross_thread_delivery, 'mixed-batch': mixed_batch_results, 'lost-batch': lost_batch_response, 'batch-status-failed': batch_with_failed_status,
+              'localized-write-errors': localized_write_errors}
     for name in sys.argv[1:] or checks:
         await checks[name]()
 

@@ -41,7 +41,9 @@ async function request(path, body, method = 'POST') {
   });
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.error?.message || error.error || text('app.requestFailed', {status:response.status}));
+    const failure = new Error(error.error?.message || error.error || text('app.requestFailed', {status:response.status}));
+    failure.status = response.status;
+    throw failure;
   }
   return response;
 }

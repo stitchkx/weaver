@@ -154,6 +154,7 @@
     '只读轮次不能写入文件。': 'This turn has read-only access.',
     '未找到变更。': 'This change could not be found.',
     '此文件已有变更被应用。': 'Changes have already been applied to this file.',
+    '本机记录暂时无法读写。': 'Local records are temporarily unavailable.',
     '重试提案': 'Retry proposal',
     '重试 {model} 的提案': 'Retry proposal from {model}',
     '使用原始任务及当时共享的文件和路径再次调用此模型。': 'Call this model again with the original task and any files and paths shared with it.',
@@ -1000,6 +1001,13 @@
     if (confirm(uiText('将把各成员的提案交给原参与模型互审。这会再次调用模型并消耗额度。继续？')))
       void action(async () => showJob(await work(`jobs/${encodeURIComponent(job.id)}/review`,{})));
   };
+  function writeFailure(error) {
+    if (error?.message === 'File changed since preview') return uiText('文件已在预览后修改');
+    const reason = error?.message || '服务端未确认写入。';
+    const translated = uiText(reason);
+    if (!error || window.weaverI18n.language !== 'en' || translated !== reason) return translated;
+    return error.status ? `Write failed (HTTP ${error.status}).` : 'Write failed.';
+  }
   function applySelected(jobId, selected) {
     const turn = job?.id === jobId ? job : job?.turns?.find(item => item.id === jobId);
     if (busy || active() || !turn || turn.permission === READ_ONLY || !selected.length) return;
@@ -1013,8 +1021,8 @@
         try {
           current = await work('apply',{workspace_id:workspace.id,job_id:jobId,change_id:id});
         } catch (error) {
-          if (selected.length === 1) throw error;
-          errors.set(id, error.message);
+          if (selected.length === 1) throw new Error(writeFailure(error));
+          errors.set(id, error);
         }
       }
       if (selected.length > 1) {
@@ -1032,8 +1040,7 @@
       showJob(current);
       const results = selected.map(id => ({path:paths.get(id),
         applied:saved.changes.some(change => change.id === id && change.applied),
-        reason:errors.get(id) === 'File changed since preview' ? uiText('文件已在预览后修改')
-          : uiText(errors.get(id) || '服务端未确认写入。'),
+        reason:writeFailure(errors.get(id)),
       }));
       ++previewVersion; $('work-preview').hidden = true;
       const applied = results.filter(result => result.applied).length;
