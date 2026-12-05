@@ -386,8 +386,8 @@ async def delivery_versions():
 
 async def mixed_batch_results():
     for language, summary, written, failed in (
-        ('zh-CN', '写入成功 1 项，失败 1 项', '已写入：written.md', '写入失败：conflict.md'),
-        ('en', 'Applied: 1. Failed: 1.', 'Applied: written.md', 'Failed: conflict.md'),
+        ('zh-CN', '写入成功 1 项，失败 1 项', '已写入：written.md', '写入失败：conflict.md。文件已在预览后修改'),
+        ('en', 'Applied: 1. Failed: 1.', 'Applied: written.md', 'Failed: conflict.md. File changed since preview'),
     ):
         async with work_fixture(proposal_paths=('conflict.md', 'written.md')) as (page, models, _, root):
             page.on('dialog', lambda dialog: dialog.accept())
@@ -395,9 +395,21 @@ async def mixed_batch_results():
             await page.locator('#work-members').click()
             await page.locator(f'#work-routes input[value="{models[0]}"]').check()
             await page.keyboard.press('Escape')
+            project = root / 'Workshop'
+            (project / 'conflict.md').write_text('Original version', encoding='utf-8')
+            await page.reload()
+            await page.locator('#mode-work').click()
+            await expect(page.locator('#work-new')).to_be_enabled()
+            await page.locator('#work-members').click()
+            await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+            await page.keyboard.press('Escape')
+            await page.locator('#ui-language').select_option(language, force=True)
+            await page.locator('#work-attach').click()
+            await page.locator('#work-files input[value="conflict.md"]').check()
+            await page.keyboard.press('Escape')
             await page.locator('#work-task').fill('Write both files')
             await page.locator('#work-run').click()
-            project = root / 'Workshop'
+            await expect(page.locator('#work-changes section').filter(has_text='conflict.md')).to_be_visible()
             (project / 'conflict.md').write_text('External version', encoding='utf-8')
             for name in ('conflict.md', 'written.md'):
                 await page.locator('#work-changes section').filter(has_text=name).locator('input').check()
@@ -412,11 +424,43 @@ async def mixed_batch_results():
         print(f'PASS: batch continues after a conflict and reports both files ({language})')
 
 
+async def lost_batch_response():
+    names = ('first.md', 'second.md')
+    async with work_fixture(proposal_paths=names) as (page, models, _, root):
+        page.on('dialog', lambda dialog: dialog.accept())
+        await page.locator('#work-members').click()
+        await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+        await page.keyboard.press('Escape')
+        await page.locator('#work-task').fill('Write both files')
+        await page.locator('#work-run').click()
+        for name in names:
+            await page.locator('#work-changes section').filter(has_text=name).locator('input').check()
+        statuses = []
+
+        async def lose_second(route):
+            response = await route.fetch()
+            statuses.append(response.status)
+            if len(statuses) == 2:
+                await route.abort('connectionreset')
+            else:
+                await route.fulfill(response=response)
+
+        await page.route('**/api/work/apply', lose_second)
+        await page.locator('#work-apply').click()
+        await expect(page.locator('#work-message')).to_contain_text('写入成功 2 项，失败 0 项')
+        assert statuses == [200, 200], statuses
+        state = await page.evaluate("() => json('/api/work/status')")
+        assert {c['path'] for c in state['job']['changes'] if c['applied']} == set(names)
+        for name in names:
+            assert (root / 'Workshop' / name).read_text(encoding='utf-8') == 'Write both files'
+    print('PASS: batch summary reconciles a lost response with both persisted writes')
+
+
 async def main():
     checks = {'scope': directory_sharing, 'draft': draft_restoration, 'draft-reload': draft_reload_during_restore,
               'shortcut': send_shortcut, 'retry': manual_retry, 'retry-network': retry_after_lost_response,
               'english': english_work, 'english-provider': english_provider_failure,
-              'delivery-versions': delivery_versions, 'mixed-batch': mixed_batch_results}
+              'delivery-versions': delivery_versions, 'mixed-batch': mixed_batch_results, 'lost-batch': lost_batch_response}
     for name in sys.argv[1:] or checks:
         await checks[name]()
 

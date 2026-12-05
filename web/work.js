@@ -76,7 +76,10 @@
     '已将 {count} 项改动写入 {project}。': 'Applied {count} change(s) to {project}.',
     '写入成功 {applied} 项，失败 {failed} 项。': 'Applied: {applied}. Failed: {failed}.',
     '已写入：{path}。': 'Applied: {path}.',
-    '写入失败：{path}。': 'Failed: {path}.',
+    '写入失败：{path}。{reason}': 'Failed: {path}. {reason}',
+    '文件已在预览后修改': 'File changed since preview',
+    '未能核实写入结果，请刷新后查看。': 'Could not verify the writes. Refresh to check their status.',
+    '服务端未确认写入。': 'The server did not confirm the write.',
     '未能刷新文件列表。': 'Could not refresh the file list.',
     '模型返回的变更格式无效。': 'The model returned changes in an invalid format.',
     '模型调用失败。': 'The model call failed.',
@@ -1004,25 +1007,39 @@
     if (!confirm(uiText('确认将 {count} 项改动写入「{project}」？',values))) return;
     void action(async () => {
       const paths = new Map(turn.changes.map(change => [change.id,change.path]));
-      const results = [];
+      const errors = new Map();
+      let current;
       for (const id of selected) {
-        const request = {workspace_id:workspace.id,job_id:jobId,change_id:id};
-        let next;
-        try { next = await work('apply',request); }
-        catch (error) {
+        try {
+          current = await work('apply',{workspace_id:workspace.id,job_id:jobId,change_id:id});
+        } catch (error) {
           if (selected.length === 1) throw error;
-          results.push({path:paths.get(id), applied:false});
-          continue;
+          errors.set(id, error.message);
         }
-        results.push({path:paths.get(id), applied:true});
-        showJob(next);
       }
+      if (selected.length > 1) {
+        try {
+          const state = await work('status');
+          if (state.workspace?.id !== workspace.id || threadId(state.job) !== threadId(job)) throw new Error();
+          current = state.job;
+        } catch {
+          throw new Error('未能核实写入结果，请刷新后查看。');
+        }
+      }
+      const saved = current.id === jobId ? current : current.turns?.find(item => item.id === jobId);
+      if (!saved) throw new Error('未能核实写入结果，请刷新后查看。');
+      showJob(current);
+      const results = selected.map(id => ({path:paths.get(id),
+        applied:saved.changes.some(change => change.id === id && change.applied),
+        reason:errors.get(id) === 'File changed since preview' ? uiText('文件已在预览后修改')
+          : uiText(errors.get(id) || '服务端未确认写入。'),
+      }));
       ++previewVersion; $('work-preview').hidden = true;
       const applied = results.filter(result => result.applied).length;
       const failed = results.length - applied;
       const summary = selected.length === 1 ? uiText('已将 {count} 项改动写入 {project}。',values) : [
         uiText('写入成功 {applied} 项，失败 {failed} 项。',{applied,failed}),
-        ...results.map(result => uiText(result.applied ? '已写入：{path}。' : '写入失败：{path}。',result)),
+        ...results.map(result => uiText(result.applied ? '已写入：{path}。' : '写入失败：{path}。{reason}',result)),
       ].join(' ');
       try { await listFiles(); }
       catch {
