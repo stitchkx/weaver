@@ -806,6 +806,22 @@ async function checkUpdate() {
   } catch { /* Release lookup is independent of local chat. */ }
 }
 let startupDelay = 1000;
+let recoveryDelay = 1000;
+function recoverStartup() {
+  if (models.length && prefsReady) return;
+  setTimeout(async () => {
+    await Promise.allSettled([
+      !models.length && json('/api/models').then(catalog => {
+        models = catalog.models;
+        if (prefsDialog.open) seatFields();
+      }),
+      !prefsReady && json('/api/preferences').then(loadPreferences),
+    ]);
+    render();
+    recoveryDelay = Math.min(recoveryDelay * 2, 30000);
+    recoverStartup();
+  }, recoveryDelay);
+}
 async function start() {
   if (ready) return;
   appearance(); renderConnection(); render();
@@ -826,7 +842,7 @@ async function start() {
     ready = true;
     if (draftDirty) void flushChatDraft();
     else void restoreChatDraft();
-    notice(); render(); connect();
+    notice(); render(); connect(); recoverStartup();
     void window.roundtableArtifacts?.follow(location.hash);
     setInterval(() => { if (!document.hidden && (connectionState !== 'online' || room?.thinking)) refresh(); }, 2000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
