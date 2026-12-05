@@ -74,6 +74,10 @@
     '将把各成员的提案交给原参与模型互审。这会再次调用模型并消耗额度。继续？': 'Send each proposal to the participating models for peer review? This makes additional model calls and consumes usage.',
     '确认将 {count} 项改动写入「{project}」？': 'Apply {count} change(s) to “{project}”?',
     '已将 {count} 项改动写入 {project}。': 'Applied {count} change(s) to {project}.',
+    '写入成功 {applied} 项，失败 {failed} 项。': 'Applied: {applied}. Failed: {failed}.',
+    '已写入：{path}。': 'Applied: {path}.',
+    '写入失败：{path}。': 'Failed: {path}.',
+    '未能刷新文件列表。': 'Could not refresh the file list.',
     '模型返回的变更格式无效。': 'The model returned changes in an invalid format.',
     '模型调用失败。': 'The model call failed.',
     '{service}请求失败（HTTP {status}）。': '{service} request failed (HTTP {status}).',
@@ -999,9 +1003,35 @@
     const values = {count:selected.length,project:workspace.name};
     if (!confirm(uiText('确认将 {count} 项改动写入「{project}」？',values))) return;
     void action(async () => {
-      for (const id of selected) showJob(await work('apply',{workspace_id:workspace.id,job_id:jobId,change_id:id}));
+      const paths = new Map(turn.changes.map(change => [change.id,change.path]));
+      const results = [];
+      for (const id of selected) {
+        const request = {workspace_id:workspace.id,job_id:jobId,change_id:id};
+        let next;
+        try { next = await work('apply',request); }
+        catch (error) {
+          if (selected.length === 1) throw error;
+          results.push({path:paths.get(id), applied:false});
+          continue;
+        }
+        results.push({path:paths.get(id), applied:true});
+        showJob(next);
+      }
       ++previewVersion; $('work-preview').hidden = true;
-      await listFiles(); message(uiText('已将 {count} 项改动写入 {project}。',values));
+      const applied = results.filter(result => result.applied).length;
+      const failed = results.length - applied;
+      const summary = selected.length === 1 ? uiText('已将 {count} 项改动写入 {project}。',values) : [
+        uiText('写入成功 {applied} 项，失败 {failed} 项。',{applied,failed}),
+        ...results.map(result => uiText(result.applied ? '已写入：{path}。' : '写入失败：{path}。',result)),
+      ].join(' ');
+      try { await listFiles(); }
+      catch {
+        message(`${summary} ${uiText('未能刷新文件列表。')}`);
+        $('work-refresh').hidden = false;
+        return;
+      }
+      message(summary);
+      if (failed) $('work-refresh').hidden = false;
     });
   }
   $('work-apply').onclick = () => applySelected(job.id,[...picks.values()]);

@@ -19,14 +19,15 @@ from server.work_files import WorkspaceFiles
 
 
 @asynccontextmanager
-async def work_fixture(second_model_failures=0, propose_change=False, second_model_error=None):
+async def work_fixture(second_model_failures=0, propose_change=False, second_model_error=None, proposal_paths=()):
     models = ['codex/gpt-first', 'codex/gpt-second']
     calls = []
 
     def gateway(method, path, payload):
         context = json.loads(payload['messages'][1]['content'])
         calls.append((payload['model'], context))
-        changes = [{'path': 'proposal.md', 'text': context['task']}] if propose_change else []
+        paths = proposal_paths or (('proposal.md',) if propose_change else ())
+        changes = [{'path': path, 'text': context['task']} for path in paths]
         output = json.dumps(dict(summary='Fixture proposal', changes=changes))
         if payload['model'] == models[1] and sum(model == models[1] for model, _ in calls) <= second_model_failures:
             if second_model_error is not None:
@@ -383,11 +384,39 @@ async def delivery_versions():
         print('PASS: same-name deliveries show their turns and older previews explain replacement')
 
 
+async def mixed_batch_results():
+    for language, summary, written, failed in (
+        ('zh-CN', '写入成功 1 项，失败 1 项', '已写入：written.md', '写入失败：conflict.md'),
+        ('en', 'Applied: 1. Failed: 1.', 'Applied: written.md', 'Failed: conflict.md'),
+    ):
+        async with work_fixture(proposal_paths=('conflict.md', 'written.md')) as (page, models, _, root):
+            page.on('dialog', lambda dialog: dialog.accept())
+            await page.locator('#ui-language').select_option(language, force=True)
+            await page.locator('#work-members').click()
+            await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+            await page.keyboard.press('Escape')
+            await page.locator('#work-task').fill('Write both files')
+            await page.locator('#work-run').click()
+            project = root / 'Workshop'
+            (project / 'conflict.md').write_text('External version', encoding='utf-8')
+            for name in ('conflict.md', 'written.md'):
+                await page.locator('#work-changes section').filter(has_text=name).locator('input').check()
+            await page.locator('#work-apply').click()
+            status = page.locator('#work-message')
+            await expect(status).to_contain_text(summary)
+            await expect(status).to_contain_text(written)
+            await expect(status).to_contain_text(failed)
+            assert (project / 'conflict.md').read_text(encoding='utf-8') == 'External version'
+            assert (project / 'written.md').read_text(encoding='utf-8') == 'Write both files'
+            await expect(page.locator('#work-changes section').filter(has_text='conflict.md').locator('input')).to_be_enabled()
+        print(f'PASS: batch continues after a conflict and reports both files ({language})')
+
+
 async def main():
     checks = {'scope': directory_sharing, 'draft': draft_restoration, 'draft-reload': draft_reload_during_restore,
               'shortcut': send_shortcut, 'retry': manual_retry, 'retry-network': retry_after_lost_response,
               'english': english_work, 'english-provider': english_provider_failure,
-              'delivery-versions': delivery_versions}
+              'delivery-versions': delivery_versions, 'mixed-batch': mixed_batch_results}
     for name in sys.argv[1:] or checks:
         await checks[name]()
 
