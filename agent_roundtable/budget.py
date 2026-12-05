@@ -28,9 +28,12 @@ class BudgetConfig:
     converge_at: float = 0.8            # 花到这个比例进入收束阶段
     max_rounds: int | None = 6          # 一个段内最多几轮讨论；None = 只看预算
     stall_rounds: int = 2               # 连续几轮「没有新东西」就收束
+    novelty_window: int = 8            # 仅与最近的 AI 发言比较
     novelty_min: float = 0.15           # 一条消息的新颖度低于它算「没有新东西」
 
     def validate(self) -> None:
+        if type(self.novelty_window) is not int or self.novelty_window < 1:
+            raise ValueError("novelty_window 必须是正整数")
         if self.room_tokens <= 0 or self.reply_tokens <= 0 or self.context_tokens <= 0:
             raise ValueError("room_tokens / reply_tokens / context_tokens 必须为正")
         if not 0 < self.converge_at <= 1:

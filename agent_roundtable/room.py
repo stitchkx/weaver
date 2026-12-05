@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import json
+from collections import deque
 import re
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
@@ -113,7 +114,7 @@ class Room:
         self.history_segments: list[dict] = []
         self.errors: dict[str, int] = {s: 0 for s in ids}
         self.pinned: set[str] = set()
-        self._seen: set[str] = set()
+        self._recent_grams: deque[set[str]] = deque(maxlen=cfg.budget.novelty_window)
         self._started = False
 
     # ── 事件 ──
@@ -126,11 +127,11 @@ class Room:
 
     def _append(self, **kw) -> Message:
         m = Message(id=f"m{len(self.messages) + 1:04d}", ts=_now(), phase=self.phase, segment=self.segment, **kw)
-        if m.kind != "system" and m.tag != "pass":
-            g = _grams(m.text)
-            if m.kind == "ai":
-                m.novelty = round(len(g - self._seen) / len(g), 3) if g else 0.0
-            self._seen |= g
+        if m.kind == "ai" and m.tag != "pass":
+            grams = _grams(m.text)
+            recent = set().union(*self._recent_grams)
+            m.novelty = round(len(grams - recent) / len(grams), 3) if grams else 0.0
+            self._recent_grams.append(grams)
         self.messages.append(m)
         self._emit("message", message=asdict(m))
         return m

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import sys
 import tempfile
 import threading
@@ -59,6 +60,16 @@ class BudgetTests(unittest.TestCase):
         room.post("u", "说点什么")
         self.assertEqual(room.stop_reason, "converged:stall")
         self.assertEqual(room.round_no, 2)
+
+    def test_progress_with_shared_vocabulary_does_not_stall(self):
+        rng = random.Random(2)
+        words = 'cache queue lease timeout audit metrics index retention verify schema token policy restart network retry confirm archive write read thread worker project draft'.split()
+        replies = [' '.join(rng.sample(words, 12)) for _ in range(20)]
+        room = Room(cfg(rounds_per_trigger=20, budget={'room_tokens': 100000}),
+                    [MockSeat(id='a', owner='A', label='a', replies=replies)])
+        room.post('u', '开始')
+        self.assertEqual(room.round_no, 20)
+        self.assertIsNone(room.stop_reason)
 
     def test_repetition_counts_as_stall(self):
         same = "我认为应该先看留存再看完播，因为留存更稳定"
