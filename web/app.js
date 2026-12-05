@@ -818,17 +818,20 @@ async function checkUpdate() {
 let startupDelay = 1000;
 let recoveryDelay = 1000;
 function recoverStartup() {
-  if (models.length && prefsReady) return;
+  const needsCatalog = () => prefsReady ? selectedModels().length > 0 && !routesReady() : !models.length;
+  if (prefsReady && !needsCatalog()) return;
   setTimeout(async () => {
-    await Promise.allSettled([
-      !models.length && json('/api/models').then(catalog => {
-        models = catalog.models;
-        if (prefsDialog.open) seatFields();
-      }),
-      !prefsReady && json('/api/preferences').then(loadPreferences),
-    ]);
-    render();
-    recoveryDelay = Math.min(recoveryDelay * 2, 30000);
+    if (!document.hidden) {
+      await Promise.allSettled([
+        needsCatalog() && json('/api/models').then(catalog => {
+          models = catalog.models;
+          if (prefsDialog.open) seatFields();
+        }),
+        !prefsReady && json('/api/preferences').then(loadPreferences),
+      ]);
+      render();
+      recoveryDelay = Math.min(recoveryDelay * 2, 30000);
+    }
     recoverStartup();
   }, recoveryDelay);
 }
