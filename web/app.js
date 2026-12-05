@@ -52,12 +52,14 @@ const roomPath = () => `/api/rooms/${encodeURIComponent(selected)}`;
 const chatDrafts = new Map();
 const draftWrites = new Map();
 const draftReceipts = new Map();
+const restoredDrafts = new Set();
 let chatDraftTimer;
 let draftDirty = false;
 const chatDraftKey = () => selected ? `chat:${selected}` : preferences.temporaryChats === true ? 'temporary:new' : 'chat:new';
 
 function saveChatDraft(key, draft, clientId = null) {
   chatDrafts.set(key, draft);
+  if (!draft || clientId) restoredDrafts.delete(key);
   if (clientId) draftReceipts.set(key, clientId);
   else draftReceipts.delete(key);
   if (key === 'temporary:new') return Promise.resolve(true);
@@ -90,6 +92,7 @@ async function restoreChatDraft() {
     const {text: saved, client_id: clientId} = await json(`/api/drafts?key=${encodeURIComponent(key)}`);
     if (!chatDrafts.has(key)) {
       chatDrafts.set(key, saved);
+      if (saved) restoredDrafts.add(key);
       if (clientId) draftReceipts.set(key, clientId);
     }
     if (chatDraftKey() === key && !draftDirty && !input.value) {
@@ -655,6 +658,7 @@ async function openRoom(id) {
 }
 $('new-chat').onclick = () => { if (!sending) { select(''); input.focus(); } };
 input.oninput = () => {
+  restoredDrafts.delete(chatDraftKey());
   draftDirty = true;
   clearTimeout(chatDraftTimer);
   if (ready) chatDraftTimer = setTimeout(flushChatDraft, 250);
@@ -728,7 +732,7 @@ $('composer').onsubmit = async event => {
         const key = chatDraftKey();
         const savedId = chatDrafts.get(key) === draft ? draftReceipts.get(key) : null;
         const last = room.messages?.findLast(m => m.kind === 'human' || m.kind === 'user');
-        if (!savedId && last?.text === message && !window.confirm(ui.language === 'en'
+        if (restoredDrafts.has(key) && !savedId && last?.text === message && !window.confirm(ui.language === 'en'
           ? 'The last message is identical. Send it again?' : '上一条消息内容相同。仍要发送吗？')) return;
         pendingPost = {id:selected, draft, key:savedId || crypto.randomUUID().replaceAll('-', '')};
       }

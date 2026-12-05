@@ -68,5 +68,32 @@ async def main(case, language='zh'):
     print(f'PASS {case.__name__} ({language})')
 
 
+async def duplicate_text(page, gateway, language):
+    text = '继续'
+    await submit(page, text, 2)
+    dialogs = []
+
+    async def dismiss(dialog):
+        dialogs.append(dialog.message)
+        await dialog.dismiss()
+
+    page.on('dialog', dismiss)
+    await submit(page, text, 3)
+    assert not dialogs and gateway.call_count == 3, dialogs
+
+    # Store a legacy receipt-less draft through the real draft API.
+    room = await page.evaluate('selected')
+    response = await page.evaluate('data => fetch("/api/drafts", {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(data)}).then(r => r.ok)', dict(key='chat:' + room, text=text, files=[]))
+    assert response
+    await page.reload()
+    await page.get_by_role('button', name='Draft send fixture', exact=True).click()
+    await expect(page.locator('#message')).to_have_value(text)
+    await page.locator('#send').click()
+    await expect(page.locator('#send')).to_be_enabled()
+    assert len(dialogs) == 1 and '内容相同' in dialogs[0], dialogs
+    assert gateway.call_count == 3
+
+
 if __name__ == '__main__':
-    asyncio.run(main(storage_failure, sys.argv[1] if len(sys.argv) > 1 else 'zh'))
+    case = sys.argv[1] if len(sys.argv) > 1 else 'zh'
+    asyncio.run(main(duplicate_text) if case == 'duplicate' else main(storage_failure, case))
