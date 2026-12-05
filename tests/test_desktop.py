@@ -5,12 +5,33 @@ import unittest
 import urllib.request
 from pathlib import Path
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from aiohttp import ClientSession, CookieJar
 
-from server.desktop import Server, main
+from server.desktop import Server, _verify_preview_window, main
 
 
 class DesktopServerTests(unittest.TestCase):
+    def test_preview_smoke_closes_window_without_passing_an_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'smoke.log'
+            window = Mock()
+            window.run_js.side_effect = ['ready', None, 'failed']
+            logger = 'pywebview'
+            with self.assertLogs(logger, level='ERROR'):
+                _verify_preview_window(window, log)
+            window.destroy.assert_called_once_with()
+            self.assertFalse(log.with_name('desktop-ready').exists())
+
+    def test_verified_preview_writes_marker_and_closes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'smoke.log'
+            window = Mock()
+            window.run_js.side_effect = ['ready', None, 'passed']
+            _verify_preview_window(window, log)
+            window.destroy.assert_called_once_with()
+            self.assertEqual(log.with_name('desktop-ready').read_text(), 'ready')
+
     def test_corrupt_database_reports_recovery_guidance(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'rooms.sqlite3'
@@ -51,6 +72,43 @@ class DesktopServerTests(unittest.TestCase):
             third = Server(Path(directory))
             self.assertTrue(third.start())
             third.stop()
+
+
+class DesktopPreviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_preview_can_select_a_directory_but_cannot_write(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            project = root / 'project'
+            project.mkdir()
+            (project / 'sample.txt').write_text('Sample', encoding='utf-8')
+            server = Server(root / 'data', read_only=True)
+            self.assertTrue(server.start(), server.error)
+            try:
+                origin = server.url.split('/#', 1)[0]
+                async with ClientSession(cookie_jar=CookieJar(unsafe=True), headers={'Origin': origin}) as client:
+                    async with client.post(origin + '/api/work/pick', json={}) as response:
+                        self.assertEqual(response.status, 401)
+                    async with client.post(origin + '/api/session', json={'token': server.token}) as response:
+                        self.assertEqual(response.status, 200)
+                    with patch('server.work_picker.pick_directory', return_value=str(project)):
+                        async with client.post(origin + '/api/work/pick', json={}) as response:
+                            self.assertEqual(response.status, 200, await response.text())
+                            work = await response.json()
+                    self.assertTrue(work['read_only'])
+                    self.assertFalse(work.get('browser_preview', False))
+                    self.assertEqual(work['workspace']['name'], 'project')
+                    async with client.get(origin + '/api/work/read', params={'path': 'sample.txt'}) as response:
+                        self.assertEqual((await response.json())['text'], 'Sample')
+                    payload = dict(workspace_id=work['workspace']['id'], client_id='desktop-preview-test',
+                                   models=['codex/gpt-test'], task='Read.', files=[], permission='confirm_write')
+                    async with client.post(origin + '/api/work/run', json=payload) as response:
+                        self.assertEqual(response.status, 403, await response.text())
+                    async with client.post(origin + '/api/work/apply', json={
+                        'workspace_id': work['workspace']['id'], 'job_id': 'fake', 'change_id': 'fake',
+                    }) as response:
+                        self.assertEqual(response.status, 403, await response.text())
+            finally:
+                server.stop()
 
 
 if __name__ == '__main__':

@@ -77,12 +77,13 @@ def parse_reply(raw, *, read_only=False):
 
 
 class WorkMode:
-    def __init__(self, service, local_seat, catalog, problem, *, browser_preview=False):
+    def __init__(self, service, local_seat, catalog, problem, *, browser_preview=False, read_only=False):
         self.service = service
         self.local_seat = local_seat
         self.catalog = catalog
         self.problem = problem
         self.browser_preview = browser_preview
+        self.read_only = read_only or browser_preview
         self.lock = asyncio.Lock()
         self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix='work-seat')
         self.workspace = self.files = self.job = self.runner = None
@@ -102,6 +103,8 @@ class WorkMode:
         status = dict(workspace=self.workspace, job=self.job_response(self.job) if self.job else None)
         if self.browser_preview:
             status['browser_preview'] = True
+        if self.read_only:
+            status['read_only'] = True
         return status
 
     def job_response(self, job):
@@ -208,11 +211,11 @@ class WorkMode:
             self.idle()
             task, models, paths = data['task'], data['models'], data['files']
             include_file_list = data.get('include_file_list', False)
-            permission = data.get('permission', READ_ONLY if self.browser_preview else CONFIRM_WRITE)
+            permission = data.get('permission', READ_ONLY if self.read_only else CONFIRM_WRITE)
             if permission not in (READ_ONLY, CONFIRM_WRITE):
                 raise self.problem(400, '工作权限无效。')
-            if self.browser_preview and permission != READ_ONLY:
-                raise self.problem(403, '浏览器预览版的工作目录为只读。')
+            if self.read_only and permission != READ_ONLY:
+                raise self.problem(403, '此预览版的工作目录为只读。')
             if (type(include_file_list) is not bool or not isinstance(task, str) or not task.strip() or len(task) > 8000 or '\x00' in task
                     or not isinstance(models, list) or not 1 <= len(models) <= 3
                     or any(not isinstance(m, str) for m in models) or len(set(models)) != len(models)
@@ -562,8 +565,8 @@ class WorkMode:
 
     async def apply(self, data):
         async with self.lock:
-            if self.browser_preview:
-                raise self.problem(403, '浏览器预览版的工作目录为只读。')
+            if self.read_only:
+                raise self.problem(403, '此预览版的工作目录为只读。')
             self.selected(data['workspace_id'])
             job = self.job
             if job is None:
@@ -599,8 +602,8 @@ class WorkMode:
 
 
 def register(app, service, object_body, problem, local_seat, catalog, *,
-             browser_preview=False, startup_workspace=None):
-    mode = WorkMode(service, local_seat, catalog, problem, browser_preview=browser_preview)
+             browser_preview=False, read_only=False, startup_workspace=None):
+    mode = WorkMode(service, local_seat, catalog, problem, browser_preview=browser_preview, read_only=read_only)
     app.on_shutdown.append(mode.close)
 
     if startup_workspace is not None:

@@ -20,11 +20,11 @@ jobs:
     name: Linux ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     # Build and smoke on Debian 12 (glibc 2.36) on each native architecture.
-    container: python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+    container: &linux-container python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &linux-matrix
         include:
           - runner: ubuntu-24.04
             arch: x64
@@ -79,7 +79,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
+      matrix: &macos-matrix
         include:
           - runner: macos-15-intel
             arch: x64
@@ -89,7 +89,8 @@ jobs:
       TARGET: macos-${{ matrix.arch }}
     steps:
       - *checkout
-      - name: Set up native Python 3.13
+      - &macos-python
+        name: Set up native Python 3.13
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.13'
@@ -97,6 +98,79 @@ jobs:
       - *build
       - *smoke
       - *upload
+
+  macos-desktop:
+    if: ${{ !inputs.windows_only }}
+    name: macOS ${{ matrix.arch }} desktop preview
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: *macos-matrix
+    env:
+      TARGET: macos-${{ matrix.arch }}
+    steps:
+      - *checkout
+      - *macos-python
+      - name: Build desktop app bundle
+        shell: bash
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install . pyinstaller pywebview==6.2.1
+          .venv/bin/python -I scripts/build_browser.py dist --desktop
+      - &desktop-smoke
+        name: Smoke-test the native desktop archive
+        id: smoke
+        shell: bash
+        run: |
+          shopt -s nullglob
+          archives=(dist/weaver-*-"$TARGET"-desktop.tar.gz)
+          if (( ${#archives[@]} != 1 )); then
+            printf 'Expected one %s desktop archive in dist, found %d.\n' "$TARGET" "${#archives[@]}" >&2
+            exit 1
+          fi
+          smoke=(python scripts/smoke_desktop.py "${archives[0]}")
+          if [[ "$TARGET" == linux-* ]]; then
+            smoke=(xvfb-run -a "${smoke[@]}")
+          fi
+          "${smoke[@]}"
+          printf 'archive=%s\n' "${archives[0]}" >> "$GITHUB_OUTPUT"
+      - &desktop-upload
+        name: Upload tested desktop preview candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: weaver-${{ env.TARGET }}-desktop
+          path: ${{ steps.smoke.outputs.archive }}
+          if-no-files-found: error
+          compression-level: 0
+
+  linux-desktop:
+    if: ${{ !inputs.windows_only }}
+    name: Linux ${{ matrix.arch }} desktop preview
+    runs-on: ${{ matrix.runner }}
+    container: *linux-container
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: *linux-matrix
+    env:
+      TARGET: linux-${{ matrix.arch }}
+    steps:
+      - name: Install build tools and system GTK and WebKitGTK
+        shell: bash
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends binutils git python3-venv libpython3.11 \
+            python3-gi gir1.2-gtk-3.0 gir1.2-webkit2-4.1 xvfb xauth fonts-dejavu-core
+      - *checkout
+      - name: Build desktop bundle against the system Python ABI
+        shell: bash
+        run: |
+          /usr/bin/python3 -m venv .venv
+          .venv/bin/python -m pip install . pyinstaller pywebview==6.2.1
+          .venv/bin/python -I scripts/build_browser.py dist --desktop
+      - *desktop-smoke
+      - *desktop-upload
 
   windows-arm64:
     name: Windows ARM64 desktop

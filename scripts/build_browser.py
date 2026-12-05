@@ -1,8 +1,11 @@
-"""Build a native Linux or macOS browser-edition package in an isolated venv.
+"""Build a native Linux or macOS Weaver package in an isolated venv.
 
 Install `pip install . pyinstaller` in the venv before invoking with `python -I`.
 Build and smoke-test on the target OS and architecture. On Linux, use an older
 supported glibc distribution with binutils installed for wider compatibility.
+For either desktop preview, also install `pywebview==6.2.1`. For Linux desktop,
+use Debian 12's /usr/bin/python3 and install the distro's python3-gi, GTK 3 and
+WebKitGTK 4.1 introspection packages.
 """
 import argparse
 import importlib.metadata
@@ -17,6 +20,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SYSTEM_GI = Path('/usr/lib/python3/dist-packages')
 
 
 def copy_notices(app):
@@ -41,6 +45,7 @@ def copy_notices(app):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--desktop', action='store_true', help='build a native desktop preview')
     args = parser.parse_args()
     system = {'linux': 'linux', 'darwin': 'macos'}.get(sys.platform)
     architecture = {'x86_64': 'x64', 'aarch64': 'arm64', 'arm64': 'arm64'}.get(platform.machine().lower())
@@ -49,44 +54,74 @@ def main():
     if (not sys.flags.isolated or sys.prefix == sys.base_prefix or
             'include-system-site-packages = true' in Path(sys.prefix, 'pyvenv.cfg').read_text().lower()):
         parser.error('Run with python -I in a venv without system site packages.')
+    linux_desktop = args.desktop and system == 'linux'
+    macos_desktop = args.desktop and system == 'macos'
+    if linux_desktop:
+        suffix = sysconfig.get_config_var('EXT_SUFFIX')
+        if not (SYSTEM_GI / 'gi' / f'_gi{suffix}').is_file():
+            parser.error('Install Debian 12 python3-gi and build with a venv created by /usr/bin/python3.')
     sys.path.insert(0, str(ROOT))
     from agent_roundtable import __version__
 
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    archive = output / f'weaver-{__version__}-{system}-{architecture}-browser.tar.gz'
+    edition = 'desktop' if args.desktop else 'browser'
+    archive = output / f'weaver-{__version__}-{system}-{architecture}-{edition}.tar.gz'
     if archive.exists():
         parser.error(f'Output already exists: {archive.name}')
     with tempfile.TemporaryDirectory() as scratch:
         tmp = Path(scratch)
-        entry = tmp / 'weaver_browser.py'
+        name = 'weaver-desktop' if args.desktop else 'weaver'
+        entry = tmp / f'weaver_{edition}.py'
+        if args.desktop:
+            startup = '    from server.desktop import main\n    raise SystemExit(main())\n'
+            if linux_desktop:
+                # The distro owns PyGObject and its native dependencies. Import only at runtime.
+                startup = f'    import sys\n    sys.path.append({SYSTEM_GI.as_posix()!r})\n' + startup
+        else:
+            startup = ('    import sys\n'
+                       '    from server.__main__ import main\n'
+                       '    raise SystemExit(main(["local", *sys.argv[1:]]))\n')
         entry.write_text('if __name__ == "__main__":\n'
                          '    from multiprocessing import freeze_support\n'
-                         '    freeze_support()\n'
-                         '    import sys\n'
-                         '    from server.__main__ import main\n'
-                         '    raise SystemExit(main(["local", *sys.argv[1:]]))\n', encoding='utf-8')
+                         '    freeze_support()\n' + startup, encoding='utf-8')
+        options = ['--exclude-module', 'webview']
+        if macos_desktop:
+            options = ['--windowed', '--osx-bundle-identifier', 'io.github.stitchkx.weaver',
+                       '--icon', str(ROOT / 'web' / 'weaver.ico'),
+                       '--hidden-import', 'webview.platforms.cocoa']
+        elif linux_desktop:
+            options = ['--hidden-import', 'webview.platforms.gtk', '--exclude-module', 'gi']
         subprocess.run([
             sys.executable, '-I', '-m', 'PyInstaller.utils.cliutils.makespec', '--onedir',
-            '--name', 'weaver', '--paths', str(ROOT), '--specpath', str(tmp),
+            '--name', name, '--paths', str(ROOT), '--specpath', str(tmp),
             '--add-data', f'{ROOT / "web"}:web', '--add-data', f'{ROOT / "server" / "CHATGPT-LOCAL.md"}:server',
             '--collect-data', 'pptx', '--copy-metadata', 'python-pptx',
-            '--exclude-module', 'webview', '--exclude-module', 'tkinter', str(entry),
+            '--exclude-module', 'tkinter', *options, str(entry),
         ], check=True, cwd=ROOT)
-        spec = tmp / 'weaver.spec'
+        spec = tmp / f'{name}.spec'
         if system == 'linux':
             # Keep distro libraries under the distribution's package management.
-            content = spec.read_text(encoding='utf-8')
             boundary = '\npyz = PYZ('
-            if content.count(boundary) != 1:
-                raise RuntimeError('PyInstaller spec template changed.')
-            spec.write_text(content.replace(boundary, '\na.exclude_system_libraries()\n' + boundary), encoding='utf-8')
+            replace_spec(spec, boundary, '\na.exclude_system_libraries()\n' + boundary)
+        elif macos_desktop:
+            replace_spec(spec, "    name='weaver-desktop.app',\n",
+                         f"    name='Weaver.app',\n    version={__version__!r},\n"
+                         "    info_plist={'CFBundleName': 'Weaver', 'CFBundleDisplayName': 'Weaver',\n"
+                         f"                'CFBundleVersion': {__version__!r},\n"
+                         "                'NSAppTransportSecurity': {'NSAllowsLocalNetworking': True}},\n")
         subprocess.run([sys.executable, '-I', '-m', 'PyInstaller', '--noconfirm', '--clean',
                         '--distpath', str(tmp / 'dist'), '--workpath', str(tmp / 'build'), str(spec)],
                        check=True, cwd=ROOT)
-        app = tmp / 'dist' / 'weaver'
+        app = tmp / 'dist' / name
+        if macos_desktop:
+            # Keep notices beside the app so its ad-hoc signature covers the final bundle.
+            app = tmp / 'Weaver'
+            app.mkdir()
+            (tmp / 'dist' / 'Weaver.app').rename(app / 'Weaver.app')
         copy_notices(app)
-        shutil.copyfile(ROOT / 'docs' / 'BROWSER-EDITION.md', app / 'README.md')
+        readme = 'DESKTOP-PREVIEW.md' if args.desktop else 'BROWSER-EDITION.md'
+        shutil.copyfile(ROOT / 'docs' / readme, app / 'README.md')
         with tempfile.NamedTemporaryFile(dir=output, delete=False) as stream:
             archive_tmp = Path(stream.name)
         try:
@@ -98,8 +133,16 @@ def main():
     print(archive)
 
 
+def replace_spec(spec, boundary, replacement):
+    content = spec.read_text(encoding='utf-8')
+    if content.count(boundary) != 1:
+        raise RuntimeError('PyInstaller spec template changed.')
+    spec.write_text(content.replace(boundary, replacement), encoding='utf-8')
+
+
 def public_entry(entry):
-    if '__pycache__' in Path(entry.name).parts or entry.name.endswith('.pyc'):
+    parts = Path(entry.name).parts
+    if 'Weaver.app' not in parts and ('__pycache__' in parts or entry.name.endswith('.pyc')):
         return None
     entry.uid = entry.gid = 0
     entry.uname = entry.gname = ''

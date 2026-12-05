@@ -624,7 +624,7 @@ def markdown(room: dict) -> str:
 
 
 def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
-               browser_preview=False, startup_workspace=None) -> web.Application:
+               browser_preview=False, read_only=False, startup_workspace=None) -> web.Application:
     origin = f'http://{authority}'
     port = authority.rpartition(':')[2]
     cookie_name = f'{COOKIE}_{port}'
@@ -926,7 +926,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
     register_work_mode(app, lambda: service, object_body, Problem,
                        lambda fields, direct, providers: local_seat(fields, direct, providers, service.magpie),
                        lambda: service.gateway_catalog(), browser_preview=browser_preview,
-                       startup_workspace=startup_workspace)
+                       read_only=read_only, startup_workspace=startup_workspace)
     register_preferences(app, data_dir)
     drafts = register_drafts(app, data_dir, lambda: service.store, object_body, Problem)
     register_chatgpt(app, lambda: service.providers.chatgpt)

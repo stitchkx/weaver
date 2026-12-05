@@ -134,7 +134,7 @@
     '未找到此工作项目。': 'This work project could not be found.',
     '未找到此工作对话。': 'This work conversation could not be found.',
     '工作目录已变更或无法访问。请重新选择目录。': 'The working folder changed or is unavailable. Select it again.',
-    '浏览器预览版的工作目录为只读。': 'The working folder is read only in the browser preview.',
+    '此预览版的工作目录为只读。': 'The workspace is read only in this preview.',
     '任务、模型或文件选择无效。': 'The task, models, or selected files are invalid.',
     '此对话已达长度上限。请新建工作对话，原对话可从历史中查看。': 'This conversation reached its length limit. Start a new work chat. The original chat remains in your history.',
     '请选择当前已开放的模型路由。': 'Choose available models.',
@@ -164,7 +164,7 @@
   };
   const READ_ONLY = 'read_only', CONFIRM_WRITE = 'confirm_write';
   let workspace = null, job = null, routes = [], catalogUnavailable = false;
-  let permission = CONFIRM_WRITE, defaultProjectId = null, browserPreview = false;
+  let permission = CONFIRM_WRITE, defaultProjectId = null, browserPreview = false, readOnlyPreview = false;
   let busy = false, timer, pollVersion = 0, previewVersion = 0;
   let lastSubmission = null;
   const files = new Set(), participants = new Set(), picks = new Map();
@@ -404,14 +404,14 @@
     $('work-browse').disabled ||= browserPreview;
     const staged = document.querySelector(pendingChangeSelector);
     const permissionLocked = active() || questionPending();
-    const currentPermission = browserPreview ? READ_ONLY : permissionLocked ? job.permission ?? CONFIRM_WRITE : permission;
+    const currentPermission = readOnlyPreview ? READ_ONLY : permissionLocked ? job.permission ?? CONFIRM_WRITE : permission;
     const approval = $('work-approval');
     approval.textContent = uiText(currentPermission === READ_ONLY ? '只读' : staged ? '待确认写入' : '确认写入');
     approval.title = currentPermission === READ_ONLY && staged ? uiText('只读 · 有待确认改动') : approval.textContent;
     for (const [id, choice] of [['work-permission-read-only',READ_ONLY],['work-permission-confirm',CONFIRM_WRITE]]) {
       const button = $(id);
       if (button) {
-        button.disabled = busy || permissionLocked || browserPreview && choice === CONFIRM_WRITE;
+        button.disabled = busy || permissionLocked || readOnlyPreview && choice === CONFIRM_WRITE;
         button.setAttribute('aria-pressed',String(choice === currentPermission));
       }
     }
@@ -584,7 +584,8 @@
     workspace = status.workspace;
     selectDraft(draftKey(workspace,status.job));
     browserPreview = status.browser_preview === true;
-    if (browserPreview) permission = READ_ONLY;
+    readOnlyPreview = status.read_only === true || browserPreview;
+    if (readOnlyPreview) permission = READ_ONLY;
     showFolder();
     $('work-local-search').hidden = !workspace;
     if (changed) {
