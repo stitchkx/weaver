@@ -791,7 +791,9 @@ async function checkUpdate() {
     $('update-link').href = update.url; $('update-dialog').showModal(); shownVersions.add(update.version);
   } catch { /* Release lookup is independent of local chat. */ }
 }
+let startupDelay = 1000;
 async function start() {
+  if (ready) return;
   appearance(); renderConnection(); render();
   try {
     const hash = new URLSearchParams(location.hash.slice(1));
@@ -810,12 +812,18 @@ async function start() {
     ready = true;
     if (draftDirty) void flushChatDraft();
     else void restoreChatDraft();
-    render(); connect();
-    await window.roundtableArtifacts?.follow(location.hash);
+    notice(); render(); connect();
+    void window.roundtableArtifacts?.follow(location.hash);
     setInterval(() => { if (!document.hidden && (connectionState !== 'online' || room?.thinking)) refresh(); }, 2000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
     void checkUpdate(); setInterval(checkUpdate, 3600000);
-  } catch (error) { connectionState = 'failed'; renderConnection(); notice(error.message); }
+  } catch (error) {
+    connectionState = 'failed'; renderConnection(); notice(error.message);
+    if (!ready) {
+      setTimeout(start, startupDelay);
+      startupDelay = Math.min(startupDelay * 2, 30000);
+    }
+  }
 }
 window.addEventListener('weaver:languagechange', () => {
   appearance(); renderConnection(); renderPreferenceStatus(); renderDiscussionCommands(); renderEmojiPalette();
