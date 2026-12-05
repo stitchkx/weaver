@@ -51,6 +51,7 @@
     } catch (error) { weatherStatus.textContent = t(error.message); }
     finally { submit.disabled = false; }
   };
+  const previewButtons = new Map();
   function renderResults(job) {
     const host = $('work-deliverables');
     const turns = job ? [...(job.turns || []), job] : [];
@@ -62,8 +63,8 @@
     resultKey = key;
     host.replaceChildren();
     host.hidden = !results.length;
+    previewButtons.clear();
     if (!results.length) return;
-    const previewButtons = new Map();
     host.append(element('h3', tr('交付文件', 'Delivered files')));
     for (const [turnId, change, turn] of results) {
       const path = `/api/work/results/${encodeURIComponent(turnId)}/${encodeURIComponent(change.id)}?${new URLSearchParams({workspace_id:job.workspace_id})}`;
@@ -81,6 +82,7 @@
         content.textContent = tr('正在读取…', 'Loading…');
         const replacement = $('work-result-replacement');
         replacement.hidden = true;
+        replacement.disabled = false;
         replacement.onclick = null;
         replacement.textContent = tr('查看替代交付', 'Show replacement delivery');
         resultDialog.showModal();
@@ -94,9 +96,23 @@
             content.textContent = t(saved.error || '无法预览文件。');
             const target = saved.superseded_by;
             if (saved.code === 'delivery_superseded' && target) {
-              replacement.onclick = () => {
-                const button = previewButtons.get(`${target.job_id}/${target.change_id}`);
-                if (!button?.isConnected) return;
+              replacement.onclick = async () => {
+                const key = `${target.job_id}/${target.change_id}`;
+                const current = () => version === previewVersion && resultDialog.open;
+                if (!previewButtons.get(key)?.isConnected) {
+                  replacement.disabled = true;
+                  try {
+                    const state = await json('/api/work/status');
+                    if (current()) document.dispatchEvent(new CustomEvent('work:replacement-status', {detail:state}));
+                  } catch { /* Show a manual refresh hint below. */ }
+                  if (!current()) return;
+                  replacement.disabled = false;
+                }
+                const button = previewButtons.get(key);
+                if (!button?.isConnected) {
+                  content.textContent = tr('请刷新后查看替代交付。', 'Refresh to view the replacement delivery.');
+                  return;
+                }
                 resultDialog.close();
                 button.focus();
               };

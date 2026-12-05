@@ -57,7 +57,8 @@ async def work_fixture(second_model_failures=0, propose_change=False, second_mod
                 await runner.setup()
                 try:
                     await web.SockSite(runner, sock).start()
-                    page = await browser.new_page()
+                    context = await browser.new_context()
+                    page = await context.new_page()
                     page.set_default_timeout(5000)
                     errors = []
                     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -354,13 +355,20 @@ async def english_work():
         print('PASS: Work composer, file search and selection, proposal, discussion, and diff controls switch languages in place')
 
 
-async def delivery_versions():
+async def delivery_versions(stale_tab=False):
     async with work_fixture(propose_change=True) as (page, models, _, _):
         page.on('dialog', lambda dialog: dialog.accept())
         await page.locator('#work-members').click()
         await page.locator(f'#work-routes input[value="{models[0]}"]').check()
         await page.keyboard.press('Escape')
+        stale = None
+        language = 'zh-CN' if stale_tab == 'zh' else 'en'
         for task in ('First delivery', 'Second delivery'):
+            if task == 'Second delivery' and stale_tab:
+                stale = await page.context.new_page()
+                await stale.goto(page.url)
+                await stale.locator('#mode-work').click()
+                await expect(stale.locator('.work-deliverable')).to_have_count(1)
             if task == 'Second delivery':
                 await page.locator('#work-attach').click()
                 await page.locator('#work-files input[value="proposal.md"]').check()
@@ -377,12 +385,24 @@ async def delivery_versions():
         await expect(rows).to_have_count(2)
         await expect(rows.first).to_contain_text('第 2 次任务')
         await expect(rows.last).to_contain_text('第 1 次任务')
-        await page.locator('#ui-language').select_option('en', force=True)
-        await expect(rows.last).to_contain_text('Task 1')
-        await rows.last.get_by_role('button', name=re.compile('Preview')).click()
-        await expect(page.locator('#work-result-preview-text')).to_have_text('A later delivery replaced this file.')
-        await page.get_by_role('button', name='Show replacement delivery').click()
-        await expect(rows.first.get_by_role('button', name=re.compile('Preview'))).to_be_focused()
+        if stale:
+            page = stale
+            rows = page.locator('.work-deliverable')
+            await expect(rows).to_have_count(1)
+        await page.locator('#ui-language').select_option(language, force=True)
+        await expect(rows.last).to_contain_text('Task 1' if language == 'en' else '第 1 次任务')
+        preview = re.compile('Preview' if language == 'en' else '预览')
+        await rows.last.get_by_role('button', name=preview).click()
+        content = page.locator('#work-result-preview-text')
+        await expect(content).to_have_text('A later delivery replaced this file.' if language == 'en' else '文件已被后续交付覆盖。')
+        if stale_tab in {'en', 'zh'}:
+            await page.route('**/api/work/status', lambda route: route.abort('connectionreset'))
+        await page.get_by_role('button', name='Show replacement delivery' if language == 'en' else '查看替代交付').click()
+        if stale_tab in {'en', 'zh'}:
+            await expect(content).to_have_text('Refresh to view the replacement delivery.' if language == 'en' else '请刷新后查看替代交付。')
+        else:
+            await expect(rows).to_have_count(2)
+            await expect(rows.first.get_by_role('button', name=preview)).to_be_focused()
         print('PASS: same-name deliveries show their turns and older previews explain replacement')
 
 
@@ -556,7 +576,10 @@ async def main():
               'shortcut': send_shortcut, 'retry': manual_retry, 'retry-network': retry_after_lost_response,
               'english': english_work, 'english-provider': english_provider_failure,
               'delivery-versions': delivery_versions, 'cross-thread-delivery': cross_thread_delivery, 'mixed-batch': mixed_batch_results, 'lost-batch': lost_batch_response, 'batch-status-failed': batch_with_failed_status,
-              'localized-write-errors': localized_write_errors}
+              'localized-write-errors': localized_write_errors,
+              'stale-delivery': lambda: delivery_versions(True),
+              'stale-delivery-en': lambda: delivery_versions('en'),
+              'stale-delivery-zh': lambda: delivery_versions('zh')}
     for name in sys.argv[1:] or checks:
         await checks[name]()
 

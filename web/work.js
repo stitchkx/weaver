@@ -928,6 +928,12 @@
   $('work-view').addEventListener('keydown',event => {
     if (event.key === 'Escape' && $('work-view').classList.contains('work-sidebar-open')) sidebar(false,$('work-sidebar-toggle'));
   });
+  document.addEventListener('work:replacement-status', ({detail:state}) => {
+    if (!busy && workspace && job && state.workspace?.id === workspace.id && threadId(state.job) === threadId(job)) {
+      showJob(state.job);
+      poll();
+    }
+  });
   $('work-refresh').onclick = () => action(sync);
   $('preferences').addEventListener('close',() => { if (visible()) void action(sync); });
   $('work-pick').onclick = () => action(async () => {
