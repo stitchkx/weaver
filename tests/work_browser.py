@@ -26,7 +26,7 @@ async def work_fixture(second_model_failures=0, propose_change=False, second_mod
     def gateway(method, path, payload):
         context = json.loads(payload['messages'][1]['content'])
         calls.append((payload['model'], context))
-        changes = [{'path': 'proposal.md', 'text': 'Proposed text'}] if propose_change else []
+        changes = [{'path': 'proposal.md', 'text': context['task']}] if propose_change else []
         output = json.dumps(dict(summary='Fixture proposal', changes=changes))
         if payload['model'] == models[1] and sum(model == models[1] for model, _ in calls) <= second_model_failures:
             if second_model_error is not None:
@@ -353,10 +353,41 @@ async def english_work():
         print('PASS: Work composer, file search and selection, proposal, discussion, and diff controls switch languages in place')
 
 
+async def delivery_versions():
+    async with work_fixture(propose_change=True) as (page, models, _, _):
+        page.on('dialog', lambda dialog: dialog.accept())
+        await page.locator('#work-members').click()
+        await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+        await page.keyboard.press('Escape')
+        for task in ('First delivery', 'Second delivery'):
+            if task == 'Second delivery':
+                await page.locator('#work-attach').click()
+                await page.locator('#work-files input[value="proposal.md"]').check()
+                await page.keyboard.press('Escape')
+            await page.locator('#work-task').fill(task)
+            await page.locator('#work-run').click()
+            await expect(page.locator('#work-job-task')).to_have_text(task)
+            await expect(page.locator('#work-progress')).to_contain_text('已完成')
+            await page.locator('#work-changes input').check()
+            await page.locator('#work-apply').click()
+            await expect(page.locator('#work-message')).to_contain_text('已将 1 项改动写入')
+
+        rows = page.locator('.work-deliverable')
+        await expect(rows).to_have_count(2)
+        await expect(rows.first).to_contain_text('第 2 轮')
+        await expect(rows.last).to_contain_text('第 1 轮')
+        await page.locator('#ui-language').select_option('en', force=True)
+        await expect(rows.last).to_contain_text('Turn 1')
+        await rows.last.get_by_role('button', name=re.compile('Preview')).click()
+        await expect(page.locator('#work-result-preview-text')).to_have_text('A later delivery replaced this file.')
+        print('PASS: same-name deliveries show their turns and older previews explain replacement')
+
+
 async def main():
     checks = {'scope': directory_sharing, 'draft': draft_restoration, 'draft-reload': draft_reload_during_restore,
               'shortcut': send_shortcut, 'retry': manual_retry, 'retry-network': retry_after_lost_response,
-              'english': english_work, 'english-provider': english_provider_failure}
+              'english': english_work, 'english-provider': english_provider_failure,
+              'delivery-versions': delivery_versions}
     for name in sys.argv[1:] or checks:
         await checks[name]()
 
