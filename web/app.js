@@ -75,6 +75,15 @@ function saveChatDraft(key, draft, clientId = null) {
   }).finally(() => { if (draftWrites.get(key) === result) draftWrites.delete(key); });
 }
 
+async function waitForDraftWrite(write, deadline) {
+  let timer;
+  try {
+    return await Promise.race([write, new Promise(resolve => {
+      timer = setTimeout(() => resolve(false), Math.max(0, deadline - performance.now()));
+    })]);
+  } finally { clearTimeout(timer); }
+}
+
 function flushChatDraft() {
   clearTimeout(chatDraftTimer);
   if (!draftDirty) return Promise.resolve();
@@ -709,6 +718,7 @@ $('composer').onsubmit = async event => {
   void flushChatDraft();
   sending = true; revision++; notice(); render();
   try {
+    let draftDeadline;
     if (!selected) {
       const topic = Array.from(message).slice(0, 4000).join('');
       const seats = defaults.map((_, index) => ({index, model: profile(index).model})).filter(seat => seat.model);
@@ -717,7 +727,8 @@ $('composer').onsubmit = async event => {
       selected = String(created.id);
       clearTimeout(chatDraftTimer);
       draftDirty = false;
-      const moved = await saveChatDraft(chatDraftKey(), input.value);
+      draftDeadline = performance.now() + 1500;
+      const moved = await waitForDraftWrite(saveChatDraft(chatDraftKey(), input.value), draftDeadline);
       if (moved) void saveChatDraft(originalDraftKey, '');
       if (seats.some((seat, position) => seat.index !== position)) {
         (preferences.roomSeatOrder ||= {})[selected] = seats.map(seat => seat.index);
@@ -737,7 +748,9 @@ $('composer').onsubmit = async event => {
         pendingPost = {id:selected, draft, key:savedId || crypto.randomUUID().replaceAll('-', '')};
       }
       payload.client_id = pendingPost.key;
-      if (await saveChatDraft(chatDraftKey(), draft, payload.client_id)) {
+      draftDeadline ??= performance.now() + 1500;
+      // Only bound the wait. Late saves and the eventual clear must stay in order.
+      if (await waitForDraftWrite(saveChatDraft(chatDraftKey(), draft, payload.client_id), draftDeadline)) {
         if (originalDraftKey !== chatDraftKey()) void saveChatDraft(originalDraftKey, '');
       } else {
         notice(ui.language === 'en'

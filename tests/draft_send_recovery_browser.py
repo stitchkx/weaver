@@ -46,6 +46,59 @@ async def storage_failure(page, gateway, language):
     assert gateway.call_count == 2, gateway.call_count
 
 
+async def slow_storage(page, gateway, new_room):
+    if new_room:
+        await page.locator('#new-chat').click()
+    message = 'Send while draft storage is slow'
+    release, held = asyncio.Event(), asyncio.Event()
+    held_key = None
+    loop = asyncio.get_running_loop()
+    held_at = None
+
+    async def delay(route):
+        nonlocal held_key, held_at
+        data = route.request.post_data_json if route.request.method == 'PUT' else None
+        if data and data['key'] != 'chat:new' and data['text'] == message and not held.is_set():
+            held_key = data['key']
+            held_at = loop.time()
+            held.set()
+            await release.wait()
+            await route.continue_()
+        else:
+            await route.continue_()
+
+    def cleared(response):
+        request = response.request
+        if not response.url.endswith('/api/drafts') or request.method != 'PUT':
+            return False
+        data = request.post_data_json
+        return response.ok and data['key'] == held_key and not data['text']
+
+    await page.route('**/api/drafts', delay)
+    await page.locator('#message').fill(message)
+    try:
+        async with page.expect_response(cleared, timeout=9000) as clear:
+            async with page.expect_response(POST, timeout=2000) as sent:
+                await page.locator('#send').click()
+                await asyncio.wait_for(held.wait(), 1)
+            assert (await sent.value).ok and not release.is_set()
+            await expect(page.locator('#timeline .human p').filter(has_text=message)).to_have_count(1)
+            await expect(page.locator('#timeline')).to_contain_text('Fixture reply')
+            await expect(page.locator('#message')).to_have_value('')
+            await asyncio.sleep(max(0, held_at + 5 - loop.time()))
+            release.set()
+        assert (await clear.value).ok
+    finally:
+        release.set()
+    assert gateway.call_count == 2
+    await page.reload()
+    await page.get_by_role('button', name=message if new_room else 'Draft send fixture', exact=True).click()
+    await expect(page.locator('#timeline .human p').filter(has_text=message)).to_have_count(1)
+    await expect(page.locator('#message')).to_have_value('')
+    stored = await page.evaluate('async key => (await (await fetch(`/api/drafts?key=${encodeURIComponent(key)}`)).json()).text', held_key)
+    assert stored == '', stored
+
+
 async def main(case, language='zh'):
     with (TemporaryDirectory() as directory, patch('server.local.catalog', return_value=[MODEL]),
           patch('server.local.read_catalog', return_value=[MODEL]), patch('server.local.check_latest', return_value=None),
@@ -96,4 +149,7 @@ async def duplicate_text(page, gateway, language):
 
 if __name__ == '__main__':
     case = sys.argv[1] if len(sys.argv) > 1 else 'zh'
-    asyncio.run(main(duplicate_text) if case == 'duplicate' else main(storage_failure, case))
+    if case.startswith('slow-'):
+        asyncio.run(main(slow_storage, case == 'slow-new'))
+    else:
+        asyncio.run(main(duplicate_text) if case == 'duplicate' else main(storage_failure, case))
