@@ -51,16 +51,19 @@ async function json(path, body, method) {
 const roomPath = () => `/api/rooms/${encodeURIComponent(selected)}`;
 const chatDrafts = new Map();
 const draftWrites = new Map();
+const draftReceipts = new Map();
 let chatDraftTimer;
 let draftDirty = false;
 const chatDraftKey = () => selected ? `chat:${selected}` : preferences.temporaryChats === true ? 'temporary:new' : 'chat:new';
 
-function saveChatDraft(key, draft) {
+function saveChatDraft(key, draft, clientId = null) {
   chatDrafts.set(key, draft);
+  if (clientId) draftReceipts.set(key, clientId);
+  else draftReceipts.delete(key);
   if (key === 'temporary:new') return Promise.resolve(true);
   const write = () => fetch('/api/drafts', {
     method:'PUT', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({key,text:draft,files:[]}), keepalive:true,
+    body:JSON.stringify({key,text:draft,files:[],...(clientId ? {client_id:clientId} : {})}), keepalive:true,
   }).then(response => { if (!response.ok) throw new Error(); });
   const result = (draftWrites.get(key) || Promise.resolve()).catch(() => {}).then(write);
   draftWrites.set(key, result);
@@ -84,8 +87,11 @@ async function restoreChatDraft() {
     return;
   }
   try {
-    const {text: saved} = await json(`/api/drafts?key=${encodeURIComponent(key)}`);
-    if (!chatDrafts.has(key)) chatDrafts.set(key, saved);
+    const {text: saved, client_id: clientId} = await json(`/api/drafts?key=${encodeURIComponent(key)}`);
+    if (!chatDrafts.has(key)) {
+      chatDrafts.set(key, saved);
+      if (clientId) draftReceipts.set(key, clientId);
+    }
     if (chatDraftKey() === key && !draftDirty && !input.value) {
       input.value = chatDrafts.get(key);
       render();
@@ -653,6 +659,7 @@ input.oninput = () => {
   clearTimeout(chatDraftTimer);
   if (ready) chatDraftTimer = setTimeout(flushChatDraft, 250);
   if (pendingPost && pendingPost.draft !== input.value) pendingPost = null;
+  if (chatDrafts.get(chatDraftKey()) !== input.value) draftReceipts.delete(chatDraftKey());
   $('send').disabled = !ready || sending || (selected ? !room : !routesReady()) || !input.value.trim();
 };
 function showEmoji(open) {
@@ -718,9 +725,16 @@ $('composer').onsubmit = async event => {
     const payload = {text:message};
     if (room.mode === 'chat') {
       if (pendingPost?.id !== selected || pendingPost.draft !== draft) {
-        pendingPost = {id:selected, draft, key:crypto.randomUUID().replaceAll('-', '')};
+        const key = chatDraftKey();
+        const savedId = chatDrafts.get(key) === draft ? draftReceipts.get(key) : null;
+        const last = room.messages?.findLast(m => m.kind === 'human' || m.kind === 'user');
+        if (!savedId && last?.text === message && !window.confirm(ui.language === 'en'
+          ? 'The last message is identical. Send it again?' : '上一条消息内容相同。仍要发送吗？')) return;
+        pendingPost = {id:selected, draft, key:savedId || crypto.randomUUID().replaceAll('-', '')};
       }
       payload.client_id = pendingPost.key;
+      if (!await saveChatDraft(chatDraftKey(), draft, payload.client_id)) return;
+      if (input.value !== draft) { draftDirty = true; void flushChatDraft(); }
     }
     room = await json(`${roomPath()}/post`, payload);
     pendingPost = null;
