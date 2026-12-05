@@ -68,7 +68,7 @@
     for (const [turnId, change, turn] of results) {
       const path = `/api/work/results/${encodeURIComponent(turnId)}/${encodeURIComponent(change.id)}?${new URLSearchParams({workspace_id:job.workspace_id})}`;
       const row = element('div', undefined, 'work-deliverable');
-      const label = `${change.path} · ${tr(`第 ${turn} 轮`, `Turn ${turn}`)}`;
+      const label = `${change.path} · ${tr(`第 ${turn} 次任务`, `Task ${turn}`)}`;
       const name = element('strong', label);
       const preview = element('button', tr('预览', 'Preview'));
       preview.type = 'button';

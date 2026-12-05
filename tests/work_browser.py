@@ -375,10 +375,10 @@ async def delivery_versions():
 
         rows = page.locator('.work-deliverable')
         await expect(rows).to_have_count(2)
-        await expect(rows.first).to_contain_text('第 2 轮')
-        await expect(rows.last).to_contain_text('第 1 轮')
+        await expect(rows.first).to_contain_text('第 2 次任务')
+        await expect(rows.last).to_contain_text('第 1 次任务')
         await page.locator('#ui-language').select_option('en', force=True)
-        await expect(rows.last).to_contain_text('Turn 1')
+        await expect(rows.last).to_contain_text('Task 1')
         await rows.last.get_by_role('button', name=re.compile('Preview')).click()
         await expect(page.locator('#work-result-preview-text')).to_have_text('A later delivery replaced this file.')
         await page.get_by_role('button', name='Show replacement delivery').click()
