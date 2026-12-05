@@ -403,7 +403,12 @@ async def delivery_versions(stale_tab=False):
         else:
             await expect(rows).to_have_count(2)
             await expect(rows.first.get_by_role('button', name=preview)).to_be_focused()
-        print('PASS: same-name deliveries show their turns and older previews explain replacement')
+        if stale_tab in {'en', 'zh'}:
+            print(f'PASS: stale tab shows refresh hint ({stale_tab})')
+        elif stale_tab:
+            print('PASS: stale tab locates replacement after status refresh')
+        else:
+            print('PASS: same-name deliveries show their turns and older previews explain replacement')
 
 
 async def cross_thread_delivery():
