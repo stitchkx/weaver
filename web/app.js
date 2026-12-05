@@ -715,6 +715,10 @@ $('composer').onsubmit = async event => {
   if (!message || $('send').disabled || room?.archived) return;
   if (room && /^\/(续|renew)\s+\d+$/.test(message) && !window.confirm(text('app.chat.confirmCommand', {command:message}))) return;
   const originalDraftKey = chatDraftKey();
+  const draftWarning = () => ui.language === 'en'
+    ? 'Could not save the draft locally. After restarting, a repeated send may not be detected.'
+    : '草稿未能保存到本机，重启后可能无法识别重复发送。';
+  let draftWriteFailed = false;
   void flushChatDraft();
   sending = true; revision++; notice(); render();
   try {
@@ -753,9 +757,8 @@ $('composer').onsubmit = async event => {
       if (await waitForDraftWrite(saveChatDraft(chatDraftKey(), draft, payload.client_id), draftDeadline)) {
         if (originalDraftKey !== chatDraftKey()) void saveChatDraft(originalDraftKey, '');
       } else {
-        notice(ui.language === 'en'
-          ? 'Could not save the draft locally. After restarting, a repeated send may not be detected.'
-          : '草稿未能保存到本机，重启后可能无法识别重复发送。');
+        draftWriteFailed = true;
+        notice(draftWarning());
       }
       if (input.value !== draft) { draftDirty = true; void flushChatDraft(); }
     }
@@ -772,7 +775,10 @@ $('composer').onsubmit = async event => {
       void flushChatDraft();
     }
     $('scroll').scrollTop = $('scroll').scrollHeight;
-  } catch (error) { notice(error.message); }
+  } catch (error) {
+    const failure = ui.language === 'en' ? `Send failed: ${error.message}` : `发送失败：${error.message}`;
+    notice(draftWriteFailed ? `${failure} ${draftWarning()}` : error.message);
+  }
   finally { revision++; sending = false; render(); refresh(); }
 };
 $('export').onclick = async () => {

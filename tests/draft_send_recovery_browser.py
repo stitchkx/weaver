@@ -99,6 +99,40 @@ async def slow_storage(page, gateway, new_room):
     assert stored == '', stored
 
 
+async def lost_post_after_draft_failure(page, gateway, language):
+    message = 'Submit despite two transient failures'
+    ids = []
+
+    async def fail_draft(route):
+        if route.request.method == 'PUT' and route.request.post_data_json['text'] == message:
+            await route.fulfill(status=500, json={'error': 'Synthetic draft error'})
+        else:
+            await route.continue_()
+
+    async def drop_first(route):
+        ids.append(route.request.post_data_json['client_id'])
+        if len(ids) == 1:
+            assert (await route.fetch()).ok
+            await route.abort('connectionreset')
+        else:
+            await route.continue_()
+
+    await page.route('**/api/drafts', fail_draft)
+    await page.route(POST, drop_first)
+    await page.locator('#message').fill(message)
+    await page.locator('#send').click()
+    await expect(page.locator('#send')).to_be_enabled()
+    notice = page.locator('#notice')
+    await expect(notice).to_contain_text('Failed to fetch')
+    await expect(notice).to_contain_text('After restarting, a repeated send may not be detected.'
+                                         if language == 'en' else '重启后可能无法识别重复发送。')
+    await page.locator('#send').click()
+    await expect(page.locator('#message')).to_have_value('')
+    await expect(page.locator('#timeline .human p').filter(has_text=message)).to_have_count(1)
+    assert len(ids) == 2 and ids[0] == ids[1], ids
+    assert gateway.call_count == 2
+
+
 async def main(case, language='zh'):
     with (TemporaryDirectory() as directory, patch('server.local.catalog', return_value=[MODEL]),
           patch('server.local.read_catalog', return_value=[MODEL]), patch('server.local.check_latest', return_value=None),
@@ -151,5 +185,7 @@ if __name__ == '__main__':
     case = sys.argv[1] if len(sys.argv) > 1 else 'zh'
     if case.startswith('slow-'):
         asyncio.run(main(slow_storage, case == 'slow-new'))
+    elif case.startswith('lost-'):
+        asyncio.run(main(lost_post_after_draft_failure, case[5:]))
     else:
         asyncio.run(main(duplicate_text) if case == 'duplicate' else main(storage_failure, case))
