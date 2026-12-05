@@ -18,7 +18,6 @@ from server.work_mode import WorkMode
 class WorkConversationBudgetTests(unittest.TestCase):
     def test_oversized_historical_version_is_omitted_without_truncating(self):
         mode = WorkMode(None, None, None, Problem)
-        self.addCleanup(mode.pool.shutdown)
         turn = dict(task='Create draft', calls=[], changes=[
             dict(path='draft.md', model='a', phase='synthesis', applied=False, text='示' * 96000),
             dict(path='short.md', model='b', phase='proposal', applied=False, text='Full short draft\n'),
@@ -992,6 +991,45 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         await self.post('new', dict(workspace_id=self.workspace))
         restored = (await self.post('open', dict(workspace_id=self.workspace, thread_id=first['thread_id'])))['job']
         self.assertEqual(restored['turns'][0], old)
+
+    async def test_three_new_seats_reach_gateway_while_cancelled_seats_are_blocked(self):
+        self.addAsyncCleanup(self.unblock_model_calls)
+        self.followup_release = asyncio.Event()
+        row = await self.client.post('/api/providers', json=dict(name='c', protocol='openai', enabled=True,
+            models=['shared-model'], base_url=f'http://{self.gateway[0]}:{self.gateway[1]}/v1', api_key='test-account-c'))
+        self.assertEqual(row.status, 200, await row.text())
+        models = [*self.routes, 'direct/' + (await row.json())['provider']['id'] + '/shared-model']
+
+        async def arrivals(task):
+            while True:
+                calls = [account for account, payload in self.requests
+                         if json.loads(payload['messages'][1]['content'])['task'] == task]
+                if len(calls) >= 3:
+                    self.assertCountEqual(calls, ['Bearer test-account-' + seat for seat in 'abc'])
+                    return
+                await asyncio.sleep(.01)
+
+        first = await self.post('run', dict(self.params, models=models))
+        await asyncio.wait_for(arrivals(self.params['task']), 3)
+        await self.post(f"jobs/{first['id']}/cancel", {})
+        next_job = await self.post('run', dict(self.params, models=models, client_id=uuid.uuid4().hex, task='Follow-up'))
+        try:
+            await asyncio.wait_for(arrivals('Follow-up'), 2)
+            self.assertFalse(self.release.is_set())
+        finally:
+            self.release.set()
+        current = await self.wait_for_usage('jobs/' + next_job['id'], 21)
+        self.assertEqual(current['status'], 'running')
+        self.assertEqual(current['changes'], [])
+        self.assertEqual(current['turns'][0]['status'], 'cancelled')
+        self.assertEqual(current['turns'][0]['changes'], [])
+        self.followup_release.set()
+        done = await self.finish(next_job['id'])
+        self.assertEqual(done['status'], 'completed')
+        self.assertEqual(len(done['changes']), 6)
+        for call in done['calls']:
+            self.assertEqual(call['usage']['input'], 7)
+            self.assertEqual(call['usage']['output'], 5)
 
     async def test_shutdown_keeps_store_available_for_detached_call_usage(self):
         self.addAsyncCleanup(self.unblock_model_calls)

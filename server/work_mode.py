@@ -85,7 +85,6 @@ class WorkMode:
         self.browser_preview = browser_preview
         self.error_log = error_log
         self.lock = asyncio.Lock()
-        self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix='work-seat')
         self.workspace = self.files = self.job = None
         self.runners = set()
         self.closing = False
@@ -425,7 +424,12 @@ class WorkMode:
         return not stop.is_set() and self.job is job and self.stop is stop
 
     async def run_pass(self, job, stop, pairs, messages):
-        await asyncio.gather(*(self.call(job, stop, seat, row, messages) for seat, row in pairs))
+        # A cancelled pass can drain without occupying the next pass's workers.
+        pool = ThreadPoolExecutor(max_workers=len(pairs), thread_name_prefix='work-seat')
+        try:
+            await asyncio.gather(*(self.call(job, stop, seat, row, messages, pool) for seat, row in pairs))
+        finally:
+            await asyncio.to_thread(pool.shutdown)
         if not self.active_pass(job, stop):
             return
         calls = job['calls']
@@ -439,7 +443,7 @@ class WorkMode:
             self.job.update(status='partial', discussion_error='讨论上下文过长。请在下一条消息中缩小任务范围。', decision=None)
         self.checkpoint()
 
-    async def call(self, job, stop, seat, row, messages):
+    async def call(self, job, stop, seat, row, messages, pool):
         def invoke():
             if not stop.is_set():
                 role = (f' You are {seat.id} ({seat.model.split("/")[-1]}). '
@@ -452,7 +456,7 @@ class WorkMode:
             return
         try:
             row['status'] = 'running'
-            reply = await asyncio.get_running_loop().run_in_executor(self.pool, invoke)
+            reply = await asyncio.get_running_loop().run_in_executor(pool, invoke)
             if reply is not None:
                 usage = row['usage'] or dict(input=0, output=0, estimated=False)
                 row['usage'] = dict(input=usage['input'] + reply.tokens_in, output=usage['output'] + reply.tokens_out,
@@ -626,7 +630,6 @@ class WorkMode:
         # detached passes before the application's store cleanup runs.
         if self.runners:
             await asyncio.gather(*self.runners, return_exceptions=True)
-        self.pool.shutdown()
 
 
 def register(app, service, object_body, problem, local_seat, catalog, *,
