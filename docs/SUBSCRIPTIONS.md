@@ -28,7 +28,7 @@
 
 打开「添加供应商」。Claude 使用 Anthropic 的 Messages API，Gemini 使用 Google 的 OpenAI 兼容 API。Google AI Pro 或 Ultra 用户可先在 AI Studio 领取每月 Google Cloud 赠金，再配置绑定到相应计费项目的付费 Gemini API Key。用量按 Gemini API 项目计费。Nous Portal API Key 也按 API 用量从余额扣除，Hermes 登录后的套餐内额度由 Hermes 使用。[Claude 账户与 API](https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account) · [Google AI 计划](https://aistudio.google.com/docs/google-ai-plans) · [Nous Portal 计费](https://portal.nousresearch.com/compare/openrouter)
 
-自定义供应商和中转可填写显示名称、接口地址、相应密钥和模型 ID。选择服务商支持的 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages。地址使用 HTTPS 或本机回环 HTTP。保存后可读取上游模型目录，供应商未提供目录时可手动填写模型 ID。已自行启动 Hermes 本机推理代理时，也可填入代理的回环地址和占位密钥。Nous 代理使用 OpenAI Chat Completions，并由 Hermes 管理真实凭据。[Hermes 本机推理代理](https://github.com/NousResearch/hermes-agent/tree/main/hermes_cli/proxy)
+自定义供应商和中转可填写显示名称、接口地址、相应密钥和模型 ID。选择服务商支持的 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages。地址使用 HTTPS 或本机回环 HTTP。保存前可点击「读取模型」，从供应商的模型目录中选择；也可手动填写模型 ID。选定模型后再保存供应商。已自行启动 Hermes 本机推理代理时，也可填入代理的回环地址和占位密钥。Nous 代理使用 OpenAI Chat Completions，并由 Hermes 管理真实凭据。[Hermes 本机推理代理](https://github.com/NousResearch/hermes-agent/tree/main/hermes_cli/proxy)
 
 ## 账户登录与 Magpie
 

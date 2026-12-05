@@ -20,6 +20,8 @@ English · [简体中文](README.md) · [Security](SECURITY.md)
 
 If you are upgrading from v0.1.0, close the old app, download the new ZIP from GitHub Releases, and extract it into a new folder. `Weaver.exe` opens with your existing local records.
 
+Resume a conversation from **Recent chats** in the sidebar. Use the **⋯** menu next to a chat title to archive it, then go to **Settings → Archived chats** to restore it.
+
 ### Try a weather workbook
 
 In a test project, choose **Reference files → Fetch weather to draft**, then enter a public location and coordinates, such as Berlin (`52.52`, `13.41`). Weaver queries the last three complete UTC dates and adds sourced historical data to a draft. Review and send the draft to your chosen model. After you approve `weather-report.xlsx`, use **Preview** or **Download** in the conversation. Weather data is supplied by [Open-Meteo](https://open-meteo.com/en/docs/historical-weather-api).
@@ -46,6 +48,14 @@ buildenv\Scripts\python -m unittest discover -s tests
 ```
 
 Visit GitHub Issues to suggest a feature or report a reproducible problem. Use a test project and remove access tokens or personal data from logs and screenshots before sharing.
+
+## Repository layout
+
+- `agent_roundtable/` — conversation engine and CLI
+- `server/` — local HTTP service, desktop entry point, and application data handling
+- `web/` — browser interface and translations
+- `scripts/` — build, packaging, and release smoke-test scripts
+- `tests/`, `examples/`, `docs/` — tests, sample configurations, and documentation
 
 ## License
 
