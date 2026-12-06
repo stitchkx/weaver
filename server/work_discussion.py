@@ -65,10 +65,12 @@ def launch_next(mode):
     seats = [s for s in mode.seats if s.model in eligible]
     if not seats or (phase == 'discussion' and len(seats) < 2):
         raise mode.problem(409, '至少需要两位已提交意见的成员才能讨论。')
+    target_seats = seats if phase == 'discussion' else seats[:1]
+    mode.ensure_capacity(len(target_seats))
     if phase == 'discussion':
         job['round'] += 1
     job.update(phase=phase, status='running', decision=None)
-    mode.launch(seats if phase == 'discussion' else seats[:1], messages)
+    mode.launch(target_seats, messages)
 
 
 def after_pass(mode, rows):

@@ -79,9 +79,10 @@ LIMIT_NOTE = '调用前按估算输入和回复上限校验预算。网关实际
 
 
 class Problem(Exception):
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, *, code: str | None = None):
         super().__init__(message)
         self.status = status
+        self.code = code
 
 
 def reject_constant(value: str):
@@ -653,7 +654,10 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
                 request[SESSION_USER] = OWNER
             return await handler(request)
         except (Problem, ProviderError) as exc:
-            return web.json_response({'error': str(exc)}, status=exc.status)
+            body = {'error': str(exc)}
+            if getattr(exc, 'code', None):
+                body['code'] = exc.code
+            return web.json_response(body, status=exc.status)
         except web.HTTPException as exc:
             headers = {'Allow': exc.headers['Allow']} if 'Allow' in exc.headers else None
             return web.json_response({'error': '请求无法处理。'}, status=exc.status, headers=headers)

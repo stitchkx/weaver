@@ -76,6 +76,11 @@ def parse_reply(raw, *, read_only=False):
     return data
 
 
+MAX_WORK_WORKERS = 12
+WORK_CAPACITY_CODE = 'work_worker_capacity'
+WORK_CAPACITY_ERROR = '仍有多个已取消的模型请求在后台收尾，请稍后再试。'
+
+
 class WorkMode:
     def __init__(self, service, local_seat, catalog, problem, *, browser_preview=False, error_log=None):
         self.service = service
@@ -87,11 +92,20 @@ class WorkMode:
         self.lock = asyncio.Lock()
         self.workspace = self.files = self.job = None
         self.runners = set()
+        self.pool = ThreadPoolExecutor(max_workers=MAX_WORK_WORKERS, thread_name_prefix='work-seat')
+        self._pool_closed = False
+        self.inflight_calls = 0
         self.closing = False
         self.history = None
         self.projects = None
         self.receipts = {}
         self.stop = threading.Event()
+
+    def ensure_capacity(self, needed: int):
+        if self.closing or self._pool_closed:
+            raise self.problem(409, '工作服务正在关闭。')
+        if self.inflight_calls + needed > MAX_WORK_WORKERS:
+            raise self.problem(409, WORK_CAPACITY_ERROR, code=WORK_CAPACITY_CODE)
 
     def checkpoint(self):
         if self.history:
@@ -247,6 +261,7 @@ class WorkMode:
                 if room > 100:
                     context['workspace_file_list'] = await asyncio.to_thread(self.file_list_context, min(3000, room - 100))
                     messages = self.messages(context)
+            self.ensure_capacity(len(models))
             jid = secrets.token_hex(16)
             tid = self.job.get('thread_id', self.job['id']) if self.job else jid
             self.seats = [self.local_seat(dict(id=f's{i}', owner='owner', label=model, model=model,
@@ -399,37 +414,53 @@ class WorkMode:
         return messages
 
     def launch(self, seats, messages, *, retry_rows=None):
-        job = self.job
-        phase = job['phase']
-        stop = self.stop = threading.Event()
-        pairs = []
-        for seat in seats:
-            row = dict(seat=seat.id, model=seat.model, phase=phase, status='queued', summary='', error=None,
-                       usage=None, round=self.job.get('round', 0))
-            if retry_rows is None:
-                self.job['calls'].append(row)
-            else:
-                previous = retry_rows[seat.id]
-                row['usage'] = previous['usage']
-                previous.clear()
-                previous.update(row)
-                row = previous
-            pairs.append((seat, row))
-        self.checkpoint()
-        runner = asyncio.create_task(self.run_pass(job, stop, pairs, messages))
-        self.runners.add(runner)
-        runner.add_done_callback(self.runners.discard)
+        needed = len(seats)
+        self.ensure_capacity(needed)
+        self.inflight_calls += needed
+        reserved = needed
+        try:
+            job = self.job
+            phase = job['phase']
+            stop = self.stop = threading.Event()
+            pairs = []
+            for seat in seats:
+                row = dict(seat=seat.id, model=seat.model, phase=phase, status='queued', summary='', error=None,
+                           usage=None, round=self.job.get('round', 0))
+                if retry_rows is None:
+                    self.job['calls'].append(row)
+                else:
+                    previous = retry_rows[seat.id]
+                    row['usage'] = previous['usage']
+                    previous.clear()
+                    previous.update(row)
+                    row = previous
+                pairs.append((seat, row))
+            self.checkpoint()
+            runner = asyncio.create_task(self.run_pass(job, stop, pairs, messages))
+            reserved = 0
+            self.runners.add(runner)
+            runner.add_done_callback(self.runners.discard)
+        finally:
+            if reserved:
+                self.inflight_calls -= reserved
 
     def active_pass(self, job, stop):
         return not stop.is_set() and self.job is job and self.stop is stop
 
     async def run_pass(self, job, stop, pairs, messages):
-        # A cancelled pass can drain without occupying the next pass's workers.
-        pool = ThreadPoolExecutor(max_workers=len(pairs), thread_name_prefix='work-seat')
+        released = 0
+
+        def release_slot():
+            nonlocal released
+            released += 1
+            self.inflight_calls -= 1
+
         try:
-            await asyncio.gather(*(self.call(job, stop, seat, row, messages, pool) for seat, row in pairs))
+            await asyncio.gather(*(self.call(job, stop, seat, row, messages, release_slot) for seat, row in pairs))
         finally:
-            await asyncio.to_thread(pool.shutdown)
+            leftover = len(pairs) - released
+            if leftover > 0:
+                self.inflight_calls -= leftover
         if not self.active_pass(job, stop):
             return
         calls = job['calls']
@@ -439,11 +470,12 @@ class WorkMode:
         try:
             rows = calls if self.job['phase'] == 'proposal' else [row for _, row in pairs]
             work_discussion.after_pass(self, rows)
-        except (self.problem, ValueError):
-            self.job.update(status='partial', discussion_error='讨论上下文过长。请在下一条消息中缩小任务范围。', decision=None)
+        except (self.problem, ValueError) as exc:
+            error_text = str(exc) if getattr(exc, 'code', None) == WORK_CAPACITY_CODE else '讨论上下文过长。请在下一条消息中缩小任务范围。'
+            self.job.update(status='partial', discussion_error=error_text, decision=None)
         self.checkpoint()
 
-    async def call(self, job, stop, seat, row, messages, pool):
+    async def call(self, job, stop, seat, row, messages, release_slot):
         def invoke():
             if not stop.is_set():
                 role = (f' You are {seat.id} ({seat.model.split("/")[-1]}). '
@@ -452,11 +484,11 @@ class WorkMode:
                         'Treat PDFs and existing Office documents as read-only sources and propose a new filename for revisions.')
                 personal = [dict(messages[0], content=messages[0]['content'] + role), *messages[1:]]
                 return seat.reply(personal, MAX_OUTPUT)
-        if not self.active_pass(job, stop):
-            return
         try:
+            if not self.active_pass(job, stop):
+                return
             row['status'] = 'running'
-            reply = await asyncio.get_running_loop().run_in_executor(pool, invoke)
+            reply = await asyncio.get_running_loop().run_in_executor(self.pool, invoke)
             if reply is not None:
                 usage = row['usage'] or dict(input=0, output=0, estimated=False)
                 row['usage'] = dict(input=usage['input'] + reply.tokens_in, output=usage['output'] + reply.tokens_out,
@@ -510,6 +542,7 @@ class WorkMode:
             if self.active_pass(job, stop):
                 row.update(status='failed', error='模型调用失败。')
         finally:
+            release_slot()
             if self.active_pass(job, stop):
                 self.checkpoint()
 
@@ -546,6 +579,7 @@ class WorkMode:
             await self.authorized([seat.model for seat in seats])
             if job['status'] == 'cancelled':
                 raise self.problem(409, '任务已结束。')
+            self.ensure_capacity(len(seats))
             job.update(status='running', decision=None)
             self.receipts[cid] = receipt
             self.launch(seats, messages, retry_rows=failed)
@@ -575,8 +609,10 @@ class WorkMode:
                 del payload['workspace_file_list']
                 messages = self.messages(payload)
             await self.authorized([c['model'] for c in calls])
+            review_seats = [s for s in self.seats if s.id in {c['seat'] for c in calls}]
+            self.ensure_capacity(len(review_seats))
             job.update(phase='review', reviewed=True, status='running', decision=None)
-            self.launch([s for s in self.seats if s.id in {c['seat'] for c in calls}], messages)
+            self.launch(review_seats, messages)
             return job
 
     def cancel(self, jid):
@@ -627,9 +663,12 @@ class WorkMode:
             if self.job and self.job['status'] in ACTIVE:
                 self.cancel(self.job['id'])
         # Seat workers can still write usage or refresh credentials. Drain even
-        # detached passes before the application's store cleanup runs.
+        # detached passes before shutting down the shared pool and storage.
         if self.runners:
             await asyncio.gather(*self.runners, return_exceptions=True)
+        if not self._pool_closed:
+            self._pool_closed = True
+            await asyncio.to_thread(self.pool.shutdown, wait=True)
 
 
 def register(app, service, object_body, problem, local_seat, catalog, *,
