@@ -61,14 +61,15 @@ def proposal(raw, room, draft):
     raise ValueError('draft cannot round-trip through speaker parser')
 
 
-def register(app, service_getter, room_id, object_body, Problem, validated_text, snapshot):
+def register(app, service_getter, room_id, object_body, Problem, validated_text, snapshot, *, auto_shutdown=True):
     tasks = set()
 
-    async def drain(app):
+    async def drain(app=None):
         if tasks:
             await asyncio.gather(*tuple(tasks), return_exceptions=True)
 
-    app.on_shutdown.append(drain)
+    if auto_shutdown:
+        app.on_shutdown.append(drain)
 
     def prepare(service, rid, data, execute):
         fields = {'seat', 'draft'} | ({'quote'} if execute else set())
@@ -151,3 +152,4 @@ def register(app, service_getter, room_id, object_body, Problem, validated_text,
 
     for action in ('quote', 'interpret'):
         app.router.add_post('/api/rooms/{id}/intent/' + action, handle)
+    return drain

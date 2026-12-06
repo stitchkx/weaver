@@ -155,6 +155,7 @@
     '未找到变更。': 'This change could not be found.',
     '此文件已有变更被应用。': 'Changes have already been applied to this file.',
     '本机记录暂时无法读写。': 'Local records are temporarily unavailable.',
+    '工作服务正在关闭。': 'Work service is shutting down.',
     '仍有多个已取消的模型请求在后台收尾，请稍后再试。': 'Several cancelled model requests are still finishing in the background. Try again shortly.',
     '重试提案': 'Retry proposal',
     '重试 {model} 的提案': 'Retry proposal from {model}',

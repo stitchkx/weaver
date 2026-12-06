@@ -2,7 +2,7 @@
 import http.client
 import json
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 from agent_roundtable.seats import Reply, SeatError
 from agent_roundtable.tokens import estimate, estimate_messages
@@ -11,7 +11,7 @@ from .chatgpt_transport import connection
 
 
 @contextmanager
-def _response(access_token, path, payload=None):
+def _response(access_token, path, payload=None, *, active_http=None):
     conn = connection('api.openai.com', timeout=90)
     headers = {'Authorization': 'Bearer ' + access_token, 'Accept': 'application/json'}
     body = None
@@ -19,13 +19,14 @@ def _response(access_token, path, payload=None):
         body = json.dumps(payload).encode('utf-8')
         headers.update({'Content-Type': 'application/json', 'Accept': 'text/event-stream'})
     try:
-        conn.request('POST' if body else 'GET', path, body, headers)
-        with conn.getresponse() as response:
-            if response.status != 200:
-                if response.status == 429:
-                    raise SeatError('ChatGPT 套餐暂时达到用量限制。')
-                raise SeatError(f'ChatGPT 请求失败（HTTP {response.status}）。')
-            yield response
+        with (active_http.track(conn) if active_http is not None else nullcontext(conn)):
+            conn.request('POST' if body else 'GET', path, body, headers)
+            with conn.getresponse() as response:
+                if response.status != 200:
+                    if response.status == 429:
+                        raise SeatError('ChatGPT 套餐暂时达到用量限制。')
+                    raise SeatError(f'ChatGPT 请求失败（HTTP {response.status}）。')
+                yield response
     except (OSError, http.client.HTTPException, ValueError, TypeError, KeyError, RecursionError):
         raise SeatError('ChatGPT 连接中断或返回的数据格式无效。') from None
     finally:
@@ -71,13 +72,13 @@ def _events(response):
     raise SeatError('等待 ChatGPT 套餐回复超时。')
 
 
-def reply(access_token, model, messages, limit):
+def reply(access_token, model, messages, limit, *, active_http=None):
     instructions = [m['content'] for m in messages if m['role'] == 'system']
     instructions.append(f'Keep the response within {limit} tokens.')
     payload = dict(model=model, instructions='\n\n'.join(instructions), store=False, stream=True,
                    input=[{'role': m['role'], 'content': m['content']} for m in messages if m['role'] in ('user', 'assistant')])
     chunks = []
-    with _response(access_token, '/v1/responses', payload) as response:
+    with _response(access_token, '/v1/responses', payload, active_http=active_http) as response:
         for event in _events(response):
             kind = event.get('type')
             if kind == 'response.output_text.delta':
@@ -96,3 +97,6 @@ def reply(access_token, model, messages, limit):
                     return Reply(text, estimate_messages(messages), estimate(text), True, model)
                 raise ValueError
     raise SeatError('ChatGPT 回复流提前结束。')
+
+
+_DEFAULT_REPLY = reply

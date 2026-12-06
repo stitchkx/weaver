@@ -29,10 +29,11 @@ def sharing(profile):
 
 
 class ChatGPT:
-    def __init__(self, directory):
+    def __init__(self, directory, *, active_http=None):
         self.directory = Path(directory) / 'chatgpt'
         self.path = self.directory / 'profiles.dpapi'
         self.turns = threading.Lock()
+        self.active_http = active_http
 
     @contextmanager
     def locked(self):
@@ -241,6 +242,8 @@ class ChatGPT:
                 if model not in profile.get('models', []):
                     raise ProviderError('请重新选择已授权的 ChatGPT 模型。')
                 access_token = self.access(state, profile)
+            if self.active_http is not None and chatgpt_inference.reply is chatgpt_inference._DEFAULT_REPLY:
+                return chatgpt_inference.reply(access_token, model, messages, limit, active_http=self.active_http)
             return chatgpt_inference.reply(access_token, model, messages, limit)
         except ProviderError as exc:
             raise SeatError(str(exc)) from None

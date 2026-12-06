@@ -657,24 +657,34 @@ class WorkMode:
             self.checkpoint()
             return job
 
-    async def close(self, app):
+    async def begin_close(self):
         self.closing = True
         async with self.lock:
             if self.job and self.job['status'] in ACTIVE:
                 self.cancel(self.job['id'])
-        # Seat workers can still write usage or refresh credentials. Drain even
-        # detached passes before shutting down the shared pool and storage.
+
+    async def drain_runners(self):
         if self.runners:
-            await asyncio.gather(*self.runners, return_exceptions=True)
+            await asyncio.gather(*tuple(self.runners), return_exceptions=True)
+
+    async def close_pool(self):
         if not self._pool_closed:
             self._pool_closed = True
             await asyncio.to_thread(self.pool.shutdown, wait=True)
 
+    async def close(self, app):
+        await self.begin_close()
+        # Seat workers can still write usage or refresh credentials. Drain even
+        # detached passes before shutting down the shared pool and storage.
+        await self.drain_runners()
+        await self.close_pool()
+
 
 def register(app, service, object_body, problem, local_seat, catalog, *,
-             browser_preview=False, startup_workspace=None, error_log=None):
+             browser_preview=False, startup_workspace=None, error_log=None, auto_shutdown=True):
     mode = WorkMode(service, local_seat, catalog, problem, browser_preview=browser_preview, error_log=error_log)
-    app.on_shutdown.append(mode.close)
+    if auto_shutdown:
+        app.on_shutdown.append(mode.close)
 
     if startup_workspace is not None:
         async def activate(_app):
@@ -784,3 +794,4 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
                            ('pin', pin), ('run', run), ('jobs/{id}/cancel', cancel), ('jobs/{id}/retry', retry),
                            ('jobs/{id}/review', review), ('jobs/{id}/discuss', discuss), ('apply', apply)]:
         app.router.add_post('/api/work/' + route, endpoint(handler))
+    return mode

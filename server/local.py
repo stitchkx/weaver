@@ -10,6 +10,7 @@ import re
 import secrets
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -27,6 +28,7 @@ from .intent_assist import register as register_intent_assist
 from .artifacts import register_artifacts
 from .work_mode import register as register_work_mode
 from .error_log import ErrorLog
+from .inflight_http import ActiveConnections
 from .diagnostics import RecentCalls
 from .usage import UsageLedger
 from .direct import DirectSeat, discover, probe
@@ -97,7 +99,11 @@ class GatewayOffline(UpstreamError):
     pass
 
 
-def gateway_json(method: str, path: str, payload: dict | None = None, *, port: int | None = None) -> dict:
+SHUTDOWN_GRACE_SECONDS = 1.5
+
+
+def gateway_json(method: str, path: str, payload: dict | None = None, *, port: int | None = None,
+                 active_http: ActiveConnections | None = None) -> dict:
     connection = http.client.HTTPConnection(LOOPBACK, GATEWAY[1] if port is None else port,
                                            timeout=10 if method == 'GET' else 120)
     headers = {'Authorization': 'Bearer magpie', 'Accept': 'application/json'}
@@ -107,12 +113,13 @@ def gateway_json(method: str, path: str, payload: dict | None = None, *, port: i
         body = json.dumps(payload, ensure_ascii=False).encode('utf-8')
     received_headers = False
     try:
-        connection.request(method, path, body=body, headers=headers)
-        with connection.getresponse() as response:
-            received_headers = True
-            if not 200 <= response.status < 300:
-                raise UpstreamError.http('Magpie 本机网关', response.status, response.getheader('Retry-After'))
-            raw = response.read(MAX_GATEWAY_BODY + 1)
+        with (active_http.track(connection) if active_http is not None else nullcontext(connection)):
+            connection.request(method, path, body=body, headers=headers)
+            with connection.getresponse() as response:
+                received_headers = True
+                if not 200 <= response.status < 300:
+                    raise UpstreamError.http('Magpie 本机网关', response.status, response.getheader('Retry-After'))
+                raw = response.read(MAX_GATEWAY_BODY + 1)
         if len(raw) > MAX_GATEWAY_BODY:
             raise UpstreamError('Magpie 本机网关响应超出接收上限，请缩短请求后重试。', 'invalid_response')
         result = decode_json(raw)
@@ -132,8 +139,16 @@ def gateway_json(method: str, path: str, payload: dict | None = None, *, port: i
         connection.close()
 
 
-def gateway_request(port):
-    return gateway_json if port is None else partial(gateway_json, port=port)
+_DEFAULT_GATEWAY_JSON = gateway_json
+
+
+def gateway_request(port, active_http=None):
+    kwargs = {}
+    if port is not None:
+        kwargs['port'] = port
+    if active_http is not None and gateway_json is _DEFAULT_GATEWAY_JSON:
+        kwargs['active_http'] = active_http
+    return partial(gateway_json, **kwargs) if kwargs else gateway_json
 
 
 def read_catalog(port=None) -> list[str]:
@@ -169,6 +184,7 @@ class LocalSeat(GatewaySeat):
     room_id: str | None = field(default=None, repr=False, compare=False, kw_only=True)
     calls: RecentCalls = field(default_factory=RecentCalls, repr=False, compare=False, kw_only=True)
     magpie: MagpieSettings | None = field(default=None, repr=False, compare=False, kw_only=True)
+    active_http: ActiveConnections | None = field(default=None, repr=False, compare=False, kw_only=True)
 
     def reply(self, messages, max_tokens):
         return self.calls.call('magpie', self.model, super().reply, messages, max_tokens,
@@ -181,7 +197,7 @@ class LocalSeat(GatewaySeat):
         if MODEL.fullmatch(self.model) is None:
             raise SeatError('请选择目录中已开放的纯聊天路由。')
         port = self.magpie.selection()[0] if self.magpie is not None else None
-        data = gateway_request(port)('POST', '/v1' + path, payload)
+        data = gateway_request(port, self.active_http)('POST', '/v1' + path, payload)
         choices = data.get('choices')
         first = choices[0] if isinstance(choices, list) and choices else None
         message = first.get('message') if isinstance(first, dict) else None
@@ -226,7 +242,8 @@ def local_seat(fields, direct, providers, magpie=None):
     if direct:
         return DirectSeat(**fields, providers=providers)
     limit = 'max_completion_tokens' if fields['model'].startswith('codex/gpt-') else 'max_tokens'
-    return LocalSeat(**fields, max_tokens_param=limit, magpie=magpie)
+    return LocalSeat(**fields, max_tokens_param=limit, magpie=magpie,
+                     active_http=getattr(providers, 'active_http', None))
 
 
 def prepare_room(data: dict, room_id: str, providers: Providers | None = None,
@@ -351,9 +368,10 @@ def validate_command_input(room: Room, text: str) -> None:
 class Service:
     def __init__(self, store: Store, loop: asyncio.AbstractEventLoop, invalidate):
         self.store = store
+        self.active_http = ActiveConnections()
         self.ledger = UsageLedger(store)
         self.calls = RecentCalls(self.ledger)
-        self.providers = Providers(store.path.parent)
+        self.providers = Providers(store.path.parent, active_http=self.active_http)
         self.magpie = MagpieSettings(store.path.parent)
         self.loop = loop
         self.invalidate = invalidate
@@ -363,6 +381,7 @@ class Service:
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='roundtable')
         self.gateway_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='chat-gateway')
         self.stopping = False
+        self._workers_closed = False
         self.intent_busy = set()
 
     def gateway_catalog(self):
@@ -500,10 +519,21 @@ class Service:
         except Exception:
             self.archive(room.cfg.room_id)
 
-    def shutdown(self):
-        self.worker.submit(setattr, self, 'stopping', True).result()
+    def begin_shutdown(self):
+        self.stopping = True
+
+    def drain_gateway_workers(self):
         self.gateway_workers.shutdown(wait=True)
-        self.worker.shutdown(wait=True)
+
+    def wait_main_worker_idle(self):
+        self.worker.submit(lambda: None).result()
+
+    def shutdown(self):
+        self.stopping = True
+        if not self._workers_closed:
+            self._workers_closed = True
+            self.gateway_workers.shutdown(wait=True)
+            self.worker.shutdown(wait=True)
 
     def remove_history(self, room_id, user, drafts):
         if room_id in self.intent_busy:
@@ -634,7 +664,9 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
     bootstrap = bootstrap_token
     session = None
     peers: dict[web.WebSocketResponse, tuple[asyncio.Event, set[str]]] = {}
-    service: Service
+    service: Service | None = None
+    intent_drain = None
+    work_mode = None
 
     def key_matches(candidate: str | None, expected: str | None) -> bool:
         return (isinstance(candidate, str) and candidate.isascii() and expected is not None
@@ -708,6 +740,31 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
 
     async def shutdown(app):
         await asyncio.gather(*(ws.close(code=1001) for ws in tuple(peers)), return_exceptions=True)
+        if service is not None:
+            service.begin_shutdown()
+        if work_mode is not None:
+            await work_mode.begin_close()
+
+        drains = []
+        if work_mode is not None:
+            drains.append(asyncio.create_task(work_mode.drain_runners()))
+        if intent_drain is not None:
+            drains.append(asyncio.create_task(intent_drain()))
+        if service is not None:
+            drains.append(asyncio.create_task(asyncio.to_thread(service.drain_gateway_workers)))
+            drains.append(asyncio.create_task(asyncio.to_thread(service.wait_main_worker_idle)))
+
+        if drains:
+            pending_all = asyncio.gather(*drains, return_exceptions=True)
+            done, _ = await asyncio.wait({pending_all}, timeout=SHUTDOWN_GRACE_SECONDS)
+            if not done and service is not None:
+                service.active_http.abort_all()
+            await pending_all
+
+        if work_mode is not None:
+            await work_mode.close_pool()
+        if service is not None:
+            await asyncio.to_thread(service.shutdown)
 
     async def static(request):
         name, mime = ASSETS[request.path]
@@ -930,11 +987,12 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
     app.cleanup_ctx.append(resources)
     app.on_response_prepare.append(headers)
     app.on_shutdown.append(shutdown)
-    register_intent_assist(app, lambda: service, room_id, object_body, Problem, validated_text, snapshot)
-    register_work_mode(app, lambda: service, object_body, Problem,
-                       lambda fields, direct, providers: local_seat(fields, direct, providers, service.magpie),
-                       lambda: service.gateway_catalog(), browser_preview=browser_preview,
-                       startup_workspace=startup_workspace, error_log=error_log)
+    intent_drain = register_intent_assist(app, lambda: service, room_id, object_body, Problem,
+                                          validated_text, snapshot, auto_shutdown=False)
+    work_mode = register_work_mode(app, lambda: service, object_body, Problem,
+                                   lambda fields, direct, providers: local_seat(fields, direct, providers, service.magpie),
+                                   lambda: service.gateway_catalog(), browser_preview=browser_preview,
+                                   startup_workspace=startup_workspace, error_log=error_log, auto_shutdown=False)
     register_preferences(app, data_dir)
     drafts = register_drafts(app, data_dir, lambda: service.store, object_body, Problem)
     register_chatgpt(app, lambda: service.providers.chatgpt)
