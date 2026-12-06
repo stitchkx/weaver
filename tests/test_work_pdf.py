@@ -1,7 +1,10 @@
 import io
 import multiprocessing
+import os
 import tempfile
+import time
 import unittest
+from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -10,6 +13,16 @@ from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, NameObject, DecodedStreamObject
 from server import work_pdf
 from server.work_files import WorkspaceFiles
+
+
+def _oversized_worker(channel):
+    try:
+        size = 600 * 1024**2
+        buf = bytearray(size)
+        buf[::4096] = b'\x01' * (size // 4096)
+        time.sleep(30)
+    finally:
+        channel.close()
 
 
 def example_pdf(path):
@@ -118,3 +131,26 @@ class PDFWorkspaceTests(unittest.TestCase):
         with patch.object(work_pdf, '_child_rss_bytes', return_value=work_pdf.MEMORY_LIMIT + 1024):
             with self.assertRaises(ValueError):
                 work_pdf._wait_for_result(fake_reader, fake_child, timeout=1.0, check_rss=True)
+
+    @unittest.skipUnless(os.name != 'nt', 'POSIX parent RSS monitor')
+    def test_parent_rss_monitor_stops_real_oversized_child(self):
+        if work_pdf._child_rss_bytes(os.getpid()) is None:
+            self.skipTest('ps unavailable for parent RSS monitoring')
+        ctx = multiprocessing.get_context('spawn')
+        reader, writer = ctx.Pipe(duplex=False)
+        child = ctx.Process(target=_oversized_worker, args=(writer,), daemon=True)
+        try:
+            child.start()
+            writer.close()
+            with self.assertRaises(ValueError) as exc:
+                work_pdf._wait_for_result(reader, child, timeout=10, check_rss=True)
+            self.assertEqual(str(exc.exception), 'PDF 解析超出内存限制。')
+        finally:
+            reader.close()
+            writer.close()
+            if child.pid:
+                if child.is_alive():
+                    with suppress(OSError):
+                        child.terminate()
+                child.join(5)
+        self.assertFalse(child.is_alive())
