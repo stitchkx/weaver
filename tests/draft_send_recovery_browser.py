@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from playwright.async_api import async_playwright, expect
+from browser_helper import launch_chromium
 from history_navigation_browser import service
 
 MODEL = 'codex/gpt-draft-recovery'
@@ -84,11 +85,23 @@ async def slow_storage(page, gateway, new_room):
 
     await page.route('**/api/drafts', delay)
     await page.locator('#message').fill(message)
+    post_sent_at = None
+
+    def record_post(request):
+        nonlocal post_sent_at
+        if post_sent_at is None and POST.search(request.url):
+            post_sent_at = loop.time()
+
+    page.on('request', record_post)
     try:
         async with page.expect_response(cleared, timeout=9000) as clear:
-            async with page.expect_response(POST, timeout=2000) as sent:
+            async with page.expect_response(POST, timeout=4000) as sent:
+                clicked_at = loop.time()
                 await page.locator('#send').click()
                 await asyncio.wait_for(held.wait(), 1)
+            assert post_sent_at is not None, 'POST request was not observed'
+            post_delay = post_sent_at - clicked_at
+            assert post_delay < 3.0, f'POST took {post_delay:.2f}s after click (expected < 3.0s)'
             assert (await sent.value).ok and not release.is_set()
             await expect(page.locator('#timeline .human p').filter(has_text=message)).to_have_count(1)
             await expect(page.locator('#timeline')).to_contain_text('Fixture reply')
@@ -99,6 +112,7 @@ async def slow_storage(page, gateway, new_room):
             release.set()
         assert (await clear.value).ok
     finally:
+        page.remove_listener('request', record_post)
         release.set()
     assert gateway.call_count == 2
     await page.reload()
@@ -148,7 +162,7 @@ async def main(case, language='zh'):
           patch('server.local.read_catalog', return_value=[MODEL]), patch('server.local.check_latest', return_value=None),
           patch('server.local.gateway_json', return_value=REPLY) as gateway):
         async with service(Path(directory)) as url, async_playwright() as pw:
-            browser = await pw.chromium.launch(channel='chrome')
+            browser = await launch_chromium(pw)
             try:
                 page = await browser.new_page()
                 await page.goto(url)

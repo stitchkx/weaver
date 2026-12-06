@@ -1060,3 +1060,111 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sum(r['calls'] for r in rows), 2)
             self.assertEqual(sum(r['input'] for r in rows), 14)
             self.assertEqual(sum(r['output'] for r in rows), 10)
+
+    async def test_repeated_cancels_enforce_global_worker_cap_and_recover_after_drain(self):
+        from server import work_mode
+
+        self.addAsyncCleanup(self.unblock_model_calls)
+        self.assertEqual(getattr(work_mode, 'MAX_WORK_WORKERS', None), 12)
+        row = await self.client.post('/api/providers', json=dict(name='c', protocol='openai', enabled=True,
+            models=['shared-model'], base_url=f'http://{self.gateway[0]}:{self.gateway[1]}/v1', api_key='test-account-c'))
+        self.assertEqual(row.status, 200, await row.text())
+        models = [*self.routes, 'direct/' + (await row.json())['provider']['id'] + '/shared-model']
+
+        async def arrivals(task):
+            while True:
+                calls = [account for account, payload in self.requests
+                         if json.loads(payload['messages'][1]['content'])['task'] == task]
+                if len(calls) >= 3:
+                    return
+                await asyncio.sleep(.01)
+
+        for idx in range(4):
+            task_name = f'Cancelled pass {idx}'
+            job = await self.post('run', dict(self.params, task=task_name, models=models, client_id=uuid.uuid4().hex))
+            await asyncio.wait_for(arrivals(task_name), 3)
+            await self.post(f"jobs/{job['id']}/cancel", {})
+
+        blocked_cid = uuid.uuid4().hex
+        before_count = len(self.requests)
+        rejected = await self.client.post('/api/work/run', json=dict(
+            self.params, task='Fifth pass over cap', models=models, client_id=blocked_cid,
+        ))
+        self.assertEqual(rejected.status, 409)
+        body = await rejected.json()
+        self.assertEqual(body.get('code'), 'work_worker_capacity')
+        self.assertNotEqual(body.get('code'), 'rate_limited')
+        self.assertIn('后台收尾', body.get('error', ''))
+        self.assertEqual(len(self.requests), before_count)
+
+        # Ensure English translation exists for the capacity message.
+        work_js = (Path(__file__).resolve().parents[1] / 'web/work.js').read_text(encoding='utf-8')
+        self.assertIn(body['error'], work_js)
+
+        # Release all 4 cancelled passes, then verify the same client_id succeeds once capacity drains.
+        self.release.set()
+        for _ in range(100):
+            res = await self.client.post('/api/work/run', json=dict(
+                self.params, task='Fifth pass over cap', models=models, client_id=blocked_cid,
+            ))
+            if res.status == 200:
+                recovered = await res.json()
+                break
+            self.assertEqual(res.status, 409)
+            await asyncio.sleep(.02)
+        else:
+            self.fail('WorkMode did not recover worker capacity after cancelled passes drained')
+        done = await self.finish(recovered['id'])
+        self.assertEqual(done['status'], 'completed')
+        self.assertEqual(len(done['calls']), 3)
+
+    async def test_worker_quota_never_leaks_on_exception_or_early_cancel(self):
+        from types import SimpleNamespace
+
+        mode = WorkMode(None, None, None, Problem)
+        self.addAsyncCleanup(mode.close, None)
+        mode.job = dict(id='j1', phase='proposal', status='running', calls=[], changes=[])
+        seat = SimpleNamespace(id='s1', model='m1', reply=lambda *a: (_ for _ in ()).throw(RuntimeError('boom')))
+        msgs = [dict(role='system', content='sys'), dict(role='user', content='hi')]
+
+        # 1. checkpoint() raises inside launch() -> inflight_calls must roll back to 0.
+        with patch.object(mode, 'checkpoint', side_effect=OSError('disk full')):
+            with self.assertRaises(OSError):
+                mode.launch([seat], msgs)
+        self.assertEqual(mode.inflight_calls, 0)
+
+        # 2. asyncio.create_task() raises inside launch() -> inflight_calls must roll back to 0.
+        def fail_create_task(coro):
+            coro.close()
+            raise RuntimeError('loop error')
+
+        with patch('server.work_mode.asyncio.create_task', side_effect=fail_create_task):
+            with self.assertRaises(RuntimeError):
+                mode.launch([seat], msgs)
+        self.assertEqual(mode.inflight_calls, 0)
+
+        # 3. Cancelled before run_in_executor -> slot released and seat.reply not invoked.
+        called = False
+
+        def never_call(*args):
+            nonlocal called
+            called = True
+
+        seat_early = SimpleNamespace(id='s1', model='m1', reply=never_call)
+        mode.launch([seat_early], msgs)
+        mode.stop.set()
+        await asyncio.gather(*tuple(mode.runners))
+        self.assertFalse(called)
+        self.assertEqual(mode.inflight_calls, 0)
+
+        # 4. seat.reply raises unexpected RuntimeError -> slot released.
+        mode.launch([seat], msgs)
+        await asyncio.gather(*tuple(mode.runners))
+        self.assertEqual(mode.inflight_calls, 0)
+
+        # 5. run_in_executor raises RuntimeError -> slot released.
+        loop = asyncio.get_running_loop()
+        with patch.object(loop, 'run_in_executor', side_effect=RuntimeError('executor broken')):
+            mode.launch([seat], msgs)
+            await asyncio.gather(*tuple(mode.runners))
+        self.assertEqual(mode.inflight_calls, 0)

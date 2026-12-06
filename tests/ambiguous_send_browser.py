@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from playwright.async_api import async_playwright, expect
+from browser_helper import launch_chromium
 from history_navigation_browser import service
 
 
@@ -23,7 +24,7 @@ async def main():
           patch('server.local.check_latest', return_value=None),
           patch('server.local.gateway_json', return_value=reply) as gateway):
         async with async_playwright() as pw:
-            browser = await pw.chromium.launch(channel='chrome')
+            browser = await launch_chromium(pw)
             try:
                 async with service(Path(tmp)) as url:
                     page = await browser.new_page()

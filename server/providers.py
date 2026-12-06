@@ -69,9 +69,10 @@ def discover_draft(data):
 
 
 class Providers:
-    def __init__(self, directory):
+    def __init__(self, directory, *, active_http=None):
         from .chatgpt import ChatGPT
-        self.chatgpt = ChatGPT(directory)
+        self.active_http = active_http
+        self.chatgpt = ChatGPT(directory, active_http=active_http)
         self.path = Path(directory) / 'providers.json'
         self.storage = 'windows-dpapi' if os.name == 'nt' else 'memory-only'
         self.lock = threading.RLock()

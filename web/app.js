@@ -286,6 +286,7 @@ function seatFields() {
         changed();
         if (key !== 'model') { rendered = []; timeline.replaceChildren(); }
         render();
+        if (key === 'model' && ready) restartRecovery();
       };
       row.append(field);
     }
@@ -320,6 +321,7 @@ async function openSettings(category = 'providers', browse = false) {
     if (!prefsReady) loadPreferences(await json('/api/preferences'));
     appearance(); fillLimits(savedLimits()); seatFields(); prefsDialog.showModal(); showCategory(category);
     window.roundtableLibrary.openSettings(browse);
+    if (ready) restartRecovery({immediate: needsCatalogFetch()});
   } catch (error) { notice(text('app.prefs.openFailed', {error:error.message})); }
 }
 $('settings').onclick = () => openSettings('providers', true);
@@ -839,23 +841,141 @@ async function checkUpdate() {
 }
 let startupDelay = 1000;
 let recoveryDelay = 1000;
+let recoveryTimer = null;
+let recoveryGeneration = 0;
+let catalogLoaded = false;
+let lastCatalogSig = '';
+let lastCatalogAttemptAt = 0;
+let stableCatalogRetries = 0;
+let failedCatalogRetries = 0;
+let failedPrefsRetries = 0;
+const MAX_STABLE_CATALOG_RETRIES = 6;
+const MAX_FAILED_RECOVERY_RETRIES = 10;
+const VISIBILITY_REFRESH_THROTTLE_MS = 30000;
+
+function catalogSignature(list) {
+  return JSON.stringify([...list].sort());
+}
+function missingSelectedModels() {
+  return selectedModels().filter(route => !models.includes(route));
+}
+function needsCatalogFetch() {
+  return !catalogLoaded || (prefsReady ? missingSelectedModels().length > 0 : !models.length);
+}
+function needsBackgroundCatalog() {
+  if (failedCatalogRetries >= MAX_FAILED_RECOVERY_RETRIES) return false;
+  if (!catalogLoaded) return true;
+  if (!prefsReady) return !models.length && stableCatalogRetries < MAX_STABLE_CATALOG_RETRIES;
+  const missing = missingSelectedModels();
+  if (!missing.length) return false;
+  // Direct routes come from local in-memory provider settings; a 200 catalog missing only direct/ routes will not self-heal.
+  if (!missing.some(route => !route.startsWith('direct/'))) return false;
+  return stableCatalogRetries < MAX_STABLE_CATALOG_RETRIES;
+}
+function needsBackgroundPrefs() {
+  return !prefsReady && failedPrefsRetries < MAX_FAILED_RECOVERY_RETRIES;
+}
+function applyCatalog(list, {resetStable = false} = {}) {
+  models = list;
+  const sig = catalogSignature(list);
+  const changed = !catalogLoaded || sig !== lastCatalogSig;
+  catalogLoaded = true;
+  failedCatalogRetries = 0;
+  lastCatalogSig = sig;
+  lastCatalogAttemptAt = Date.now();
+  if (resetStable || changed) stableCatalogRetries = 0;
+  else stableCatalogRetries++;
+  if (prefsDialog.open) seatFields();
+}
+function clearRecoveryTimer() {
+  if (recoveryTimer !== null) {
+    clearTimeout(recoveryTimer);
+    recoveryTimer = null;
+  }
+}
 function recoverStartup() {
-  const needsCatalog = () => prefsReady ? selectedModels().length > 0 && !routesReady() : !models.length;
-  if (prefsReady && !needsCatalog()) return;
-  setTimeout(async () => {
+  clearRecoveryTimer();
+  const wantCatalog = needsBackgroundCatalog();
+  const wantPrefs = needsBackgroundPrefs();
+  if (!wantCatalog && !wantPrefs) return;
+  const gen = recoveryGeneration;
+  recoveryTimer = setTimeout(async () => {
+    recoveryTimer = null;
+    if (gen !== recoveryGeneration) return;
     if (!document.hidden) {
-      await Promise.allSettled([
-        needsCatalog() && json('/api/models').then(catalog => {
-          models = catalog.models;
-          if (prefsDialog.open) seatFields();
-        }),
-        !prefsReady && json('/api/preferences').then(loadPreferences),
+      const fetchCatalog = needsBackgroundCatalog();
+      const fetchPrefs = needsBackgroundPrefs();
+      if (fetchCatalog) lastCatalogAttemptAt = Date.now();
+      const [catResult, prefResult] = await Promise.allSettled([
+        fetchCatalog ? json('/api/models') : Promise.resolve(null),
+        fetchPrefs ? json('/api/preferences') : Promise.resolve(null),
       ]);
+      if (gen !== recoveryGeneration) return;
+      let hadFailure = false;
+      if (fetchCatalog) {
+        if (catResult.status === 'fulfilled') applyCatalog(catResult.value.models);
+        else {
+          hadFailure = true;
+          failedCatalogRetries++;
+          stableCatalogRetries = 0;
+        }
+      }
+      if (fetchPrefs) {
+        if (prefResult.status === 'fulfilled') {
+          failedPrefsRetries = 0;
+          loadPreferences(prefResult.value);
+        } else {
+          hadFailure = true;
+          failedPrefsRetries++;
+        }
+      }
       render();
-      recoveryDelay = Math.min(recoveryDelay * 2, 30000);
+      recoveryDelay = Math.min(recoveryDelay * 2, hadFailure ? 300000 : 30000);
     }
-    recoverStartup();
+    if (gen === recoveryGeneration) recoverStartup();
   }, recoveryDelay);
+}
+function restartRecovery({immediate = false} = {}) {
+  clearRecoveryTimer();
+  recoveryGeneration++;
+  recoveryDelay = 1000;
+  stableCatalogRetries = 0;
+  failedCatalogRetries = 0;
+  failedPrefsRetries = 0;
+  if (!immediate) {
+    recoverStartup();
+    return;
+  }
+  const gen = recoveryGeneration;
+  const fetchCatalog = needsCatalogFetch();
+  const fetchPrefs = !prefsReady;
+  if (fetchCatalog) lastCatalogAttemptAt = Date.now();
+  void Promise.allSettled([
+    fetchCatalog ? json('/api/models') : Promise.resolve(null),
+    fetchPrefs ? json('/api/preferences') : Promise.resolve(null),
+  ]).then(([catResult, prefResult]) => {
+    if (gen !== recoveryGeneration) return;
+    if (fetchCatalog) {
+      if (catResult.status === 'fulfilled') applyCatalog(catResult.value.models, {resetStable: true});
+      else failedCatalogRetries++;
+    }
+    if (fetchPrefs) {
+      if (prefResult.status === 'fulfilled') {
+        failedPrefsRetries = 0;
+        loadPreferences(prefResult.value);
+      } else {
+        failedPrefsRetries++;
+      }
+    }
+    render();
+    recoverStartup();
+  });
+}
+function resumeRecoveryOnReturn() {
+  if (!document.hidden && (needsCatalogFetch() || !prefsReady) && recoveryTimer === null
+      && Date.now() - lastCatalogAttemptAt >= VISIBILITY_REFRESH_THROTTLE_MS) {
+    restartRecovery({immediate: true});
+  }
 }
 async function start() {
   if (ready) return;
@@ -867,11 +987,12 @@ async function start() {
       catch (error) { if (!(await fetch('/api/rooms')).ok) throw error; }
       history.replaceState(null,'',location.pathname + location.search);
     }
+    lastCatalogAttemptAt = Date.now();
     const [catalog, historyResult] = await Promise.allSettled([
       json('/api/models'), json('/api/rooms'), json('/api/preferences').then(loadPreferences),
     ]);
     if (historyResult.status === 'fulfilled') rooms = historyResult.value.rooms;
-    if (catalog.status === 'fulfilled') models = catalog.value.models;
+    if (catalog.status === 'fulfilled') applyCatalog(catalog.value.models, {resetStable: true});
 
     if (catalog.status === 'rejected' && historyResult.status === 'rejected') throw historyResult.reason;
     ready = true;
@@ -880,7 +1001,13 @@ async function start() {
     notice(); render(); connect(); recoverStartup();
     void window.roundtableArtifacts?.follow(location.hash);
     setInterval(() => { if (!document.hidden && (connectionState !== 'online' || room?.thinking)) refresh(); }, 2000);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        refresh();
+        resumeRecoveryOnReturn();
+      }
+    });
+    window.addEventListener('focus', resumeRecoveryOnReturn);
     void checkUpdate(); setInterval(checkUpdate, 3600000);
   } catch (error) {
     connectionState = 'failed'; renderConnection(); notice(error.message);

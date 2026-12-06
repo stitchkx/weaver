@@ -1,6 +1,7 @@
 """Text-only model calls through the provider selected by the local owner."""
 import http.client
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
@@ -33,6 +34,9 @@ class DirectSeat(Seat):
             except ProviderError as exc:
                 raise SeatError(str(exc)) from None
             conversation = (pid, self.room_id) if self.room_id else None
+            active_http = getattr(self.providers, 'active_http', None)
+            if active_http is not None and complete is _DEFAULT_COMPLETE:
+                return complete(target, messages, max_tokens, conversation=conversation, active_http=active_http)
             return complete(target, messages, max_tokens, conversation=conversation)
 
         return self.calls.call('direct', model, execute, **context)
@@ -43,7 +47,7 @@ def _opencode_go(url):
             and url.port in (None, 443) and url.path.rstrip('/') == '/inference/go/openai/v1')
 
 
-def request_json(target, method, suffix, payload=None, timeout=120, *, conversation=None):
+def request_json(target, method, suffix, payload=None, timeout=120, *, conversation=None, active_http=None):
     protocol, address, _, key = target
     url = endpoint(address)
     path = url.path.rstrip('/') + suffix
@@ -70,11 +74,12 @@ def request_json(target, method, suffix, payload=None, timeout=120, *, conversat
         host = '127.0.0.1' if url.hostname == 'localhost' else url.hostname
         conn = http.client.HTTPConnection(host, url.port, timeout=timeout)
     try:
-        conn.request(method, path, body, headers)
-        with conn.getresponse() as response:
-            if not 200 <= response.status < 300:
-                raise UpstreamError.http('直连服务商', response.status, response.getheader('Retry-After'))
-            raw = response.read(2 * 1024 * 1024 + 1)
+        with (active_http.track(conn) if active_http is not None else nullcontext(conn)):
+            conn.request(method, path, body, headers)
+            with conn.getresponse() as response:
+                if not 200 <= response.status < 300:
+                    raise UpstreamError.http('直连服务商', response.status, response.getheader('Retry-After'))
+                raw = response.read(2 * 1024 * 1024 + 1)
         if len(raw) > 2 * 1024 * 1024:
             raise ValueError
         data = json.loads(raw)
@@ -91,7 +96,7 @@ def request_json(target, method, suffix, payload=None, timeout=120, *, conversat
         conn.close()
 
 
-def complete(target, messages, max_tokens, timeout=120, *, conversation=None):
+def complete(target, messages, max_tokens, timeout=120, *, conversation=None, active_http=None):
     protocol, address, model, key = target
     payload = {'model': model}
     if protocol == 'anthropic':
@@ -109,7 +114,10 @@ def complete(target, messages, max_tokens, timeout=120, *, conversation=None):
             endpoint(address).hostname == 'api.openai.com' and model.startswith('gpt-'))
         limit_field = 'max_completion_tokens' if modern else 'max_tokens'
         payload.update(messages=messages, **{limit_field: max_tokens})
-    data = request_json(target, 'POST', suffix, payload, timeout, conversation=conversation)
+    if active_http is not None and request_json is _DEFAULT_REQUEST_JSON:
+        data = request_json(target, 'POST', suffix, payload, timeout, conversation=conversation, active_http=active_http)
+    else:
+        data = request_json(target, 'POST', suffix, payload, timeout, conversation=conversation)
     try:
         usage = data.get('usage') or {}
         if protocol == 'anthropic':
@@ -152,6 +160,10 @@ def complete(target, messages, max_tokens, timeout=120, *, conversation=None):
         return Reply(text, estimate_messages(messages), estimate(text), True, model)
     except (OSError, http.client.HTTPException, ValueError, KeyError, AttributeError, TypeError, IndexError, RecursionError):
         raise UpstreamError('直连服务商未返回有效的纯文本回复，请检查模型和协议设置。', 'invalid_response') from None
+
+
+_DEFAULT_REQUEST_JSON = request_json
+_DEFAULT_COMPLETE = complete
 
 
 def discovered_models(target):
