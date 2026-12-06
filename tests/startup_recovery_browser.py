@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from playwright.async_api import async_playwright, expect
+from browser_helper import launch_chromium
 from history_navigation_browser import service
 
 
@@ -24,7 +25,7 @@ async def main():
     with TemporaryDirectory() as directory, patch('server.local.catalog', return_value=[model]), \
             patch('server.local.read_catalog', return_value=[model]), patch('server.local.check_latest', return_value=None):
         async with service(Path(directory)) as url, async_playwright() as pw:
-            browser = await pw.chromium.launch(channel='chrome')
+            browser = await launch_chromium(pw)
             try:
                 page = await browser.new_page()
                 await page.route(re.compile(r'/api/(models|rooms|session)$'), route_api)
@@ -49,7 +50,7 @@ async def single_failure(victim):
           patch('server.local.read_catalog', return_value=[model]), patch('server.local.check_latest', return_value=None),
           patch('server.local.gateway_json', return_value=reply) as gateway):
         async with service(Path(directory)) as url, async_playwright() as pw:
-            browser = await pw.chromium.launch(channel='chrome')
+            browser = await launch_chromium(pw)
             try:
                 page = await browser.new_page()
                 await page.goto(url)
@@ -92,7 +93,7 @@ async def partial_catalog(case):
           patch('server.local.read_catalog', return_value=[model]), patch('server.local.check_latest', return_value=None),
           patch('server.local.gateway_json', return_value=reply) as gateway):
         async with service(Path(directory)) as url, async_playwright() as pw:
-            browser = await pw.chromium.launch(channel='chrome')
+            browser = await launch_chromium(pw)
             try:
                 page = await browser.new_page()
                 await page.goto(url)

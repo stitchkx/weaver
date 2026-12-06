@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from aiohttp import web
 from playwright.async_api import async_playwright, expect
+from browser_helper import launch_chromium
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from agent_roundtable.seats import UpstreamError
@@ -53,7 +54,7 @@ async def work_fixture(second_model_failures=0, propose_change=False, second_mod
               patch('server.local.gateway_json', side_effect=gateway),
               patch('server.work_picker.pick_directory', return_value=str(second))):
             async with async_playwright() as pw:
-                browser = await pw.chromium.launch(channel='chrome')
+                browser = await launch_chromium(pw)
                 await runner.setup()
                 try:
                     await web.SockSite(runner, sock).start()
