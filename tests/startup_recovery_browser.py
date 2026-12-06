@@ -124,25 +124,180 @@ async def partial_catalog(case):
                     await expect(page.locator('#timeline')).to_contain_text('Fixture reply')
                     assert gateway.call_count == 1
                 else:
-                    for i, delay in enumerate([1000, 2000, 4000, 8000, 16000, 30000, 30000], 2):
+                    for i, delay in enumerate([1000, 2000, 4000, 8000, 16000, 30000], 2):
                         if case == 'unselected':
                             await page.clock.fast_forward(delay)
                             continue
                         async with page.expect_response('**/api/models', timeout=3000) as response:
                             await page.clock.fast_forward(delay)
                         await (await response.value).finished()
-                        # Let recovery consume the response before advancing time again.
-                        await page.wait_for_function(f'models.length === 1 && recoveryDelay === {min(delay * 2, 30000)}')
+                        expected_delay = min(delay * 2, 30000)
+                        await page.wait_for_function(f'models.length === 1 && recoveryDelay === {expected_delay}')
                         assert len(attempts) == i, attempts
                         assert delay <= attempts[-1] - attempts[-2] <= delay + 1000, attempts
                     if case == 'unselected':
                         assert len(attempts) == 1, attempts
+                    else:
+                        # After 6 consecutive identical 200 responses, background polling must stop.
+                        await page.wait_for_function('recoveryTimer === null')
+                        await page.clock.fast_forward(300000)
+                        assert len(attempts) == 7, f'Expected polling to stop after 6 retries, got {len(attempts)}: {attempts}'
+                        # Opening settings restarts recovery and fetches /api/models immediately.
+                        recover_now = True
+                        async def catalog_recover(route):
+                            attempts.append(await page.evaluate('Date.now()'))
+                            routes = [direct, model] if recover_now else [direct]
+                            await route.fulfill(json={'models': routes})
+                        await page.unroute('**/api/models', catalog)
+                        await page.route('**/api/models', catalog_recover)
+                        async with page.expect_response('**/api/models', timeout=3000) as response:
+                            await page.locator('#members').click()
+                        await (await response.value).finished()
+                        await page.keyboard.press('Escape')
+                        await expect(page.locator('#send')).to_be_enabled(timeout=3000)
+                        assert len(attempts) == 8, attempts
             finally:
                 await browser.close()
     print(f'PASS catalog recovery: {case}; request timestamps: {attempts}')
 
 
+async def f2_stop_and_resume_cases():
+    direct_present = 'direct/fixture/present'
+    direct_missing = 'direct/fixture/missing'
+    magpie_missing = 'codex/gpt-f2-missing'
+    magpie_other = 'codex/gpt-f2-other'
+    with (TemporaryDirectory() as directory,
+          patch('server.local.catalog', return_value=[magpie_missing]),
+          patch('server.local.read_catalog', return_value=[magpie_missing]),
+          patch('server.local.check_latest', return_value=None)):
+        root = Path(directory)
+        async with async_playwright() as pw:
+            browser = await launch_chromium(pw)
+            try:
+                # 1. Missing only a direct/ route with HTTP 200 catalog must not poll in background.
+                (root / 'direct').mkdir()
+                async with service(root / 'direct') as url:
+                    page = await browser.new_page()
+                    await page.goto(url)
+                    await expect(page.locator('#connection')).to_have_class('online')
+                    await page.evaluate(
+                        '''route => fetch('/api/preferences', {method:'PATCH', headers:{'Content-Type':'application/json'},
+                        body:JSON.stringify({seats:{s1:{model:route}}})})''',
+                        direct_missing,
+                    )
+                    await page.clock.install()
+                    direct_attempts = []
+
+                    async def direct_catalog(route):
+                        direct_attempts.append(await page.evaluate('Date.now()'))
+                        await route.fulfill(json={'models': [direct_present]})
+
+                    await page.route('**/api/models', direct_catalog)
+                    await page.reload()
+                    await expect(page.locator('#connection')).to_have_class('online')
+                    await page.wait_for_function('prefsReady && recoveryTimer === null')
+                    await page.clock.fast_forward(300000)
+                    assert len(direct_attempts) == 1, f'direct-only missing should not poll: {direct_attempts}'
+                    await page.close()
+
+                # 2. Catalog content change resets the 6-retry stable counter; throttled visibilitychange recovers.
+                (root / 'change').mkdir()
+                async with service(root / 'change') as url:
+                    page = await browser.new_page()
+                    await page.goto(url)
+                    await expect(page.locator('#connection')).to_have_class('online')
+                    await page.evaluate(
+                        '''route => fetch('/api/preferences', {method:'PATCH', headers:{'Content-Type':'application/json'},
+                        body:JSON.stringify({seats:{s1:{model:route}}})})''',
+                        magpie_missing,
+                    )
+                    await page.clock.install()
+                    change_attempts = []
+                    restore_on_visible = False
+
+                    async def changing_catalog(route):
+                        change_attempts.append(await page.evaluate('Date.now()'))
+                        if restore_on_visible:
+                            routes = [direct_present, magpie_missing]
+                        elif len(change_attempts) >= 3:
+                            routes = [direct_present, magpie_other]
+                        else:
+                            routes = [direct_present]
+                        await route.fulfill(json={'models': routes})
+
+                    await page.route('**/api/models', changing_catalog)
+                    await page.reload()
+                    await expect(page.locator('#connection')).to_have_class('online')
+                    # Initial (1: [direct]), retry 1 (2: [direct], stable=1), retry 2 (3: [direct, other], reset stable=0),
+                    # then 6 identical retries (4..9) before stopping.
+                    for expected_count, delay in enumerate([1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000], 2):
+                        async with page.expect_response('**/api/models', timeout=3000) as response:
+                            await page.clock.fast_forward(delay)
+                        await (await response.value).finished()
+                        assert len(change_attempts) == expected_count, change_attempts
+                    await page.wait_for_function('recoveryTimer === null')
+                    await page.clock.fast_forward(10000)
+                    # < 30s since last fetch: visibilitychange must be throttled.
+                    await page.evaluate('''() => {
+                        Object.defineProperty(document, 'hidden', {configurable: true, get: () => false});
+                        document.dispatchEvent(new Event('visibilitychange'));
+                    }''')
+                    assert len(change_attempts) == 9, f'visibilitychange was not throttled: {change_attempts}'
+                    # Advance past 30s throttle and dispatch visibilitychange -> must re-fetch and recover.
+                    restore_on_visible = True
+                    await page.clock.fast_forward(25000)
+                    async with page.expect_response('**/api/models', timeout=3000) as response:
+                        await page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+                    await (await response.value).finished()
+                    await page.locator('#message').fill('Recovered via visibilitychange')
+                    await expect(page.locator('#send')).to_be_enabled(timeout=3000)
+                    assert len(change_attempts) == 10, change_attempts
+                    await page.close()
+
+                # 3. Failing /api/models backs off up to 300s and stops after bounded retries.
+                (root / 'fail').mkdir()
+                async with service(root / 'fail') as url:
+                    page = await browser.new_page()
+                    await page.goto(url)
+                    await expect(page.locator('#connection')).to_have_class('online')
+                    await page.clock.install()
+                    fail_attempts = []
+
+                    async def failing_catalog(route):
+                        fail_attempts.append(await page.evaluate('Date.now()'))
+                        await route.fulfill(status=502, json={'error': 'Synthetic catalog failure'})
+
+                    await page.route('**/api/models', failing_catalog)
+                    await page.reload()
+                    await expect(page.locator('#connection')).to_have_class('online')
+                    fail_delays = [1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 300000]
+                    for expected_count, delay in enumerate(fail_delays, 2):
+                        async with page.expect_response('**/api/models', timeout=3000) as response:
+                            await page.clock.fast_forward(delay)
+                        await (await response.value).finished()
+                        assert len(fail_attempts) == expected_count, fail_attempts
+                        assert delay <= fail_attempts[-1] - fail_attempts[-2] <= delay + 1000, fail_attempts
+                    await page.wait_for_function('recoveryTimer === null')
+                    await page.clock.fast_forward(600000)
+                    assert len(fail_attempts) == 11, f'Expected failure backoff to stop after 10 retries: {fail_attempts}'
+                    await page.close()
+            finally:
+                await browser.close()
+    print('PASS F2 direct-only no-poll, catalog-change reset, throttled visibilitychange, and 300s failure stop')
+
+
 if __name__ == '__main__':
     case = sys.argv[1] if len(sys.argv) > 1 else None
-    asyncio.run(partial_catalog(case) if case in {'partial', 'backoff', 'unselected'}
-                else single_failure(case) if case else main())
+    if case == 'backoff':
+        async def run_backoff():
+            await partial_catalog('backoff')
+            await f2_stop_and_resume_cases()
+        asyncio.run(run_backoff())
+    elif case == 'f2':
+        asyncio.run(f2_stop_and_resume_cases())
+    elif case in {'partial', 'unselected'}:
+        asyncio.run(partial_catalog(case))
+    elif case:
+        asyncio.run(single_failure(case))
+    else:
+        asyncio.run(main())

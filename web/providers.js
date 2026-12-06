@@ -342,7 +342,8 @@ const providerSettings = (() => {
     if (version !== refreshId) return;
     if (catalog.status === 'fulfilled') {
       magpieSettings = catalog.value;
-      models = catalog.value.models;
+      if (typeof applyCatalog === 'function') applyCatalog(catalog.value.models, {resetStable: true});
+      else models = catalog.value.models;
     } else {
       magpieSettings = undefined;
     }
@@ -355,6 +356,7 @@ const providerSettings = (() => {
     list();
     $('seat-list').querySelectorAll('select').forEach((field, i) => fillRouteOptions(field, profile(i).model));
     render();
+    if (typeof restartRecovery === 'function' && ready) restartRecovery();
     if (providers.status === 'rejected') throw providers.reason;
 
   }
