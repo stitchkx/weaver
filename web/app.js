@@ -41,7 +41,9 @@ async function request(path, body, method = 'POST') {
   });
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.error?.message || error.error || text('app.requestFailed', {status:response.status}));
+    const failure = new Error(error.error?.message || error.error || text('app.requestFailed', {status:response.status}));
+    failure.status = response.status;
+    throw failure;
   }
   return response;
 }
@@ -51,23 +53,37 @@ async function json(path, body, method) {
 const roomPath = () => `/api/rooms/${encodeURIComponent(selected)}`;
 const chatDrafts = new Map();
 const draftWrites = new Map();
+const draftReceipts = new Map();
+const restoredDrafts = new Set();
 let chatDraftTimer;
 let draftDirty = false;
 const chatDraftKey = () => selected ? `chat:${selected}` : preferences.temporaryChats === true ? 'temporary:new' : 'chat:new';
 
-function saveChatDraft(key, draft) {
+function saveChatDraft(key, draft, clientId = null) {
   chatDrafts.set(key, draft);
+  if (!draft || clientId) restoredDrafts.delete(key);
+  if (clientId) draftReceipts.set(key, clientId);
+  else draftReceipts.delete(key);
   if (key === 'temporary:new') return Promise.resolve(true);
   const write = () => fetch('/api/drafts', {
     method:'PUT', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({key,text:draft,files:[]}), keepalive:true,
+    body:JSON.stringify({key,text:draft,files:[],...(clientId ? {client_id:clientId} : {})}), keepalive:true,
   }).then(response => { if (!response.ok) throw new Error(); });
   const result = (draftWrites.get(key) || Promise.resolve()).catch(() => {}).then(write);
   draftWrites.set(key, result);
   return result.then(() => true, () => {
-    if (chatDraftKey() === key) notice(ui.language === 'en' ? 'Could not save the draft locally.' : '草稿暂时无法保存到本机。');
+    if (chatDraftKey() === key && !sending) notice(ui.language === 'en' ? 'Could not save the draft locally.' : '草稿暂时无法保存到本机。');
     return false;
   }).finally(() => { if (draftWrites.get(key) === result) draftWrites.delete(key); });
+}
+
+async function waitForDraftWrite(write, deadline) {
+  let timer;
+  try {
+    return await Promise.race([write, new Promise(resolve => {
+      timer = setTimeout(() => resolve(false), Math.max(0, deadline - performance.now()));
+    })]);
+  } finally { clearTimeout(timer); }
 }
 
 function flushChatDraft() {
@@ -84,8 +100,12 @@ async function restoreChatDraft() {
     return;
   }
   try {
-    const {text: saved} = await json(`/api/drafts?key=${encodeURIComponent(key)}`);
-    if (!chatDrafts.has(key)) chatDrafts.set(key, saved);
+    const {text: saved, client_id: clientId} = await json(`/api/drafts?key=${encodeURIComponent(key)}`);
+    if (!chatDrafts.has(key)) {
+      chatDrafts.set(key, saved);
+      if (saved) restoredDrafts.add(key);
+      if (clientId) draftReceipts.set(key, clientId);
+    }
     if (chatDraftKey() === key && !draftDirty && !input.value) {
       input.value = chatDrafts.get(key);
       render();
@@ -649,10 +669,12 @@ async function openRoom(id) {
 }
 $('new-chat').onclick = () => { if (!sending) { select(''); input.focus(); } };
 input.oninput = () => {
+  restoredDrafts.delete(chatDraftKey());
   draftDirty = true;
   clearTimeout(chatDraftTimer);
   if (ready) chatDraftTimer = setTimeout(flushChatDraft, 250);
   if (pendingPost && pendingPost.draft !== input.value) pendingPost = null;
+  if (chatDrafts.get(chatDraftKey()) !== input.value) draftReceipts.delete(chatDraftKey());
   $('send').disabled = !ready || sending || (selected ? !room : !routesReady()) || !input.value.trim();
 };
 function showEmoji(open) {
@@ -695,9 +717,14 @@ $('composer').onsubmit = async event => {
   if (!message || $('send').disabled || room?.archived) return;
   if (room && /^\/(续|renew)\s+\d+$/.test(message) && !window.confirm(text('app.chat.confirmCommand', {command:message}))) return;
   const originalDraftKey = chatDraftKey();
+  const draftWarning = () => ui.language === 'en'
+    ? 'Could not save the draft locally. After restarting, a repeated send may not be detected.'
+    : '草稿未能保存到本机，重启后可能无法识别重复发送。';
+  let shownDraftWarning;
   void flushChatDraft();
   sending = true; revision++; notice(); render();
   try {
+    let draftDeadline;
     if (!selected) {
       const topic = Array.from(message).slice(0, 4000).join('');
       const seats = defaults.map((_, index) => ({index, model: profile(index).model})).filter(seat => seat.model);
@@ -706,7 +733,8 @@ $('composer').onsubmit = async event => {
       selected = String(created.id);
       clearTimeout(chatDraftTimer);
       draftDirty = false;
-      const moved = await saveChatDraft(chatDraftKey(), input.value);
+      draftDeadline = performance.now() + 1500;
+      const moved = await waitForDraftWrite(saveChatDraft(chatDraftKey(), input.value), draftDeadline);
       if (moved) void saveChatDraft(originalDraftKey, '');
       if (seats.some((seat, position) => seat.index !== position)) {
         (preferences.roomSeatOrder ||= {})[selected] = seats.map(seat => seat.index);
@@ -718,11 +746,26 @@ $('composer').onsubmit = async event => {
     const payload = {text:message};
     if (room.mode === 'chat') {
       if (pendingPost?.id !== selected || pendingPost.draft !== draft) {
-        pendingPost = {id:selected, draft, key:crypto.randomUUID().replaceAll('-', '')};
+        const key = chatDraftKey();
+        const savedId = chatDrafts.get(key) === draft ? draftReceipts.get(key) : null;
+        const last = room.messages?.findLast(m => m.kind === 'human' || m.kind === 'user');
+        if (restoredDrafts.has(key) && !savedId && last?.text === message && !window.confirm(ui.language === 'en'
+          ? 'The last message is identical. Send it again?' : '上一条消息内容相同。仍要发送吗？')) return;
+        pendingPost = {id:selected, draft, key:savedId || crypto.randomUUID().replaceAll('-', '')};
       }
       payload.client_id = pendingPost.key;
+      draftDeadline ??= performance.now() + 1500;
+      // Only bound the wait. Late saves and the eventual clear must stay in order.
+      if (await waitForDraftWrite(saveChatDraft(chatDraftKey(), draft, payload.client_id), draftDeadline)) {
+        if (originalDraftKey !== chatDraftKey()) void saveChatDraft(originalDraftKey, '');
+      } else {
+        shownDraftWarning = draftWarning();
+        notice(shownDraftWarning);
+      }
+      if (input.value !== draft) { draftDirty = true; void flushChatDraft(); }
     }
     room = await json(`${roomPath()}/post`, payload);
+    if (shownDraftWarning && $('notice').textContent === shownDraftWarning) notice();
     pendingPost = null;
     if (originalDraftKey !== chatDraftKey()) void saveChatDraft(originalDraftKey, '');
     if (input.value === draft) {
@@ -735,7 +778,10 @@ $('composer').onsubmit = async event => {
       void flushChatDraft();
     }
     $('scroll').scrollTop = $('scroll').scrollHeight;
-  } catch (error) { notice(error.message); }
+  } catch (error) {
+    const failure = ui.language === 'en' ? `Send failed: ${error.message}` : `发送失败：${error.message}`;
+    notice(shownDraftWarning ? `${failure} ${draftWarning()}` : error.message);
+  }
   finally { revision++; sending = false; render(); refresh(); }
 };
 $('export').onclick = async () => {
@@ -791,7 +837,28 @@ async function checkUpdate() {
     $('update-link').href = update.url; $('update-dialog').showModal(); shownVersions.add(update.version);
   } catch { /* Release lookup is independent of local chat. */ }
 }
+let startupDelay = 1000;
+let recoveryDelay = 1000;
+function recoverStartup() {
+  const needsCatalog = () => prefsReady ? selectedModels().length > 0 && !routesReady() : !models.length;
+  if (prefsReady && !needsCatalog()) return;
+  setTimeout(async () => {
+    if (!document.hidden) {
+      await Promise.allSettled([
+        needsCatalog() && json('/api/models').then(catalog => {
+          models = catalog.models;
+          if (prefsDialog.open) seatFields();
+        }),
+        !prefsReady && json('/api/preferences').then(loadPreferences),
+      ]);
+      render();
+      recoveryDelay = Math.min(recoveryDelay * 2, 30000);
+    }
+    recoverStartup();
+  }, recoveryDelay);
+}
 async function start() {
+  if (ready) return;
   appearance(); renderConnection(); render();
   try {
     const hash = new URLSearchParams(location.hash.slice(1));
@@ -810,12 +877,18 @@ async function start() {
     ready = true;
     if (draftDirty) void flushChatDraft();
     else void restoreChatDraft();
-    render(); connect();
-    await window.roundtableArtifacts?.follow(location.hash);
+    notice(); render(); connect(); recoverStartup();
+    void window.roundtableArtifacts?.follow(location.hash);
     setInterval(() => { if (!document.hidden && (connectionState !== 'online' || room?.thinking)) refresh(); }, 2000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
     void checkUpdate(); setInterval(checkUpdate, 3600000);
-  } catch (error) { connectionState = 'failed'; renderConnection(); notice(error.message); }
+  } catch (error) {
+    connectionState = 'failed'; renderConnection(); notice(error.message);
+    if (!ready) {
+      setTimeout(start, startupDelay);
+      startupDelay = Math.min(startupDelay * 2, 30000);
+    }
+  }
 }
 window.addEventListener('weaver:languagechange', () => {
   appearance(); renderConnection(); renderPreferenceStatus(); renderDiscussionCommands(); renderEmojiPalette();

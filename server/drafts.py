@@ -42,7 +42,11 @@ class Drafts(_ProtectedRecords):
             if draft is None:
                 return entries.get(key, _EMPTY)
             previous = entries.pop(key, None)
-            draft = {**(previous or _EMPTY), **draft}
+            prior = previous or _EMPTY
+            if not {'text', 'files'} <= draft.keys():
+                draft = {**prior, **draft}
+                if draft['text'] != prior['text']:
+                    draft.pop('client_id', None)
             if draft != _EMPTY:
                 entries[key] = draft
                 if len(entries) > 100:
@@ -76,7 +80,7 @@ def register_drafts(app, directory, store, object_body, problem):
     async def put(request):
         data = await object_body(request)
         fields = data.keys() - {'key'}
-        if 'key' not in data or not fields or fields - {'text', 'files'} or (request.method == 'PUT' and len(fields) != 2):
+        if 'key' not in data or not fields or fields - {'text', 'files', 'client_id'} or (request.method == 'PUT' and not {'text', 'files'} <= fields):
             raise problem(400, 'Invalid draft payload.')
         key = drafts.validate_key(data['key'])
         text, files = data.get('text', ''), data.get('files', [])
@@ -91,6 +95,11 @@ def register_drafts(app, directory, store, object_body, problem):
             raise problem(400, 'Invalid draft text or file list.') from None
         if 'files' in data:
             data['files'] = list(dict.fromkeys(files))
+        if 'client_id' in data:
+            client_id = data['client_id']
+            if (not key.startswith('chat:') or key == 'chat:new' or request.method != 'PUT'
+                    or not text.strip() or not isinstance(client_id, str) or not re.fullmatch(_ID, client_id)):
+                raise problem(400, 'Invalid draft submission identifier.')
         del data['key']
         return web.json_response(await asyncio.to_thread(drafts.access, key, data))
 

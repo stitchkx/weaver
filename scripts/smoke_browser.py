@@ -1,7 +1,7 @@
 """Exercise the extracted browser package using an isolated profile and model fixture."""
 import argparse
 from contextlib import closing
-from hashlib import file_digest
+from hashlib import sha256
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -79,8 +79,11 @@ def run(archive):
             if proc.returncode not in (0, -15):
                 raise RuntimeError(f'Launcher exited {proc.returncode}: {stderr}')
             gateway.shutdown()
+    digest = sha256()
     with archive.open('rb') as stream:
-        print(f'PASS {archive.name} SHA-256 {file_digest(stream, "sha256").hexdigest()}')
+        for chunk in iter(lambda: stream.read(128 * 1024), b''):
+            digest.update(chunk)
+    print(f'PASS {archive.name} SHA-256 {digest.hexdigest()}')
 
 
 def check(proc, gateway, sample):

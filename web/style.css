@@ -201,7 +201,7 @@ input, select { min-width: 0; border: 1px solid var(--line); border-radius: 7px;
 @media (max-width: 720px) {
   body { display: block; }
   main { height: 100%; }
-  #sidebar { position: fixed; z-index: 6; inset: 0 auto 0 0; width: min(290px, 85vw); background: var(--rail); visibility: hidden; transform: translateX(-100%); transition: transform .18s ease, visibility .18s; }
+  #sidebar { position: fixed; z-index: 6; inset: 0 auto 0 0; width: min(290px, 85vw); background: var(--rail); visibility: hidden; transform: translateX(-100%); transition: transform .18s ease; }
   body.drawer #sidebar { visibility: visible; transform: none; }
   #menu { display: grid; place-items: center; width: 44px; height: 44px; flex: none; font-size: 19px; }
   .topbar { min-height: 54px; gap: 5px; padding-inline: 5px 9px; }

@@ -77,8 +77,8 @@ def restore(snapshot, engine, seats):
         room.events.append({'type': 'message', 'message': asdict(message)})
         if entry.get('pinned', tag == 'topic'):
             room.pinned.add(mid)
-        if kind != 'system' and tag != 'pass':
-            room._seen.update(_grams(message.text))
+        if kind == 'ai' and tag != 'pass':
+            room._recent_grams.append(_grams(message.text))
         if kind in ('human', 'ai') and tag != 'summary':
             sources += 1
         if not engine and message.seat_id in room.errors:

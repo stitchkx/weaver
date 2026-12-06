@@ -83,9 +83,18 @@ async def main():
                 await page.locator('#settings-search').fill('恢复')
                 await page.keyboard.press('Enter')
                 await expect(page.locator('#settings-archive')).to_be_visible()
-                await page.locator('#archive-search').fill('不存在')
+                search = page.locator('#archive-search')
+                for locale, hint in (
+                    ('zh-CN', '按标题搜索已归档的聊天'),
+                    ('en', 'Search archived chats by title'),
+                    ('zh-CN', '按标题搜索已归档的聊天'),
+                ):
+                    await page.evaluate('(locale) => window.weaverI18n.setLanguage(locale)', locale)
+                    await expect(search).to_have_attribute('placeholder', hint)
+                    await expect(search).to_have_accessible_name(hint)
+                await search.fill('继续讨论')  # In the message body, not the title.
                 await expect(page.locator('#archived-list')).to_have_text('没有匹配的聊天')
-                await page.locator('#archive-search').fill('历史')
+                await search.fill('历史')
                 await screenshot(page, 'archived-settings')
                 await page.get_by_role('button', name='恢复「历史导航验证」').click()
                 await expect(page.locator('#archive-status')).to_contain_text('已恢复')

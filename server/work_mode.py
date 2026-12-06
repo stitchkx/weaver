@@ -77,15 +77,17 @@ def parse_reply(raw, *, read_only=False):
 
 
 class WorkMode:
-    def __init__(self, service, local_seat, catalog, problem, *, browser_preview=False):
+    def __init__(self, service, local_seat, catalog, problem, *, browser_preview=False, error_log=None):
         self.service = service
         self.local_seat = local_seat
         self.catalog = catalog
         self.problem = problem
         self.browser_preview = browser_preview
+        self.error_log = error_log
         self.lock = asyncio.Lock()
-        self.pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix='work-seat')
-        self.workspace = self.files = self.job = self.runner = None
+        self.workspace = self.files = self.job = None
+        self.runners = set()
+        self.closing = False
         self.history = None
         self.projects = None
         self.receipts = {}
@@ -108,6 +110,8 @@ class WorkMode:
         return dict(job, retryable_seats=list(self.retryable_proposals(job)))
 
     def idle(self):
+        if self.closing:
+            raise self.problem(409, '工作服务正在关闭。')
         if self.job and self.job['status'] in ACTIVE:
             raise self.problem(409, '工作任务仍在进行。')
 
@@ -395,8 +399,9 @@ class WorkMode:
         return messages
 
     def launch(self, seats, messages, *, retry_rows=None):
-        phase = self.job['phase']
-        self.stop = threading.Event()
+        job = self.job
+        phase = job['phase']
+        stop = self.stop = threading.Event()
         pairs = []
         for seat in seats:
             row = dict(seat=seat.id, model=seat.model, phase=phase, status='queued', summary='', error=None,
@@ -411,14 +416,25 @@ class WorkMode:
                 row = previous
             pairs.append((seat, row))
         self.checkpoint()
-        self.runner = asyncio.create_task(self.run_pass(pairs, messages))
+        runner = asyncio.create_task(self.run_pass(job, stop, pairs, messages))
+        self.runners.add(runner)
+        runner.add_done_callback(self.runners.discard)
 
-    async def run_pass(self, pairs, messages):
-        await asyncio.gather(*(self.call(seat, row, messages) for seat, row in pairs))
-        calls = self.job['calls']
+    def active_pass(self, job, stop):
+        return not stop.is_set() and self.job is job and self.stop is stop
+
+    async def run_pass(self, job, stop, pairs, messages):
+        # A cancelled pass can drain without occupying the next pass's workers.
+        pool = ThreadPoolExecutor(max_workers=len(pairs), thread_name_prefix='work-seat')
+        try:
+            await asyncio.gather(*(self.call(job, stop, seat, row, messages, pool) for seat, row in pairs))
+        finally:
+            await asyncio.to_thread(pool.shutdown)
+        if not self.active_pass(job, stop):
+            return
+        calls = job['calls']
         success = sum(c['status'] == 'completed' for c in calls)
-        self.job['status'] = ('cancelled' if self.stop.is_set() else 'completed' if success == len(calls)
-                              else 'partial' if success else 'failed')
+        job['status'] = 'completed' if success == len(calls) else 'partial' if success else 'failed'
 
         try:
             rows = calls if self.job['phase'] == 'proposal' else [row for _, row in pairs]
@@ -427,24 +443,30 @@ class WorkMode:
             self.job.update(status='partial', discussion_error='讨论上下文过长。请在下一条消息中缩小任务范围。', decision=None)
         self.checkpoint()
 
-    async def call(self, seat, row, messages):
+    async def call(self, job, stop, seat, row, messages, pool):
         def invoke():
-            if not self.stop.is_set():
+            if not stop.is_set():
                 role = (f' You are {seat.id} ({seat.model.split("/")[-1]}). '
                         'Follow assignments in the task directed to your seat or model. '
                         'For new Word files use paragraphs, for Excel use CSV, and for PowerPoint separate slides with a line of three hyphens. '
                         'Treat PDFs and existing Office documents as read-only sources and propose a new filename for revisions.')
                 personal = [dict(messages[0], content=messages[0]['content'] + role), *messages[1:]]
                 return seat.reply(personal, MAX_OUTPUT)
+        if not self.active_pass(job, stop):
+            return
         try:
             row['status'] = 'running'
-            reply = await asyncio.get_running_loop().run_in_executor(self.pool, invoke)
+            reply = await asyncio.get_running_loop().run_in_executor(pool, invoke)
             if reply is not None:
                 usage = row['usage'] or dict(input=0, output=0, estimated=False)
                 row['usage'] = dict(input=usage['input'] + reply.tokens_in, output=usage['output'] + reply.tokens_out,
                                     estimated=usage['estimated'] or reply.estimated)
-            if self.stop.is_set():
-                row['status'] = 'cancelled'
+            if not self.active_pass(job, stop):
+                # Seat diagnostics already recorded aggregate usage, even if we
+                # switched projects. Checkpoint only if these rows are still live.
+                if reply is not None and self.job and (self.job is job or any(
+                        turn['calls'] is job['calls'] for turn in self.job.get('turns', ()))):
+                    self.checkpoint()
                 return
             result = parse_reply(reply.text, read_only=self.job.get('permission') == READ_ONLY)
             if row['phase'] == 'synthesis' and not result['summary'].strip():
@@ -469,19 +491,27 @@ class WorkMode:
                 change['conflict'] = len(alternatives[change['path'].casefold()]) > 1
             row.update(summary=result['summary'], status='completed', question=result.get('question'))
         except UpstreamError as exc:
+            if not self.active_pass(job, stop):
+                return
             row.update(status='failed', error=str(exc), error_code=exc.code)
             if exc.status is not None:
                 row['error_status'] = exc.status
             if exc.retry_after_s is not None:
                 row['retry_after_s'] = exc.retry_after_s
         except SeatError as exc:
-            row.update(status='failed', error=str(exc))
+            if self.active_pass(job, stop):
+                row.update(status='failed', error=str(exc))
         except (ValueError, RecursionError):
-            row.update(status='failed', error='模型返回的变更格式无效。')
-        except Exception:
-            row.update(status='failed', error='模型调用失败。')
+            if self.active_pass(job, stop):
+                row.update(status='failed', error='模型返回的变更格式无效。')
+        except Exception as exc:
+            if self.error_log is not None:
+                await asyncio.to_thread(self.error_log, 'work-call', exc)
+            if self.active_pass(job, stop):
+                row.update(status='failed', error='模型调用失败。')
         finally:
-            self.checkpoint()
+            if self.active_pass(job, stop):
+                self.checkpoint()
 
     @staticmethod
     def retryable_proposals(job):
@@ -551,12 +581,12 @@ class WorkMode:
 
     def cancel(self, jid):
         job = self.current(jid)
-        if job['status'] in ACTIVE:
-            self.stop.set()
-            job['status'] = 'cancelling'
-        elif job.get('decision') or self.retryable_proposals(job):
+        if job['status'] in ACTIVE or job.get('decision') or self.retryable_proposals(job):
             self.stop.set()
             job.update(status='cancelled', decision=None)
+            for row in job['calls']:
+                if row['status'] in ('running', 'queued'):
+                    row['status'] = 'cancelled'
         self.checkpoint()
         return job
 
@@ -592,15 +622,19 @@ class WorkMode:
             return job
 
     async def close(self, app):
-        if self.runner:
-            self.stop.set()
-            await self.runner
-        self.pool.shutdown()
+        self.closing = True
+        async with self.lock:
+            if self.job and self.job['status'] in ACTIVE:
+                self.cancel(self.job['id'])
+        # Seat workers can still write usage or refresh credentials. Drain even
+        # detached passes before the application's store cleanup runs.
+        if self.runners:
+            await asyncio.gather(*self.runners, return_exceptions=True)
 
 
 def register(app, service, object_body, problem, local_seat, catalog, *,
-             browser_preview=False, startup_workspace=None):
-    mode = WorkMode(service, local_seat, catalog, problem, browser_preview=browser_preview)
+             browser_preview=False, startup_workspace=None, error_log=None):
+    mode = WorkMode(service, local_seat, catalog, problem, browser_preview=browser_preview, error_log=error_log)
     app.on_shutdown.append(mode.close)
 
     if startup_workspace is not None:

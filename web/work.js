@@ -74,6 +74,13 @@
     '将把各成员的提案交给原参与模型互审。这会再次调用模型并消耗额度。继续？': 'Send each proposal to the participating models for peer review? This makes additional model calls and consumes usage.',
     '确认将 {count} 项改动写入「{project}」？': 'Apply {count} change(s) to “{project}”?',
     '已将 {count} 项改动写入 {project}。': 'Applied {count} change(s) to {project}.',
+    '写入成功 {applied} 项，失败 {failed} 项。': 'Applied: {applied}. Failed: {failed}.',
+    '已写入：{path}。': 'Applied: {path}.',
+    '写入失败：{path}。{reason}': 'Failed: {path}. {reason}',
+    '文件已在预览后修改': 'File changed since preview',
+    '未能核实写入结果，请刷新后查看。': 'Could not verify the writes. Refresh to check their status.',
+    '服务端未确认写入。': 'The server did not confirm the write.',
+    '未能刷新文件列表。': 'Could not refresh the file list.',
     '模型返回的变更格式无效。': 'The model returned changes in an invalid format.',
     '模型调用失败。': 'The model call failed.',
     '{service}请求失败（HTTP {status}）。': '{service} request failed (HTTP {status}).',
@@ -147,6 +154,7 @@
     '只读轮次不能写入文件。': 'This turn has read-only access.',
     '未找到变更。': 'This change could not be found.',
     '此文件已有变更被应用。': 'Changes have already been applied to this file.',
+    '本机记录暂时无法读写。': 'Local records are temporarily unavailable.',
     '重试提案': 'Retry proposal',
     '重试 {model} 的提案': 'Retry proposal from {model}',
     '使用原始任务及当时共享的文件和路径再次调用此模型。': 'Call this model again with the original task and any files and paths shared with it.',
@@ -920,6 +928,12 @@
   $('work-view').addEventListener('keydown',event => {
     if (event.key === 'Escape' && $('work-view').classList.contains('work-sidebar-open')) sidebar(false,$('work-sidebar-toggle'));
   });
+  document.addEventListener('work:replacement-status', ({detail:state}) => {
+    if (!busy && workspace && job && state.workspace?.id === workspace.id && threadId(state.job) === threadId(job)) {
+      showJob(state.job);
+      poll();
+    }
+  });
   $('work-refresh').onclick = () => action(sync);
   $('preferences').addEventListener('close',() => { if (visible()) void action(sync); });
   $('work-pick').onclick = () => action(async () => {
@@ -993,15 +1007,62 @@
     if (confirm(uiText('将把各成员的提案交给原参与模型互审。这会再次调用模型并消耗额度。继续？')))
       void action(async () => showJob(await work(`jobs/${encodeURIComponent(job.id)}/review`,{})));
   };
+  function writeFailure(error) {
+    if (error?.message === 'File changed since preview') return uiText('文件已在预览后修改');
+    const reason = error?.message || '服务端未确认写入。';
+    const translated = uiText(reason);
+    if (!error || window.weaverI18n.language !== 'en' || translated !== reason) return translated;
+    return error.status ? `Write failed (HTTP ${error.status}).` : 'Write failed.';
+  }
   function applySelected(jobId, selected) {
     const turn = job?.id === jobId ? job : job?.turns?.find(item => item.id === jobId);
     if (busy || active() || !turn || turn.permission === READ_ONLY || !selected.length) return;
     const values = {count:selected.length,project:workspace.name};
     if (!confirm(uiText('确认将 {count} 项改动写入「{project}」？',values))) return;
     void action(async () => {
-      for (const id of selected) showJob(await work('apply',{workspace_id:workspace.id,job_id:jobId,change_id:id}));
+      const paths = new Map(turn.changes.map(change => [change.id,change.path]));
+      const errors = new Map();
+      let current;
+      for (const id of selected) {
+        try {
+          current = await work('apply',{workspace_id:workspace.id,job_id:jobId,change_id:id});
+        } catch (error) {
+          if (selected.length === 1) throw new Error(writeFailure(error));
+          errors.set(id, error);
+        }
+      }
+      if (selected.length > 1) {
+        try {
+          const state = await work('status');
+          if (state.workspace?.id !== workspace.id || threadId(state.job) !== threadId(job)) throw new Error();
+          current = state.job;
+        } catch {
+          if (current) showJob(current);
+          throw new Error('未能核实写入结果，请刷新后查看。');
+        }
+      }
+      const saved = current.id === jobId ? current : current.turns?.find(item => item.id === jobId);
+      if (!saved) throw new Error('未能核实写入结果，请刷新后查看。');
+      showJob(current);
+      const results = selected.map(id => ({path:paths.get(id),
+        applied:saved.changes.some(change => change.id === id && change.applied),
+        reason:writeFailure(errors.get(id)),
+      }));
       ++previewVersion; $('work-preview').hidden = true;
-      await listFiles(); message(uiText('已将 {count} 项改动写入 {project}。',values));
+      const applied = results.filter(result => result.applied).length;
+      const failed = results.length - applied;
+      const summary = selected.length === 1 ? uiText('已将 {count} 项改动写入 {project}。',values) : [
+        uiText('写入成功 {applied} 项，失败 {failed} 项。',{applied,failed}),
+        ...results.map(result => uiText(result.applied ? '已写入：{path}。' : '写入失败：{path}。{reason}',result)),
+      ].join(' ');
+      try { await listFiles(); }
+      catch {
+        message(`${summary} ${uiText('未能刷新文件列表。')}`);
+        $('work-refresh').hidden = false;
+        return;
+      }
+      message(summary);
+      if (failed) $('work-refresh').hidden = false;
     });
   }
   $('work-apply').onclick = () => applySelected(job.id,[...picks.values()]);

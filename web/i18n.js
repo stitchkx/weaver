@@ -217,7 +217,7 @@
     '新对话在退出软件后清除': 'Clear new chats when the app closes',
     '本对话置顶': 'Pinned in this chat',
     '删除当前对话…': 'Delete this chat…',
-    '搜索已归档的聊天': 'Search archived chats',
+    '按标题搜索已归档的聊天': 'Search archived chats by title',
     '当前对话预算': 'Current chat budget',
     '成员阅读前文和撰写回复都会计入用量。开始聊天时无需预估，用量接近上限时可以追加。': 'Reading chat history and writing replies both count toward usage. You can add more when the chat nears its limit.',
     '追加一次': 'Add more usage',

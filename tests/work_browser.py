@@ -19,14 +19,15 @@ from server.work_files import WorkspaceFiles
 
 
 @asynccontextmanager
-async def work_fixture(second_model_failures=0, propose_change=False, second_model_error=None):
+async def work_fixture(second_model_failures=0, propose_change=False, second_model_error=None, proposal_paths=()):
     models = ['codex/gpt-first', 'codex/gpt-second']
     calls = []
 
     def gateway(method, path, payload):
         context = json.loads(payload['messages'][1]['content'])
         calls.append((payload['model'], context))
-        changes = [{'path': 'proposal.md', 'text': 'Proposed text'}] if propose_change else []
+        paths = proposal_paths or (('proposal.md',) if propose_change else ())
+        changes = [{'path': path, 'text': context['task']} for path in paths]
         output = json.dumps(dict(summary='Fixture proposal', changes=changes))
         if payload['model'] == models[1] and sum(model == models[1] for model, _ in calls) <= second_model_failures:
             if second_model_error is not None:
@@ -36,7 +37,7 @@ async def work_fixture(second_model_failures=0, propose_change=False, second_mod
                 'usage': {'prompt_tokens': 7, 'completion_tokens': 5}}
 
     with socket.socket() as sock, tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         project = root / 'Workshop'
         project.mkdir()
         second = root / 'Archive'
@@ -56,7 +57,8 @@ async def work_fixture(second_model_failures=0, propose_change=False, second_mod
                 await runner.setup()
                 try:
                     await web.SockSite(runner, sock).start()
-                    page = await browser.new_page()
+                    context = await browser.new_context()
+                    page = await context.new_page()
                     page.set_default_timeout(5000)
                     errors = []
                     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -353,10 +355,236 @@ async def english_work():
         print('PASS: Work composer, file search and selection, proposal, discussion, and diff controls switch languages in place')
 
 
+async def delivery_versions(stale_tab=False):
+    async with work_fixture(propose_change=True) as (page, models, _, _):
+        page.on('dialog', lambda dialog: dialog.accept())
+        await page.locator('#work-members').click()
+        await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+        await page.keyboard.press('Escape')
+        stale = None
+        language = 'zh-CN' if stale_tab == 'zh' else 'en'
+        for task in ('First delivery', 'Second delivery'):
+            if task == 'Second delivery' and stale_tab:
+                stale = await page.context.new_page()
+                await stale.goto(page.url)
+                await stale.locator('#mode-work').click()
+                await expect(stale.locator('.work-deliverable')).to_have_count(1)
+            if task == 'Second delivery':
+                await page.locator('#work-attach').click()
+                await page.locator('#work-files input[value="proposal.md"]').check()
+                await page.keyboard.press('Escape')
+            await page.locator('#work-task').fill(task)
+            await page.locator('#work-run').click()
+            await expect(page.locator('#work-job-task')).to_have_text(task)
+            await expect(page.locator('#work-progress')).to_contain_text('已完成')
+            await page.locator('#work-changes input').check()
+            await page.locator('#work-apply').click()
+            await expect(page.locator('#work-message')).to_contain_text('已将 1 项改动写入')
+
+        rows = page.locator('.work-deliverable')
+        await expect(rows).to_have_count(2)
+        await expect(rows.first).to_contain_text('第 2 次任务')
+        await expect(rows.last).to_contain_text('第 1 次任务')
+        if stale:
+            page = stale
+            rows = page.locator('.work-deliverable')
+            await expect(rows).to_have_count(1)
+        await page.locator('#ui-language').select_option(language, force=True)
+        await expect(rows.last).to_contain_text('Task 1' if language == 'en' else '第 1 次任务')
+        preview = re.compile('Preview' if language == 'en' else '预览')
+        await rows.last.get_by_role('button', name=preview).click()
+        content = page.locator('#work-result-preview-text')
+        await expect(content).to_have_text('A later delivery replaced this file.' if language == 'en' else '文件已被后续交付覆盖。')
+        if stale_tab in {'en', 'zh'}:
+            await page.route('**/api/work/status', lambda route: route.abort('connectionreset'))
+        await page.get_by_role('button', name='Show replacement delivery' if language == 'en' else '查看替代交付').click()
+        if stale_tab in {'en', 'zh'}:
+            await expect(content).to_have_text('Refresh to view the replacement delivery.' if language == 'en' else '请刷新后查看替代交付。')
+        else:
+            await expect(rows).to_have_count(2)
+            await expect(rows.first.get_by_role('button', name=preview)).to_be_focused()
+        if stale_tab in {'en', 'zh'}:
+            print(f'PASS: stale tab shows refresh hint ({stale_tab})')
+        elif stale_tab:
+            print('PASS: stale tab locates replacement after status refresh')
+        else:
+            print('PASS: same-name deliveries show their turns and older previews explain replacement')
+
+
+async def cross_thread_delivery():
+    async with work_fixture(propose_change=True) as (page, models, _, root):
+        page.on('dialog', lambda dialog: dialog.accept())
+        for task in ('Original delivery', 'Other conversation delivery'):
+            if task != 'Original delivery':
+                await page.locator('#work-new').click()
+            await page.locator('#work-members').click()
+            await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+            await page.keyboard.press('Escape')
+            if task != 'Original delivery':
+                await page.locator('#work-attach').click()
+                await page.locator('#work-files input[value="proposal.md"]').check()
+                await page.keyboard.press('Escape')
+            await page.locator('#work-task').fill(task)
+            await page.locator('#work-run').click()
+            await expect(page.locator('#work-job-task')).to_have_text(task)
+            await page.locator('#work-changes input').check()
+            await page.locator('#work-apply').click()
+            await expect(page.locator('#work-message')).to_contain_text('已将 1 项改动写入')
+        await page.get_by_role('button', name='Original delivery', exact=True).click()
+        await expect(page.locator('#work-job-task')).to_have_text('Original delivery')
+        await page.locator('.work-deliverable').get_by_role('button', name=re.compile('预览')).click()
+        await expect(page.locator('#work-result-preview-text')).to_have_text('文件已被修改（可能是织雀的其他对话或外部程序）。')
+        assert (root / 'Workshop' / 'proposal.md').read_text(encoding='utf-8') == 'Other conversation delivery'
+    print('PASS: cross-conversation replacement does not claim an external edit')
+
+
+async def mixed_batch_results():
+    for language, summary, written, failed in (
+        ('zh-CN', '写入成功 1 项，失败 1 项', '已写入：written.md', '写入失败：conflict.md。文件已在预览后修改'),
+        ('en', 'Applied: 1. Failed: 1.', 'Applied: written.md', 'Failed: conflict.md. File changed since preview'),
+    ):
+        async with work_fixture(proposal_paths=('conflict.md', 'written.md')) as (page, models, _, root):
+            page.on('dialog', lambda dialog: dialog.accept())
+            await page.locator('#ui-language').select_option(language, force=True)
+            await page.locator('#work-members').click()
+            await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+            await page.keyboard.press('Escape')
+            project = root / 'Workshop'
+            (project / 'conflict.md').write_text('Original version', encoding='utf-8')
+            await page.reload()
+            await page.locator('#mode-work').click()
+            await expect(page.locator('#work-new')).to_be_enabled()
+            await page.locator('#work-members').click()
+            await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+            await page.keyboard.press('Escape')
+            await page.locator('#ui-language').select_option(language, force=True)
+            await page.locator('#work-attach').click()
+            await page.locator('#work-files input[value="conflict.md"]').check()
+            await page.keyboard.press('Escape')
+            await page.locator('#work-task').fill('Write both files')
+            await page.locator('#work-run').click()
+            await expect(page.locator('#work-changes section').filter(has_text='conflict.md')).to_be_visible()
+            (project / 'conflict.md').write_text('External version', encoding='utf-8')
+            for name in ('conflict.md', 'written.md'):
+                await page.locator('#work-changes section').filter(has_text=name).locator('input').check()
+            await page.locator('#work-apply').click()
+            status = page.locator('#work-message')
+            await expect(status).to_contain_text(summary)
+            await expect(status).to_contain_text(written)
+            await expect(status).to_contain_text(failed)
+            assert (project / 'conflict.md').read_text(encoding='utf-8') == 'External version'
+            assert (project / 'written.md').read_text(encoding='utf-8') == 'Write both files'
+            await expect(page.locator('#work-changes section').filter(has_text='conflict.md').locator('input')).to_be_enabled()
+        print(f'PASS: batch continues after a conflict and reports both files ({language})')
+
+
+async def lost_batch_response():
+    names = ('first.md', 'second.md')
+    async with work_fixture(proposal_paths=names) as (page, models, _, root):
+        page.on('dialog', lambda dialog: dialog.accept())
+        await page.locator('#work-members').click()
+        await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+        await page.keyboard.press('Escape')
+        await page.locator('#work-task').fill('Write both files')
+        await page.locator('#work-run').click()
+        for name in names:
+            await page.locator('#work-changes section').filter(has_text=name).locator('input').check()
+        statuses = []
+
+        async def lose_second(route):
+            response = await route.fetch()
+            statuses.append(response.status)
+            if len(statuses) == 2:
+                await route.abort('connectionreset')
+            else:
+                await route.fulfill(response=response)
+
+        await page.route('**/api/work/apply', lose_second)
+        await page.locator('#work-apply').click()
+        await expect(page.locator('#work-message')).to_contain_text('写入成功 2 项，失败 0 项')
+        assert statuses == [200, 200], statuses
+        state = await page.evaluate("() => json('/api/work/status')")
+        assert {c['path'] for c in state['job']['changes'] if c['applied']} == set(names)
+        for name in names:
+            assert (root / 'Workshop' / name).read_text(encoding='utf-8') == 'Write both files'
+    print('PASS: batch summary reconciles a lost response with both persisted writes')
+
+
+async def batch_with_failed_status():
+    names = ('first.md', 'second.md')
+    async with work_fixture(proposal_paths=names) as (page, models, _, root):
+        page.on('dialog', lambda dialog: dialog.accept())
+        await page.locator('#work-members').click()
+        await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+        await page.keyboard.press('Escape')
+        await page.locator('#work-task').fill('Write both files')
+        await page.locator('#work-run').click()
+        for name in names:
+            await page.locator('#work-changes section').filter(has_text=name).locator('input').check()
+        await page.route('**/api/work/status', lambda route: route.abort('connectionreset'))
+        await page.locator('#work-apply').click()
+        await expect(page.locator('#work-message')).to_contain_text('未能核实写入结果，请刷新后查看。')
+        for name in names:
+            assert (root / 'Workshop' / name).read_text(encoding='utf-8') == 'Write both files'
+        await expect(page.locator('#work-changes [data-pending-write]')).to_have_count(0)
+        await expect(page.locator('#work-apply')).to_be_disabled()
+        await expect(page.locator('#work-refresh')).to_be_visible()
+    print('PASS: confirmed writes leave the pending list even when final status fails')
+
+
+async def localized_write_errors():
+    for language in ('en', 'zh-CN'):
+        names = ('storage.md', 'unknown.md', 'conflict.md', 'single.md')
+        errors = dict(zip(names, [(503, '本机记录暂时无法读写。'), (507, '合成未知写入错误。'),
+                                  (409, '此文件已有变更被应用。'), (507, '合成未知写入错误。')]))
+        async with work_fixture(proposal_paths=names) as (page, models, _, _):
+            page.on('dialog', lambda dialog: dialog.accept())
+            await page.locator('#ui-language').select_option(language, force=True)
+            await page.locator('#work-members').click()
+            await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+            await page.keyboard.press('Escape')
+            await page.locator('#work-task').fill('Apply fixture files')
+            await page.locator('#work-run').click()
+            inputs = {name: page.locator('#work-changes section').filter(has_text=name).locator('input') for name in names}
+            by_id = {}
+            for name, input_ in inputs.items():
+                by_id[await input_.get_attribute('value')] = errors[name]
+                if name != 'single.md':
+                    await input_.check()
+
+            async def fail(route):
+                status, message = by_id[route.request.post_data_json['change_id']]
+                await route.fulfill(status=status, json={'error': message})
+
+            await page.route('**/api/work/apply', fail)
+            await page.locator('#work-apply').click()
+            notice = page.locator('#work-message')
+            if language == 'en':
+                await expect(notice).to_contain_text('Applied: 0. Failed: 3.')
+                assert not re.search(r'[\u3400-\u9fff]', await notice.inner_text())
+                for reason in ('Local records are temporarily unavailable.', 'Write failed (HTTP 507).',
+                               'Changes have already been applied to this file.'):
+                    await expect(notice).to_contain_text(reason)
+            else:
+                for _, reason in errors.values():
+                    await expect(notice).to_contain_text(reason)
+            for name in names[:-1]:
+                await inputs[name].uncheck()
+            await inputs['single.md'].check()
+            await page.locator('#work-apply').click()
+            await expect(notice).to_have_text('Write failed (HTTP 507).' if language == 'en' else errors['single.md'][1])
+    print('PASS: write errors translate known reasons and localize unknown reasons')
+
+
 async def main():
     checks = {'scope': directory_sharing, 'draft': draft_restoration, 'draft-reload': draft_reload_during_restore,
               'shortcut': send_shortcut, 'retry': manual_retry, 'retry-network': retry_after_lost_response,
-              'english': english_work, 'english-provider': english_provider_failure}
+              'english': english_work, 'english-provider': english_provider_failure,
+              'delivery-versions': delivery_versions, 'cross-thread-delivery': cross_thread_delivery, 'mixed-batch': mixed_batch_results, 'lost-batch': lost_batch_response, 'batch-status-failed': batch_with_failed_status,
+              'localized-write-errors': localized_write_errors,
+              'stale-delivery': lambda: delivery_versions(True),
+              'stale-delivery-en': lambda: delivery_versions('en'),
+              'stale-delivery-zh': lambda: delivery_versions('zh')}
     for name in sys.argv[1:] or checks:
         await checks[name]()
 

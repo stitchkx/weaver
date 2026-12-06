@@ -2,7 +2,7 @@
 import argparse
 import asyncio
 from contextlib import ExitStack, contextmanager
-from hashlib import file_digest
+from hashlib import sha256
 import os
 from pathlib import Path
 import re
@@ -148,8 +148,9 @@ async def check_webview(process, profile):
     startup_log = profile.parent / 'desktop-startup.log'
     ready = profile.parent / 'desktop-ready'
     stage = 'WebView2 debugging endpoint'
-    try:
-        async with asyncio.timeout(45), aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2)) as session:
+    async def probe():
+        nonlocal stage
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2)) as session:
             while win32event.WaitForSingleObject(process, 0) == win32event.WAIT_TIMEOUT:
                 if startup_log.is_file():
                     stage = 'authenticated Weaver page in WebView2'
@@ -187,9 +188,13 @@ async def check_webview(process, profile):
                     except (OSError, IndexError, ValueError, aiohttp.ClientError):
                         continue
                 await asyncio.sleep(0.25)
-    except TimeoutError:
+        raise RuntimeError(f'Weaver.exe exited with status {win32process.GetExitCodeProcess(process)} before {stage}')
+
+    try:
+        await asyncio.wait_for(probe(), 45)
+    except asyncio.TimeoutError:
         raise RuntimeError(f'Timed out waiting for {stage}. Use a desktop session with WebView2 Runtime.') from None
-    raise RuntimeError(f'Weaver.exe exited with status {win32process.GetExitCodeProcess(process)} before {stage}')
+
 
 
 def run(archive, arch, version):
@@ -223,8 +228,11 @@ def run(archive, arch, version):
             if not (data / 'rooms.sqlite3').is_file():
                 raise RuntimeError('Weaver did not create its database in the throwaway data directory')
             close_window(process, pid)
+    digest = sha256()
     with archive.open('rb') as stream:
-        print(f'PASS {archive.name} SHA-256 {file_digest(stream, "sha256").hexdigest()}')
+        for chunk in iter(lambda: stream.read(128 * 1024), b''):
+            digest.update(chunk)
+    print(f'PASS {archive.name} SHA-256 {digest.hexdigest()}')
 
 
 def main():
