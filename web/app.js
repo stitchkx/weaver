@@ -971,6 +971,12 @@ function restartRecovery({immediate = false} = {}) {
     recoverStartup();
   });
 }
+function resumeRecoveryOnReturn() {
+  if (!document.hidden && (needsCatalogFetch() || !prefsReady) && recoveryTimer === null
+      && Date.now() - lastCatalogAttemptAt >= VISIBILITY_REFRESH_THROTTLE_MS) {
+    restartRecovery({immediate: true});
+  }
+}
 async function start() {
   if (ready) return;
   appearance(); renderConnection(); render();
@@ -998,12 +1004,10 @@ async function start() {
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) {
         refresh();
-        if ((needsCatalogFetch() || !prefsReady) && recoveryTimer === null
-            && Date.now() - lastCatalogAttemptAt >= VISIBILITY_REFRESH_THROTTLE_MS) {
-          restartRecovery({immediate: true});
-        }
+        resumeRecoveryOnReturn();
       }
     });
+    window.addEventListener('focus', resumeRecoveryOnReturn);
     void checkUpdate(); setInterval(checkUpdate, 3600000);
   } catch (error) {
     connectionState = 'failed'; renderConnection(); notice(error.message);

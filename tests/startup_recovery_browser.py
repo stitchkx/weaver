@@ -281,9 +281,53 @@ async def f2_stop_and_resume_cases():
                     await page.clock.fast_forward(600000)
                     assert len(fail_attempts) == 11, f'Expected failure backoff to stop after 10 retries: {fail_attempts}'
                     await page.close()
+
+                # 4. Desktop Alt-Tab window focus event reuses the same >=30s throttle and recovers.
+                (root / 'focus').mkdir()
+                async with service(root / 'focus') as url:
+                    page = await browser.new_page()
+                    await page.goto(url)
+                    await expect(page.locator('#connection')).to_have_class('online')
+                    await page.evaluate(
+                        '''route => fetch('/api/preferences', {method:'PATCH', headers:{'Content-Type':'application/json'},
+                        body:JSON.stringify({seats:{s1:{model:route}}})})''',
+                        magpie_missing,
+                    )
+                    await page.clock.install()
+                    focus_attempts = []
+                    restore_on_focus = False
+
+                    async def focus_catalog(route):
+                        focus_attempts.append(await page.evaluate('Date.now()'))
+                        routes = [direct_present, magpie_missing] if restore_on_focus else [direct_present]
+                        await route.fulfill(json={'models': routes})
+
+                    await page.route('**/api/models', focus_catalog)
+                    await page.reload()
+                    await expect(page.locator('#connection')).to_have_class('online')
+                    for expected_count, delay in enumerate([1000, 2000, 4000, 8000, 16000, 30000], 2):
+                        async with page.expect_response('**/api/models', timeout=3000) as response:
+                            await page.clock.fast_forward(delay)
+                        await (await response.value).finished()
+                        assert len(focus_attempts) == expected_count, focus_attempts
+                    await page.wait_for_function('recoveryTimer === null')
+                    await page.clock.fast_forward(10000)
+                    # < 30s since last fetch: window focus must be throttled.
+                    await page.evaluate("window.dispatchEvent(new Event('focus'))")
+                    assert len(focus_attempts) == 7, f'window focus was not throttled: {focus_attempts}'
+                    # Advance past 30s throttle and dispatch window focus -> must re-fetch and recover.
+                    restore_on_focus = True
+                    await page.clock.fast_forward(25000)
+                    async with page.expect_response('**/api/models', timeout=3000) as response:
+                        await page.evaluate("window.dispatchEvent(new Event('focus'))")
+                    await (await response.value).finished()
+                    await page.locator('#message').fill('Recovered via window focus')
+                    await expect(page.locator('#send')).to_be_enabled(timeout=3000)
+                    assert len(focus_attempts) == 8, focus_attempts
+                    await page.close()
             finally:
                 await browser.close()
-    print('PASS F2 direct-only no-poll, catalog-change reset, throttled visibilitychange, and 300s failure stop')
+    print('PASS F2 direct-only no-poll, catalog-change reset, throttled visibilitychange/focus, and 300s failure stop')
 
 
 if __name__ == '__main__':
