@@ -14,7 +14,7 @@ from server.work_files import WorkspaceFiles
 class WorkDeliveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_delivery_distinguishes_a_later_write_from_an_external_edit(self):
         with TemporaryDirectory() as tmp:
-            files = WorkspaceFiles(Path(tmp))
+            files = WorkspaceFiles(Path(tmp).resolve())
             app = web.Application()
 
             def selected(workspace_id):

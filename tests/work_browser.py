@@ -37,7 +37,7 @@ async def work_fixture(second_model_failures=0, propose_change=False, second_mod
                 'usage': {'prompt_tokens': 7, 'completion_tokens': 5}}
 
     with socket.socket() as sock, tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         project = root / 'Workshop'
         project.mkdir()
         second = root / 'Archive'
