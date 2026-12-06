@@ -77,7 +77,7 @@ class WindowsSmokeTests(unittest.TestCase):
                   patch.object(smoke_windows, 'check_exe'),
                   patch.object(smoke_windows, 'check_webview'),
                   patch.object(smoke_windows, 'close_window'), redirect_stdout(output)):
-                smoke_windows.run(archive, 'x64', '0.1.4')
+                smoke_windows.run(archive, 'x64', '0.1.5')
             self.assertIn(f'PASS fixture.zip SHA-256 {sha256(archive.read_bytes()).hexdigest()}',
                           output.getvalue())
 
