@@ -30,8 +30,13 @@ class ActiveConnections:
                 pass
             if os.name == 'nt' and isinstance(sock, socket.socket):
                 # Winsock recv() does not wake on shutdown() while HTTPResponse.fp holds _io_refs > 0.
+                # _real_close is a CPython private API; Windows 3.10/3.13 CI runs test_shutdown_exit to guard it.
+                real_close = getattr(socket.socket, '_real_close', None)
                 try:
-                    socket.socket._real_close(sock)
+                    if real_close is not None:
+                        real_close(sock)
+                    else:
+                        sock.close()
                 except OSError:
                     pass
         try:
