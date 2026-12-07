@@ -1218,3 +1218,17 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         # Pin was cleared.
         project_id = (await self.get('status'))['workspace']['project_id']
         self.assertNotIn(first['thread_id'], WorkProjects(self.root.parent).records()[project_id]['pins'])
+
+    async def test_sending_in_archived_work_thread_auto_unarchives(self):
+        self.release.set()
+        first = await self.finish((await self.post('run', self.params))['id'])
+        tid = first['thread_id']
+        await self.post('archive', dict(workspace_id=self.workspace, thread_id=tid, archived=True))
+        threads = {row['id']: row for row in (await self.get('threads?workspace_id=' + self.workspace))['threads']}
+        self.assertTrue(threads[tid].get('archived'))
+        await self.post('open', dict(workspace_id=self.workspace, thread_id=tid))
+        follow_up = await self.finish((await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex, task='Follow up in archived thread')))['id'])
+        self.assertEqual(follow_up['thread_id'], tid)
+        threads = {row['id']: row for row in (await self.get('threads?workspace_id=' + self.workspace))['threads']}
+        self.assertFalse(threads[tid].get('archived', False))

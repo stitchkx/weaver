@@ -161,14 +161,19 @@ class WorkHistory(_ProtectedRecords):
             self.remember(job, pins=pins)
         rows = self.threads()
         found = False
+        changed = False
+        target_state = bool(archived)
         for row in rows:
             if row['id'] == thread_id:
-                row['archived'] = bool(archived)
+                if bool(row.get('archived')) != target_state:
+                    row['archived'] = target_state
+                    changed = True
                 found = True
                 break
         if not found:
             return False
-        self._write(self.archive / 'index.dpapi', rows)
+        if changed:
+            self._write(self.archive / 'index.dpapi', rows)
         return True
 
     def delete_thread(self, thread_id, *, clear_current=False):

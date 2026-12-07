@@ -256,21 +256,16 @@ class HistoryTests(unittest.TestCase):
         self.start()
         self.assertEqual(self.api('/api/rooms')['rooms'], [])
 
-    def test_delete_rejected_while_model_replying(self):
+    def test_delete_while_model_replying_succeeds_and_discards_late_reply(self):
         self.start()
         path = self.create()
         self.api(path + '/post', {'text': 'interrupted-fixture'})
         self.assertTrue(self.started.wait(2))
         req = urllib.request.Request(self.url + path, method='DELETE', headers={'Origin': self.url})
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self.client.open(req, timeout=5)
-        self.assertEqual(ctx.exception.code, 409)
-        ctx.exception.close()
-        self.release.set()
-        self.idle(path)
-        req = urllib.request.Request(self.url + path, method='DELETE', headers={'Origin': self.url})
         with self.client.open(req, timeout=5) as resp:
             self.assertEqual(resp.status, 200)
+        self.release.set()
+        self.api(path, expected=404)
         self.stop()
         self.start()
         self.assertEqual(self.api('/api/rooms')['rooms'], [])

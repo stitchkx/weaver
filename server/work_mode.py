@@ -272,6 +272,7 @@ class WorkMode:
             self.job['discussion_context'] = dict(base=base, context=context)
             self.base, self.context = base, context
             self.receipts[cid] = signature, jid
+            self.history.set_archived(tid, False)
             self.launch(self.seats, messages)
             return self.job
 

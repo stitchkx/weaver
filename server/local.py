@@ -541,8 +541,6 @@ class Service:
         active = self.rooms.get(room_id)
         if active:
             active.roles.require(user, 'stop')
-            if active.thinking:
-                raise Problem(409, '模型正在回复，请在用量记账后删除。')
         try:
             deleted = drafts.delete_chat(room_id, self.store.delete)
         except (OSError, ValueError):
