@@ -311,3 +311,21 @@ button.filled:hover { background: var(--accent); color: var(--surface); }
   #search-toggle::before { content: '⌕'; font-size: 20px; }
   .topbar > #export::before { content: '⤓'; font-size: 18px; }
 }
+
+/* 分类高亮块：浅色与深色主题均保持文字对比度 ≥ 7.5:1，并带文字标签 */
+.msg-hl { margin: 8px 0; padding: 8px 12px; border-radius: 8px; border-inline-start: 4px solid var(--hl-border); background: var(--hl-bg); color: var(--hl-fg); }
+.msg-hl-tag { display: inline-block; margin-bottom: 4px; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--hl-tag-bg); color: var(--hl-tag-fg); }
+.msg-hl-body > :first-child { margin-top: 2px; }
+.msg-hl-body > :last-child { margin-bottom: 0; }
+.msg-hl-summary { --hl-bg: #eef3fa; --hl-border: #2b5b9e; --hl-fg: #1c2430; --hl-tag-bg: #1e4680; --hl-tag-fg: #ffffff; }
+.msg-hl-agree { --hl-bg: #edf7f0; --hl-border: #1f6e43; --hl-fg: #17291f; --hl-tag-bg: #195c37; --hl-tag-fg: #ffffff; }
+.msg-hl-disagree { --hl-bg: #fdf0f0; --hl-border: #b4232c; --hl-fg: #2e1517; --hl-tag-bg: #991b23; --hl-tag-fg: #ffffff; }
+.msg-hl-conclusion { --hl-bg: #fcf5e6; --hl-border: #8f5300; --hl-fg: #2c200b; --hl-tag-bg: #754300; --hl-tag-fg: #ffffff; }
+.msg-hl-question { --hl-bg: #f5effb; --hl-border: #6b3fa0; --hl-fg: #241733; --hl-tag-bg: #583187; --hl-tag-fg: #ffffff; }
+:root[data-dark="true"] .msg-hl-summary { --hl-bg: #1c2636; --hl-border: #6ca2f0; --hl-fg: #eef3fa; --hl-tag-bg: #284570; --hl-tag-fg: #f0f6ff; }
+:root[data-dark="true"] .msg-hl-agree { --hl-bg: #182b21; --hl-border: #5bc489; --hl-fg: #edf7f0; --hl-tag-bg: #1e4f35; --hl-tag-fg: #edfff4; }
+:root[data-dark="true"] .msg-hl-disagree { --hl-bg: #331c1e; --hl-border: #f07c84; --hl-fg: #fdf0f0; --hl-tag-bg: #6e2329; --hl-tag-fg: #fff0f1; }
+:root[data-dark="true"] .msg-hl-conclusion { --hl-bg: #302615; --hl-border: #e8ad4a; --hl-fg: #fcf5e6; --hl-tag-bg: #61420c; --hl-tag-fg: #fff8eb; }
+:root[data-dark="true"] .msg-hl-question { --hl-bg: #281e36; --hl-border: #b993eb; --hl-fg: #f5effb; --hl-tag-bg: #4b2f73; --hl-tag-fg: #f7f0ff; }
+.highlight-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.highlight-legend .msg-hl-tag { margin-bottom: 0; }

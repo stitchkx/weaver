@@ -178,13 +178,22 @@
       <label class="setting">发送快捷键<select id="send-shortcut"><option value="enter">Enter</option><option value="modifier">Ctrl / ⌘ + Enter</option></select></label>
       <label class="setting">消息字号<select id="chat-font"><option value="small">小</option><option value="standard">标准</option><option value="large">大</option></select></label>
       <label class="setting">减少动态效果<select id="chat-motion"><option value="system">跟随系统</option><option value="reduce">始终减少</option></select></label>
+      <label class="setting">每条消息的讨论轮数<select id="chat-discussion-rounds"><option value="1">1 轮</option><option value="2">2 轮</option><option value="3" selected>3 轮</option><option value="4">4 轮</option><option value="5">5 轮</option></select></label>
+      <label class="setting"><span>分类高亮</span><input id="chat-highlights" type="checkbox" checked></label>
+      <div id="highlight-legend" class="highlight-legend" aria-label="分类高亮图例">
+        <span class="msg-hl-summary msg-hl-tag">总结</span>
+        <span class="msg-hl-agree msg-hl-tag">赞同 @名称</span>
+        <span class="msg-hl-disagree msg-hl-tag">反驳 @名称</span>
+        <span class="msg-hl-conclusion msg-hl-tag">我的结论</span>
+        <span class="msg-hl-question msg-hl-tag">问用户</span>
+      </div>
     </section>
     <section id="settings-advanced" data-page hidden>
       <h3>新对话默认值</h3><p class="hint">从下一次创建对话起生效。已有对话继续使用创建时的额度。</p>
       <form id="chat-limits" novalidate>
-        <label class="setting">上下文窗口（token）<input id="context-tokens" type="number" min="1" max="49999" step="1" required aria-describedby="limits-guide limits-error"></label>
+        <label class="setting">上下文窗口（token）<input id="context-tokens" type="number" min="1" max="65536" step="1" required aria-describedby="limits-guide limits-error"></label>
         <label class="setting">单条回复上限（token）<input id="reply-tokens" type="number" min="1" max="8192" step="1" required aria-describedby="limits-guide limits-error"></label>
-        <p class="hint" id="limits-guide">上下文包括系统提示和聊天记录。两项合计最多 50,000 token。</p>
+        <p class="hint" id="limits-guide">上下文包括系统提示和聊天记录。两项合计最多 150,000 token。</p>
         <p id="limits-error" role="alert"></p>
         <div class="settings-buttons"><button class="filled" type="submit">保存新对话默认值</button><button type="button" id="reset-limits">恢复默认值</button></div>
       </form>

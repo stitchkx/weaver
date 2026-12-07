@@ -149,6 +149,9 @@ function appearance() {
   $('chat-font').value = document.documentElement.dataset.chatFont = font;
   const motion = preferences.chatMotion === 'reduce' ? 'reduce' : 'system';
   $('chat-motion').value = document.documentElement.dataset.chatMotion = motion;
+  const discussionRounds = Math.min(5, Math.max(1, Number(preferences.chatDiscussionRounds) || 3));
+  if ($('chat-discussion-rounds')) $('chat-discussion-rounds').value = String(discussionRounds);
+  if ($('chat-highlights')) $('chat-highlights').checked = preferences.chatHighlights !== false;
   const theme = ['dark','light'].includes(preferences.theme) ? preferences.theme : 'system';
   const opacity = Math.min(100, Math.max(40, Number(preferences.opacity) || 94));
   document.documentElement.dataset.dark = String(theme === 'dark' || (theme === 'system' && systemDark.matches));
@@ -161,11 +164,22 @@ systemDark.addEventListener('change', appearance);
 for (const [id, key] of [['send-shortcut','sendShortcut'], ['chat-font','chatFont'], ['chat-motion','chatMotion']]) {
   $(id).onchange = () => { preferences[key] = $(id).value; appearance(); changed(); };
 }
-const roomTokens = 50000;
-const defaultLimits = {context_tokens:4000, reply_tokens:600};
+$('chat-discussion-rounds')?.addEventListener('change', () => {
+  const n = Math.min(5, Math.max(1, Number($('chat-discussion-rounds').value) || 3));
+  preferences.chatDiscussionRounds = n;
+  changed();
+  if (activeChat()) void postAction(`/rounds ${n}`, `${n}`);
+});
+$('chat-highlights')?.addEventListener('change', () => {
+  preferences.chatHighlights = $('chat-highlights').checked;
+  changed();
+  rendered = []; timeline.replaceChildren(); render();
+});
+const roomTokens = 150000;
+const defaultLimits = {context_tokens:12000, reply_tokens:1200};
 const contextField = $('context-tokens'), replyField = $('reply-tokens');
 function limitError(context, reply) {
-  if (!Number.isInteger(context) || context < 1 || context >= roomTokens) return [contextField, 'app.limits.context'];
+  if (!Number.isInteger(context) || context < 1 || context > 65536 || context >= roomTokens) return [contextField, 'app.limits.context'];
   if (!Number.isInteger(reply) || reply < 1 || reply > 8192) return [replyField, 'app.limits.reply'];
   if (context + reply > roomTokens) return [contextField, 'app.limits.total'];
   return null;
@@ -434,7 +448,7 @@ function messageNode(message, packet) {
   const summary = message.tag === 'summary';
   copy.append(element('div', [speaker.name, summary ? text('app.chat.summary') : message.tag].filter(Boolean).join(' · '), 'author'));
   if (!summary) { node.id = `packet-${packet}`; node.dataset.packet = packet; }
-  const bubble = human ? element('p', content) : (window.roundtableMarkdown?.render(content) ?? element('div', content));
+  const bubble = human ? element('p', content) : (window.roundtableMarkdown?.render(content, {highlights: preferences.chatHighlights !== false}) ?? element('div', content));
   bubble.classList.add('bubble');
   if (!human) linkSources(bubble, summary ? packet : packet - 1);
   if (['blind','盲答'].includes(message.tag)) {
@@ -730,8 +744,10 @@ $('composer').onsubmit = async event => {
     if (!selected) {
       const topic = Array.from(message).slice(0, 4000).join('');
       const seats = defaults.map((_, index) => ({index, model: profile(index).model})).filter(seat => seat.model);
+      const discussionRounds = Math.min(5, Math.max(1, Number(preferences.chatDiscussionRounds) || 3));
       const created = await json('/api/rooms', {mode:'chat', topic, models:seats.map(seat => seat.model),
-        room_tokens:roomTokens, ...savedLimits(), converge_at:0.8, max_rounds:4, blind:false});
+        room_tokens:roomTokens, ...savedLimits(), converge_at:0.8, max_rounds:4, blind:false,
+        discussion_rounds:discussionRounds});
       selected = String(created.id);
       clearTimeout(chatDraftTimer);
       draftDirty = false;

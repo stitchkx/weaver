@@ -37,8 +37,16 @@ window.roundtableMarkdown = (() => {
     parent.append(text.slice(start));
   }
   const marker = /^\s{0,3}([-+*]|\d{1,6}[.)])\s+(.*)$/;
-  function render(text) {
-    const root = el('div');
+  const highlightTypes = {
+    '总结': 'summary',
+    '赞同': 'agree',
+    '反驳': 'disagree',
+    '我的结论': 'conclusion',
+    '问用户': 'question',
+  };
+  const tagToken = /【(\/?)(总结|赞同|反驳|我的结论|问用户)(?:\s+(@[^】\r\n]{1,40}))?】/g;
+
+  function renderBlocks(root, text) {
     let paragraph, list, quote, code;
     for (const line of String(text).replace(/\r\n?/g, '\n').split('\n')) {
       if (/^\s{0,3}```/.test(line)) {
@@ -76,6 +84,76 @@ window.roundtableMarkdown = (() => {
       if (!paragraph) { paragraph = el('p'); root.append(paragraph); }
       else paragraph.append(el('br'));
       inline(paragraph, line);
+    }
+  }
+
+  function splitHighlightSegments(raw) {
+    const text = String(raw).replace(/\r\n?/g, '\n');
+    const tokens = [];
+    // Collect tags outside fenced code blocks only.
+    let offset = 0, inFence = false;
+    for (const line of text.split('\n')) {
+      if (/^\s{0,3}```/.test(line)) inFence = !inFence;
+      else if (!inFence) {
+        tagToken.lastIndex = 0;
+        let m;
+        while ((m = tagToken.exec(line)) !== null) {
+          const closing = m[1] === '/';
+          if (closing && m[3]) continue; // closing tags cannot carry @target
+          tokens.push({
+            index: offset + m.index,
+            end: offset + m.index + m[0].length,
+            closing,
+            kind: m[2],
+            target: m[3] || '',
+          });
+        }
+      }
+      offset += line.length + 1;
+    }
+    const segments = [];
+    let cursor = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      const open = tokens[i];
+      if (open.closing) continue;
+      const next = tokens[i + 1];
+      if (!next || !next.closing || next.kind !== open.kind) continue;
+      if (open.index > cursor) segments.push({type: 'text', text: text.slice(cursor, open.index)});
+      const label = open.target ? `${open.kind} ${open.target}` : open.kind;
+      segments.push({type: 'highlight', hlType: highlightTypes[open.kind], label, body: text.slice(open.end, next.index)});
+      cursor = next.end;
+      i += 1;
+    }
+    if (cursor < text.length) segments.push({type: 'text', text: text.slice(cursor)});
+    return segments;
+  }
+
+  function render(text, options = {}) {
+    const root = el('div');
+    if (options.highlights !== true) {
+      renderBlocks(root, text);
+      return root;
+    }
+    const segments = splitHighlightSegments(text);
+    if (!segments.some(seg => seg.type === 'highlight')) {
+      renderBlocks(root, text);
+      return root;
+    }
+    for (const seg of segments) {
+      if (seg.type === 'text') {
+        if (seg.text.trim()) renderBlocks(root, seg.text);
+        continue;
+      }
+      const box = el('section');
+      box.className = `msg-hl msg-hl-${seg.hlType}`;
+      box.dataset.hlType = seg.hlType;
+      const badge = el('span', seg.label);
+      badge.className = 'msg-hl-tag';
+      const body = el('div');
+      body.className = 'msg-hl-body';
+      renderBlocks(body, seg.body);
+      box.append(badge, body);
+      root.append(box);
     }
     return root;
   }

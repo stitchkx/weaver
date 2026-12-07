@@ -251,8 +251,11 @@ def prepare_room(data: dict, room_id: str, providers: Providers | None = None,
     mode = data.get('mode', 'round' if data.get('blind') is True else 'chat')
     if mode not in ('round', 'mention', 'chat'):
         raise Problem(400, '未知房间模式。')
-    if data.keys() - {'mode'} != FIELDS:
+    if data.keys() - {'mode', 'discussion_rounds'} != FIELDS:
         raise Problem(400, '房间设置字段缺失或包含未知字段。')
+    discussion_rounds = data.get('discussion_rounds', 1)
+    if type(discussion_rounds) is not int or not 1 <= discussion_rounds <= 5:
+        raise Problem(400, 'discussion_rounds 必须为 1 至 5 的整数。')
     topic = validated_text(data['topic'], '话题', 4000)
     models = data['models']
     if not isinstance(models, list) or not 1 <= len(models) <= 3:
@@ -293,7 +296,7 @@ def prepare_room(data: dict, room_id: str, providers: Providers | None = None,
     try:
         engine = ChatRoom if mode == 'chat' else LocalRoom
         room = engine(RoomConfig(room_id=room_id, topic=topic, budget=budget, owner=OWNER,
-                                 mode=mode, max_admins=0, task=task), seats)
+                                 mode=mode, rounds_per_trigger=discussion_rounds, max_admins=0, task=task), seats)
     except ValueError as exc:
         raise Problem(400, str(exc)) from None
     if blind and any(estimate_messages(room._blind_messages(seat)) > budget.context_tokens for seat in seats):
@@ -340,7 +343,7 @@ def snapshot(room: Room) -> dict:
             **({'can_retry': room.failed_turn is not None, 'chat_roles': dict(room.chat_roles), 'chat_rule': room.chat_rule,
                 'failed_reply_model': (room.failed_turn.seat.model if room.failed_turn and not room.failed_turn.summary_sources else None),
                 'chat_paused': room.chat_paused, 'chat_mode': room.chat_mode, 'chat_style': room.chat_style,
-                'chat_pace': room.chat_pace} if isinstance(room, ChatRoom) else {}),
+                'chat_pace': room.chat_pace, 'chat_rounds': room.chat_rounds} if isinstance(room, ChatRoom) else {}),
             'spent': budget.spent, 'limit': budget.limit, 'converge_at': budget.cfg.converge_at,
             'seats': [{'id': seat.id, 'label': seat.label, 'model': seat.model, 'spent': budget.by_seat[seat.id],
                        'cap': budget.seat_limit[seat.id], 'muted': seat.id in room.muted} for seat in room.seats],
