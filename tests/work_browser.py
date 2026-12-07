@@ -577,12 +577,47 @@ async def localized_write_errors():
     print('PASS: write errors translate known reasons and localize unknown reasons')
 
 
+async def work_settings_entry():
+    async with work_fixture() as (page, _, _, _):
+        await page.set_viewport_size({'width': 1280, 'height': 800})
+        sidebar_btn = page.locator('#work-sidebar #work-settings')
+        heading_btn = page.locator('.work-heading #work-heading-settings')
+        prefs = page.locator('#preferences')
+
+        await expect(sidebar_btn).to_be_visible()
+        await expect(sidebar_btn).to_contain_text('设置')
+        await expect(heading_btn).not_to_be_visible()
+
+        await sidebar_btn.click()
+        await expect(prefs).to_be_visible()
+        await page.locator('#ui-language').select_option('en', force=True)
+        await prefs.locator('button[aria-label="Close settings"]').click()
+        await expect(prefs).not_to_be_visible()
+        await expect(page.locator('#work-view')).to_be_visible()
+        await expect(page.locator('#mode-work')).to_have_attribute('aria-pressed', 'true')
+        await expect(sidebar_btn).to_contain_text('Settings')
+        await expect(heading_btn).to_have_attribute('aria-label', 'Settings')
+        await expect(heading_btn).to_have_attribute('title', 'Settings')
+
+        await page.set_viewport_size({'width': 560, 'height': 800})
+        await expect(page.locator('#work-sidebar')).not_to_be_visible()
+        await expect(heading_btn).to_be_visible()
+        await heading_btn.click()
+        await expect(prefs).to_be_visible()
+        await prefs.locator('button[aria-label="Close settings"]').click()
+        await expect(prefs).not_to_be_visible()
+        await expect(page.locator('#work-view')).to_be_visible()
+        await expect(page.locator('#mode-work')).to_have_attribute('aria-pressed', 'true')
+    print('PASS: work view opens settings from sidebar and narrow header and stays in work mode')
+
+
 async def main():
     checks = {'scope': directory_sharing, 'draft': draft_restoration, 'draft-reload': draft_reload_during_restore,
               'shortcut': send_shortcut, 'retry': manual_retry, 'retry-network': retry_after_lost_response,
               'english': english_work, 'english-provider': english_provider_failure,
               'delivery-versions': delivery_versions, 'cross-thread-delivery': cross_thread_delivery, 'mixed-batch': mixed_batch_results, 'lost-batch': lost_batch_response, 'batch-status-failed': batch_with_failed_status,
               'localized-write-errors': localized_write_errors,
+              'work-settings': work_settings_entry,
               'stale-delivery': lambda: delivery_versions(True),
               'stale-delivery-en': lambda: delivery_versions('en'),
               'stale-delivery-zh': lambda: delivery_versions('zh')}

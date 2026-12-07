@@ -21,10 +21,10 @@ class BrowserSuiteTests(unittest.TestCase):
         self.assertEqual(chromium_launch_kwargs({'WEAVER_BROWSER_CHANNEL': ''}), {})
         self.assertEqual(chromium_launch_kwargs({'WEAVER_BROWSER_CHANNEL': 'msedge'}), {'channel': 'msedge'})
 
-    def test_suite_defines_17_unique_cases_and_skips_windows_only_on_linux(self):
+    def test_suite_defines_18_unique_cases_and_skips_windows_only_on_linux(self):
         from tests import run_browser_suite as suite
 
-        self.assertEqual(len(suite.CASES), 17)
+        self.assertEqual(len(suite.CASES), 18)
         keys = [(script, args) for script, args, _ in suite.CASES]
         self.assertEqual(len(keys), len(set(keys)))
 
@@ -38,7 +38,7 @@ class BrowserSuiteTests(unittest.TestCase):
         with patch.object(suite.subprocess, 'run', side_effect=fake_run), redirect_stdout(out_linux):
             rc_linux = suite.run_suite(os_name='posix')
         self.assertEqual(rc_linux, 0)
-        self.assertEqual(len(executed_linux), 16)
+        self.assertEqual(len(executed_linux), 17)
         self.assertIn('SKIP', out_linux.getvalue())
         self.assertIn('ambiguous_send_browser.py', out_linux.getvalue())
 
@@ -52,7 +52,7 @@ class BrowserSuiteTests(unittest.TestCase):
         with patch.object(suite.subprocess, 'run', side_effect=fake_run_win), redirect_stdout(out_win):
             rc_win = suite.run_suite(os_name='nt')
         self.assertEqual(rc_win, 0)
-        self.assertEqual(len(executed_win), 17)
+        self.assertEqual(len(executed_win), 18)
         self.assertNotIn('SKIP', out_win.getvalue())
 
     def test_suite_returns_nonzero_when_any_case_fails(self):

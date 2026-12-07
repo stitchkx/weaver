@@ -40,7 +40,9 @@ body.work-mode .topbar { position:absolute; inset:0 0 auto auto; padding:0 14px;
 .work-permissions button[aria-pressed="true"] { color:var(--accent); background:var(--quiet); }
 #work-view :is(h1,h2,h3,p) { overflow-wrap:anywhere; }
 .work-sr { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
-#work-sidebar { min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; padding:0 14px 30px; background:color-mix(in srgb,var(--rail) 76%,var(--paper)); border-right:1px solid var(--line); }
+#work-sidebar { display:flex; flex-direction:column; min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; padding:0 14px 14px; background:color-mix(in srgb,var(--rail) 76%,var(--paper)); border-right:1px solid var(--line); }
+#work-settings { width:100%; text-align:start; padding:9px 11px; font-size:14px; border-top:1px solid var(--line); border-radius:0; margin-top:auto; flex:none; }
+#work-settings span { margin-inline-end:6px; }
 .work-brand, .work-heading, .work-toolbar, .work-actions, .work-file-row, .work-feedback { display:flex; align-items:center; gap:8px; }
 .work-brand { height:58px; gap:10px; padding-inline:6px; }
 .work-brand strong { font-weight:650; }
@@ -134,13 +136,14 @@ body.work-mode .topbar { position:absolute; inset:0 0 auto auto; padding:0 14px;
 #work-weather-open { display:block; margin-block:5px 9px; }
 #work-result-preview-text { white-space:pre-wrap; overflow-wrap:anywhere; max-height:55vh; overflow:auto; }
 #work-weather-form input { width:12em; max-width:49%; }
-#work-sidebar-toggle, #work-close-sidebar { display:none; }
+#work-sidebar-toggle, #work-close-sidebar, #work-heading-settings { display:none; }
 @media(max-width:720px) {
   #work-view { grid-template-columns:minmax(0,1fr); }
   #work-sidebar { display:none; }
-  #work-view.work-sidebar-open #work-sidebar { display:block; }
+  #work-view.work-sidebar-open #work-sidebar { display:flex; }
   #work-view.work-sidebar-open .work-desk { display:none; }
-  #work-sidebar-toggle, #work-close-sidebar { display:inline-grid; place-items:center; min-width:44px; font-size:19px; }
+  #work-sidebar-toggle, #work-close-sidebar, #work-heading-settings { display:inline-grid; place-items:center; min-width:44px; font-size:19px; }
+  #work-heading-settings { margin-inline-start:auto; flex:none; }
   .work-brand { padding-right:120px; }
   #work-close-sidebar { margin-left:auto; }
   .work-heading { padding-inline:4px 124px; }

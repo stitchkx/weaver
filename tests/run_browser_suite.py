@@ -27,6 +27,7 @@ CASES = (
     ('ambiguous_send_browser.py', (), True),
     ('work_browser.py', ('delivery-versions', 'cross-thread-delivery', 'mixed-batch', 'lost-batch'), False),
     ('work_browser.py', ('batch-status-failed', 'localized-write-errors', 'stale-delivery', 'stale-delivery-en', 'stale-delivery-zh'), False),
+    ('work_browser.py', ('work-settings',), False),
 )
 
 

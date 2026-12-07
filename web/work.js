@@ -926,6 +926,9 @@
   $('mode-chat').onclick = () => mode(false); $('mode-work').onclick = () => mode(true);
   $('work-sidebar-toggle').onclick = () => sidebar(true,$('work-close-sidebar'));
   $('work-close-sidebar').onclick = () => sidebar(false,$('work-sidebar-toggle'));
+  for (const id of ['work-settings','work-heading-settings']) {
+    $(id).onclick = () => { closeWorkMenus(); sidebar(false); openSettings('providers',true); };
+  }
   narrow.addEventListener('change',() => { placeModeSwitch(); sidebar(false); });
   $('work-view').addEventListener('keydown',event => {
     if (event.key === 'Escape' && $('work-view').classList.contains('work-sidebar-open')) sidebar(false,$('work-sidebar-toggle'));
