@@ -335,14 +335,19 @@ class WorkMode:
     @staticmethod
     def thread_rows(history, job, pins):
         pins = set(pins)
+        stored = history.threads()
+        archived_ids = {row['id'] for row in stored if row.get('archived')}
         rows = [thread_record(job)] if job else []
-        rows.extend(history.threads())
+        rows.extend(stored)
         seen = set()
         result = []
         for row in rows:
             tid = row['id']
             if tid not in seen:
-                result.append(dict(id=tid, title=row['title'], pinned=tid in pins))
+                item = dict(id=tid, title=row['title'], pinned=tid in pins)
+                if tid in archived_ids:
+                    item['archived'] = True
+                result.append(item)
                 seen.add(tid)
         return result
 
@@ -379,6 +384,42 @@ class WorkMode:
                 raise self.problem(404, '未找到此工作对话。')
             self.project_registry().set_pin(self.workspace['project_id'], tid, pinned)
             return dict(ok=True)
+
+    async def archive_thread(self, data):
+        async with self.lock:
+            self.selected(data['workspace_id'])
+            self.idle()
+            tid, archived = data['thread_id'], data['archived']
+            if not isinstance(tid, str) or not re.fullmatch('[a-f0-9]{32}', tid) or type(archived) is not bool:
+                raise self.problem(400, '工作对话标识或归档状态无效。')
+            if not any(row['id'] == tid for row in self.thread_rows(self.history, self.job, ())):
+                raise self.problem(404, '未找到此工作对话。')
+            is_current = bool(self.job and self.job.get('thread_id', self.job['id']) == tid)
+            self.history.set_archived(tid, archived, job=self.job if is_current else None, pins=set(self.current_pins()))
+            if archived and is_current:
+                self.history.clear_current()
+                self.job = None
+                self.base, self.context, self.seats = {}, {}, []
+                self.receipts.clear()
+            return self.status()
+
+    async def delete_thread(self, data):
+        async with self.lock:
+            self.selected(data['workspace_id'])
+            self.idle()
+            tid = data['thread_id']
+            if not isinstance(tid, str) or not re.fullmatch('[a-f0-9]{32}', tid):
+                raise self.problem(400, '工作对话标识无效。')
+            if not any(row['id'] == tid for row in self.thread_rows(self.history, self.job, ())):
+                raise self.problem(404, '未找到此工作对话。')
+            is_current = bool(self.job and self.job.get('thread_id', self.job['id']) == tid)
+            self.history.delete_thread(tid, clear_current=is_current)
+            self.project_registry().set_pin(self.workspace['project_id'], tid, False)
+            if is_current:
+                self.job = None
+                self.base, self.context, self.seats = {}, {}, []
+                self.receipts.clear()
+            return self.status()
 
     async def switch_thread(self, data, opening):
         async with self.lock:
@@ -748,6 +789,12 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
     async def pin(request):
         return await mode.pin_thread(await body(request, ('workspace_id', 'thread_id', 'pinned')))
 
+    async def archive_thread(request):
+        return await mode.archive_thread(await body(request, ('workspace_id', 'thread_id', 'archived')))
+
+    async def delete_thread(request):
+        return await mode.delete_thread(await body(request, ('workspace_id', 'thread_id')))
+
     async def run(request):
         return await mode.start(await body(request, ('workspace_id', 'client_id', 'models', 'task', 'files'),
                                            optional=('include_file_list', 'permission')))
@@ -791,7 +838,8 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
         app.router.add_get('/api/work/' + route, endpoint(handler), allow_head=False)
     for route, handler in [('pick', pick), ('project', project), ('default-project', default_project),
                            ('new', new_thread), ('open', open_thread),
-                           ('pin', pin), ('run', run), ('jobs/{id}/cancel', cancel), ('jobs/{id}/retry', retry),
+                           ('pin', pin), ('archive', archive_thread), ('delete', delete_thread),
+                           ('run', run), ('jobs/{id}/cancel', cancel), ('jobs/{id}/retry', retry),
                            ('jobs/{id}/review', review), ('jobs/{id}/discuss', discuss), ('apply', apply)]:
         app.router.add_post('/api/work/' + route, endpoint(handler))
     return mode

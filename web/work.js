@@ -24,6 +24,15 @@
     '任务结果': 'Task result',
     '取消置顶': 'Unpin conversation',
     '置顶对话': 'Pin conversation',
+    '置顶': 'Pin',
+    '归档': 'Archive',
+    '取消归档': 'Unarchive',
+    '删除': 'Delete',
+    '更多操作：{title}': 'More actions: {title}',
+    '删除本机工作对话「{title}」？此操作无法撤销，但不会删除项目目录中的任何文件（包括已写入的交付文件）。': 'Delete local work conversation “{title}”? This cannot be undone, and will not delete any files in your project folder (including applied deliverables).',
+    '已归档「{title}」。': 'Archived “{title}”.',
+    '已取消归档「{title}」。': 'Unarchived “{title}”.',
+    '已删除「{title}」。': 'Deleted “{title}”.',
     '{action}：{title}': '{action}: {title}',
     '选择参与模型': 'Choose participating models',
     '只读 · 有待确认改动': 'Read only · Changes pending approval',
@@ -308,6 +317,18 @@
     draftChanged('text'); saveDraft(key);
     sizeDraft();
   }
+  const threadMenu = element('div',undefined,'work-thread-menu');
+  threadMenu.id = 'work-thread-menu'; threadMenu.popover = 'auto'; $('work-view').append(threadMenu);
+  let threadMenuTrigger;
+  threadMenu.addEventListener('toggle',() => threadMenuTrigger?.setAttribute('aria-expanded',String(threadMenu.matches(':popover-open'))));
+  threadMenu.addEventListener('keydown',event => {
+    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); threadMenu.hidePopover(); threadMenuTrigger?.focus(); }
+  });
+  async function ensureProject(project) {
+    if (project.id !== workspace?.project_id) {
+      showWorkspace(await work('project',{project_id:project.id}));
+    }
+  }
   function threadRow(project, thread, pinnedSection = false) {
     const row = element('div',undefined,'work-thread-row');
     const currentProject = project.id === workspace?.project_id;
@@ -316,20 +337,56 @@
     if (currentProject && thread.id === threadId(job)) title.setAttribute('aria-current','page');
     title.onclick = () => openProject(project,thread);
     row.append(title);
-    if (currentProject) {
-      const pin = element('button',thread.pinned ? '★' : '☆','work-pin');
-      pin.type = 'button'; pin.title = uiText(thread.pinned ? '取消置顶' : '置顶对话');
-      pin.setAttribute('aria-label',uiText('{action}：{title}',{action:pin.title,title:thread.title}));
-      pin.onclick = () => action(async () => {
-        await work('pin',{workspace_id:workspace.id,thread_id:thread.id,pinned:!thread.pinned});
-        await refreshProjects();
-      });
-      row.append(pin);
-    }
+    const more = element('button','⋯','work-thread-more');
+    more.type = 'button';
+    more.setAttribute('aria-label',uiText('更多操作：{title}',{title:thread.title}));
+    more.setAttribute('aria-expanded','false'); more.setAttribute('aria-controls',threadMenu.id);
+    more.onclick = () => {
+      if (threadMenu.matches(':popover-open')) { threadMenu.hidePopover(); if (threadMenuTrigger === more) return; }
+      threadMenuTrigger?.setAttribute('aria-expanded','false'); threadMenuTrigger = more;
+      const makeItem = (label, handler) => {
+        const item = element('button',label);
+        item.type = 'button';
+        item.onclick = () => { threadMenu.hidePopover(); void handler(); };
+        return item;
+      };
+      const items = [];
+      if (!thread.archived) {
+        items.push(makeItem(uiText(thread.pinned ? '取消置顶' : '置顶'),() => action(async () => {
+          await ensureProject(project);
+          await work('pin',{workspace_id:workspace.id,thread_id:thread.id,pinned:!thread.pinned});
+          await refreshProjects();
+        })));
+      }
+      items.push(makeItem(uiText(thread.archived ? '取消归档' : '归档'),() => action(async () => {
+        await ensureProject(project);
+        const status = await work('archive',{workspace_id:workspace.id,thread_id:thread.id,archived:!thread.archived});
+        showWorkspace(status);
+        await Promise.all([restoreDraft(),refreshProjects()]);
+        message(uiText(thread.archived ? '已取消归档「{title}」。' : '已归档「{title}」。',{title:thread.title}));
+      })));
+      items.push(makeItem(uiText('删除'),() => {
+        if (!confirm(uiText('删除本机工作对话「{title}」？此操作无法撤销，但不会删除项目目录中的任何文件（包括已写入的交付文件）。',{title:thread.title}))) return;
+        return action(async () => {
+          await ensureProject(project);
+          const status = await work('delete',{workspace_id:workspace.id,thread_id:thread.id});
+          showWorkspace(status);
+          await Promise.all([restoreDraft(),refreshProjects()]);
+          message(uiText('已删除「{title}」。',{title:thread.title}));
+        });
+      }));
+      threadMenu.replaceChildren(...items); threadMenu.showPopover();
+      const rect = more.getBoundingClientRect();
+      threadMenu.style.left = `${Math.max(4,rect.right - threadMenu.offsetWidth)}px`;
+      threadMenu.style.top = `${Math.min(rect.bottom + 3,innerHeight - threadMenu.offsetHeight - 4)}px`;
+      items[0].focus();
+    };
+    row.append(more);
     return row;
   }
   function showProjects() {
     const pins = [];
+    const archived = [];
     const options = [];
     const groups = projects.map(project => {
       const current = project.id === workspace?.project_id;
@@ -352,11 +409,15 @@
       const list = element('div',undefined,'work-project-threads');
       if (current) list.id = 'work-threads';
       list.hidden = !expanded;
-      for (const thread of project.threads) {
+      const activeThreads = project.threads.filter(thread => !thread.archived);
+      for (const thread of activeThreads) {
         list.append(threadRow(project,thread));
         if (thread.pinned) pins.push(threadRow(project,thread,true));
       }
-      if (!project.threads.length) list.append(element('p',uiText('暂无工作对话')));
+      for (const thread of project.threads) {
+        if (thread.archived) archived.push(threadRow(project,thread,true));
+      }
+      if (!activeThreads.length) list.append(element('p',uiText('暂无工作对话')));
       group.append(button,list);
       const option = element('button',project.id === defaultProjectId ? `${project.name} · ${uiText('默认')}` : project.name,'work-project-option');
       option.type = 'button'; option.onclick = () => openProject(project);
@@ -367,6 +428,7 @@
     $('work-projects').replaceChildren(...groups);
     if (!groups.length) $('work-projects').append(element('p',uiText('还没有项目。点击 ＋ 添加目录。'),'work-no-projects'));
     $('work-pinned').replaceChildren(...pins); $('work-pinned-section').hidden = !pins.length;
+    $('work-archived').replaceChildren(...archived); $('work-archived-section').hidden = !archived.length;
     $('work-project-options').replaceChildren(...options);
   }
   async function refreshProjects() {
@@ -404,7 +466,7 @@
       defaultButton.disabled = busy || active();
       defaultButton.textContent = uiText(savedDefault() ? '取消默认项目' : '设为默认项目');
     }
-    for (const button of $('work-view').querySelectorAll('#work-projects button, #work-project-options button, #work-pinned button, #work-folder, #work-browse')) button.disabled = busy || active();
+    for (const button of $('work-view').querySelectorAll('#work-projects button, #work-project-options button, #work-pinned button, #work-archived button, #work-folder, #work-browse')) button.disabled = busy || active();
     $('work-run').hidden = active();
     $('work-attach').textContent = files.size ? `${uiText('＋ 参考文件')} · ${files.size}` : uiText('＋ 参考文件');
     const selected = [...participants];

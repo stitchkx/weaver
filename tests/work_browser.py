@@ -611,6 +611,69 @@ async def work_settings_entry():
     print('PASS: work view opens settings from sidebar and narrow header and stays in work mode')
 
 
+async def archive_and_delete_ui():
+    async with work_fixture(propose_change=True) as (page, models, _, root):
+        dialogs = []
+        async def accept_dialog(dialog):
+            dialogs.append(dialog.message)
+            await dialog.accept()
+        page.on('dialog', lambda d: asyncio.create_task(accept_dialog(d)))
+
+        # 1. Work mode: run a task, apply a change, archive thread -> moves to bottom 已归档, then delete -> project file intact.
+        await page.locator('#work-members').click()
+        await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+        await page.keyboard.press('Escape')
+        await page.locator('#work-task').fill('Deliverable work task')
+        await page.locator('#work-run').click()
+        await expect(page.locator('#work-progress')).to_contain_text('已完成')
+        await page.locator('#work-changes input').first.check()
+        await page.locator('#work-apply').click()
+        await expect(page.locator('#work-message')).to_contain_text('已将')
+        assert (root / 'Workshop' / 'proposal.md').read_text(encoding='utf-8') == 'Deliverable work task'
+
+        more = page.locator('#work-projects .work-thread-more').first
+        await expect(more).to_be_visible()
+        await more.click()
+        await page.locator('#work-thread-menu').get_by_role('button', name='归档').click()
+        archived_section = page.locator('#work-archived-section')
+        await expect(archived_section).to_be_visible()
+        await archived_section.locator('summary').click()
+        await expect(page.locator('#work-archived')).to_contain_text('Deliverable work task')
+
+        # Delete archived work thread: confirm mentions project files are untouched; thread disappears; file stays intact.
+        await page.locator('#work-archived .work-thread-more').first.click()
+        await page.locator('#work-thread-menu').get_by_role('button', name='删除').click()
+        await expect(archived_section).to_be_hidden()
+        assert any('不会删除项目目录中的任何文件' in m for m in dialogs), dialogs
+        assert (root / 'Workshop' / 'proposal.md').read_text(encoding='utf-8') == 'Deliverable work task'
+
+        # 2. Chat mode: create a chat + closed/read-only chat, archive and delete from sidebar & Settings->Archived.
+        await page.locator('#mode-chat').click()
+        await page.evaluate('''async models => {
+            await json('/api/rooms', {topic:'可归档对话', mode:'chat', models, room_tokens:50000,
+                reply_tokens:300, context_tokens:4000, converge_at:.8, max_rounds:4, blind:false});
+            await json('/api/rooms', {topic:'可删除对话', mode:'chat', models, room_tokens:50000,
+                reply_tokens:300, context_tokens:4000, converge_at:.8, max_rounds:4, blind:false});
+            await refresh();
+        }''', models)
+        # Archive first chat from sidebar menu, then delete it from Settings -> Archived.
+        await page.get_by_role('button', name='更多操作：可归档对话').click()
+        await page.locator('#history-menu').get_by_role('button', name='归档聊天').click()
+        await expect(page.get_by_role('button', name='可归档对话', exact=True)).to_have_count(0)
+        await page.locator('#settings').click()
+        await page.locator('[data-category=archive]').click()
+        await expect(page.locator('#archived-list')).to_contain_text('可归档对话')
+        await page.get_by_role('button', name='删除「可归档对话」').click()
+        await expect(page.locator('#archived-list')).not_to_contain_text('可归档对话')
+        await page.locator('#preferences button[aria-label="关闭设置"]').click()
+
+        # Delete second chat directly from sidebar menu.
+        await page.get_by_role('button', name='更多操作：可删除对话').click()
+        await page.locator('#history-menu').get_by_role('button', name='删除').click()
+        await expect(page.get_by_role('button', name='可删除对话', exact=True)).to_have_count(0)
+    print('PASS: chat and work archive and delete UI flows work and preserve project files')
+
+
 async def main():
     checks = {'scope': directory_sharing, 'draft': draft_restoration, 'draft-reload': draft_reload_during_restore,
               'shortcut': send_shortcut, 'retry': manual_retry, 'retry-network': retry_after_lost_response,
@@ -618,6 +681,7 @@ async def main():
               'delivery-versions': delivery_versions, 'cross-thread-delivery': cross_thread_delivery, 'mixed-batch': mixed_batch_results, 'lost-batch': lost_batch_response, 'batch-status-failed': batch_with_failed_status,
               'localized-write-errors': localized_write_errors,
               'work-settings': work_settings_entry,
+              'archive-delete': archive_and_delete_ui,
               'stale-delivery': lambda: delivery_versions(True),
               'stale-delivery-en': lambda: delivery_versions('en'),
               'stale-delivery-zh': lambda: delivery_versions('zh')}

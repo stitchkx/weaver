@@ -28,6 +28,7 @@ CASES = (
     ('work_browser.py', ('delivery-versions', 'cross-thread-delivery', 'mixed-batch', 'lost-batch'), False),
     ('work_browser.py', ('batch-status-failed', 'localized-write-errors', 'stale-delivery', 'stale-delivery-en', 'stale-delivery-zh'), False),
     ('work_browser.py', ('work-settings',), False),
+    ('work_browser.py', ('archive-delete',), False),
 )
 
 

@@ -23,6 +23,11 @@ body.work-mode .topbar { position:absolute; inset:0 0 auto auto; padding:0 14px;
 #work-view .work-thread-title { flex:1; min-width:0; padding:6px; text-align:start; font-size:13px; }
 .work-thread-title[aria-current] { background:var(--quiet); font-weight:600; }
 #work-view .work-pin { flex:none; padding:4px 7px; color:var(--accent); }
+#work-view .work-thread-more { flex:none; width:30px; padding:4px; text-align:center; font:18px/1 var(--sans); color:var(--muted); }
+@media (hover:hover) { .work-thread-row:not(:hover,:focus-within,:has([aria-current])) .work-thread-more { opacity:0; } }
+.work-thread-menu { position:fixed; inset:auto; margin:0; min-width:136px; padding:5px; background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:12px; box-shadow:var(--shadow); }
+.work-thread-menu button { display:block; width:100%; padding:8px 12px; text-align:start; font-size:13px; }
+#work-archived-section > summary { cursor:pointer; }
 .work-project-bar { display:flex; align-items:center; gap:9px; margin:0 0 5px; font-size:12px; }
 .work-location { color:var(--muted); flex:none; }
 #work-view #work-folder { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:78%; padding:5px 9px; border:1px solid var(--line); background:var(--surface); }

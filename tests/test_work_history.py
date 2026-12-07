@@ -21,6 +21,37 @@ class WorkArchiveTests(unittest.TestCase):
             self.assertEqual(history.load('workspace', pinned)['id'], pinned)
             self.assertIsNone(history.load('workspace', '0' * 32))
 
+    def test_legacy_index_archive_quota_and_delete_thread(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            history = WorkHistory(root / 'data', root)
+            legacy_a = 'a' * 32
+            legacy_b = 'b' * 32
+            # Synthesize legacy index.dpapi without the new 'archived' field.
+            history._write(history.archive / (legacy_a + '.dpapi'), dict(id=legacy_a, task='Legacy A', status='completed', calls=[], changes=[]))
+            history._write(history.archive / (legacy_b + '.dpapi'), dict(id=legacy_b, task='Legacy B', status='completed', calls=[], changes=[]))
+            history._write(history.archive / 'index.dpapi', [dict(id=legacy_a, title='Legacy A'), dict(id=legacy_b, title='Legacy B')])
+            # Old format loads cleanly with archived defaulting to False.
+            self.assertEqual([r['id'] for r in history.threads()], [legacy_a, legacy_b])
+            self.assertFalse(any(r.get('archived') for r in history.threads()))
+            # Archive both legacy threads and add 25 new threads; archived must not consume the 24 recent slots.
+            self.assertTrue(history.set_archived(legacy_a, True))
+            self.assertTrue(history.set_archived(legacy_b, True))
+            for index in range(25):
+                history.remember(dict(id=f'{index:032x}', task=f'Thread {index}', status='completed', calls=[], changes=[]))
+            rows = {row['id']: row for row in history.threads()}
+            self.assertTrue(rows[legacy_a].get('archived'))
+            self.assertTrue(rows[legacy_b].get('archived'))
+            active = [r for r in history.threads() if not r.get('archived')]
+            self.assertEqual(len(active), 24)
+            self.assertIsNotNone(history.load('workspace', legacy_a))
+            # Delete one archived thread and current file.
+            history.save(dict(id=legacy_a, task='Legacy A', status='completed', calls=[], changes=[]))
+            history.delete_thread(legacy_a, clear_current=True)
+            self.assertNotIn(legacy_a, {r['id'] for r in history.threads()})
+            self.assertIsNone(history.load('workspace', legacy_a))
+            self.assertIsNone(history.load('workspace'))
+
 
 @unittest.skipUnless(os.name == 'nt', 'Windows DPAPI')
 class WorkHistoryTests(unittest.TestCase):

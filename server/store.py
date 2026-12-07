@@ -62,6 +62,8 @@ class Store:
                     db.execute("""UPDATE rooms SET archived=0 WHERE phase='open'
                                   AND CASE WHEN json_valid(snapshot) THEN json_extract(snapshot,'$.mode')='chat'
                                       AND coalesce(json_extract(snapshot,'$.archived'),0)=0 END""")
+                if 'system_archived' not in columns:
+                    db.execute('ALTER TABLE rooms ADD COLUMN system_archived INTEGER NOT NULL DEFAULT 0')
                 db.execute("""UPDATE rooms SET archived=1 WHERE archived=0 AND
                               (phase!='open' OR CASE WHEN json_valid(snapshot) THEN
                                coalesce(json_extract(snapshot,'$.mode'),'')!='chat' ELSE 1 END)""")
@@ -109,11 +111,14 @@ class Store:
 
     def archive(self, room_id: str) -> None:
         with self.connection() as db:
-            db.execute('UPDATE rooms SET archived = 1 WHERE id = ?', (room_id,))
+            db.execute('UPDATE rooms SET archived = 1, system_archived = 1 WHERE id = ?', (room_id,))
 
-    def set_user_archived(self, room_id, archived):
+    def set_user_archived(self, room_id, archived, *, keep_archived=False):
         with self.connection() as db:
-            db.execute('UPDATE rooms SET user_archived=?, archived=? WHERE id=?', (archived, archived, room_id))
+            if keep_archived:
+                db.execute('UPDATE rooms SET user_archived=?, archived=1, system_archived=1 WHERE id=?', (int(bool(archived)), room_id))
+            else:
+                db.execute('UPDATE rooms SET user_archived=?, archived=? WHERE id=?', (int(bool(archived)), int(bool(archived)), room_id))
 
     def engine(self, room_id):
         with self.connection() as db:
@@ -122,10 +127,10 @@ class Store:
 
     def get(self, room_id: str) -> dict | None:
         with self.connection() as db:
-            row = db.execute('SELECT cast(snapshot AS BLOB), archived, user_archived, EXISTS(SELECT 1 FROM temporary_rooms WHERE id=rooms.id) FROM rooms WHERE id = ?', (room_id,)).fetchone()
+            row = db.execute('SELECT cast(snapshot AS BLOB), archived, user_archived, system_archived, EXISTS(SELECT 1 FROM temporary_rooms WHERE id=rooms.id) FROM rooms WHERE id = ?', (room_id,)).fetchone()
         if row is None:
             return None
-        body, archived, user_archived, temporary = row
+        body, archived, user_archived, system_archived, temporary = row
         try:
             result = json.loads(body)
         except (TypeError, ValueError, RecursionError):
@@ -136,6 +141,8 @@ class Store:
             result['temporary'] = True
         result['archived'] = bool(archived)
         result['user_archived'] = bool(user_archived)
+        if system_archived or (archived and not user_archived):
+            result['system_archived'] = True
         if archived and 'thinking' in result:
             result['thinking'] = ''
         return result

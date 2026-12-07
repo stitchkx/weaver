@@ -541,6 +541,8 @@ class Service:
         active = self.rooms.get(room_id)
         if active:
             active.roles.require(user, 'stop')
+            if active.thinking:
+                raise Problem(409, '模型正在回复，请在用量记账后删除。')
         try:
             deleted = drafts.delete_chat(room_id, self.store.delete)
         except (OSError, ValueError):
@@ -577,9 +579,15 @@ class Service:
             raise Problem(404, '房间不存在。')
         if state.get('temporary'):
             raise Problem(409, '临时聊天将在退出时清除，无法归档。')
-        if (state.get('mode') != 'chat' or state['phase'] != OPEN or rid in self.quarantined
-                or (state['archived'] and not state['user_archived'])):
-            raise Problem(409, '这份历史记录仅可查看。')
+        read_only = (state.get('mode') != 'chat' or state['phase'] != OPEN or rid in self.quarantined
+                     or state.get('system_archived') or (state['archived'] and not state['user_archived']))
+        if read_only:
+            if not archived and not state['user_archived']:
+                raise Problem(409, '这份历史记录仅可查看。')
+            if state['user_archived'] != archived:
+                self.store.set_user_archived(rid, archived, keep_archived=True)
+                self.loop.call_soon_threadsafe(self.invalidate, rid)
+            return self.store.get(rid)
         if state['user_archived'] != archived:
             room = self.rooms[rid] if archived else self.load_chat(state, self.store.engine(rid))
             room.roles.require(user, 'stop')

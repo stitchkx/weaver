@@ -116,6 +116,12 @@ class WorkHistory(_ProtectedRecords):
         self._write(self.file, job)
         return os.name == 'nt'
 
+    def clear_current(self):
+        if os.name == 'nt':
+            self.file.unlink(missing_ok=True)
+        else:
+            self.memory.pop(self.file, None)
+
     def threads(self):
         return self._read(self.archive / 'index.dpapi') or []
 
@@ -127,12 +133,19 @@ class WorkHistory(_ProtectedRecords):
         if not re.fullmatch('[a-f0-9]{32}', tid):
             raise ValueError('工作对话标识无效。')
         rows = self.threads()
+        existing = next((r for r in rows if r['id'] == tid), None)
+        if existing and existing.get('archived'):
+            record['archived'] = True
         path = self.archive / (tid + '.dpapi')
         self._write(path, job)
         rows = [record] + [r for r in rows if r['id'] != tid]
-        keep = rows[:24] + [row for row in rows[24:] if row['id'] in pins]
+        active_rows = [r for r in rows if not r.get('archived')]
+        archived_rows = [r for r in rows if r.get('archived')]
+        kept_active = active_rows[:24] + [row for row in active_rows[24:] if row['id'] in pins]
+        kept_ids = {row['id'] for row in kept_active} | {row['id'] for row in archived_rows}
+        keep = [row for row in rows if row['id'] in kept_ids]
         self._write(self.archive / 'index.dpapi', keep)
-        for old in rows[24:]:
+        for old in active_rows[24:]:
             if old['id'] in pins:
                 continue
             obsolete = self.archive / (old['id'] + '.dpapi')
@@ -140,6 +153,38 @@ class WorkHistory(_ProtectedRecords):
                 obsolete.unlink(missing_ok=True)
             else:
                 self.memory.pop(obsolete, None)
+
+    def set_archived(self, thread_id, archived, *, job=None, pins=()):
+        if not isinstance(thread_id, str) or not re.fullmatch('[a-f0-9]{32}', thread_id):
+            raise ValueError('工作对话标识无效。')
+        if job is not None and job.get('thread_id', job['id']) == thread_id:
+            self.remember(job, pins=pins)
+        rows = self.threads()
+        found = False
+        for row in rows:
+            if row['id'] == thread_id:
+                row['archived'] = bool(archived)
+                found = True
+                break
+        if not found:
+            return False
+        self._write(self.archive / 'index.dpapi', rows)
+        return True
+
+    def delete_thread(self, thread_id, *, clear_current=False):
+        if not isinstance(thread_id, str) or not re.fullmatch('[a-f0-9]{32}', thread_id):
+            raise ValueError('工作对话标识无效。')
+        target = self.archive / (thread_id + '.dpapi')
+        if os.name == 'nt':
+            target.unlink(missing_ok=True)
+        else:
+            self.memory.pop(target, None)
+        rows = self.threads()
+        remaining = [row for row in rows if row['id'] != thread_id]
+        if len(remaining) != len(rows):
+            self._write(self.archive / 'index.dpapi', remaining)
+        if clear_current:
+            self.clear_current()
 
     def load(self, workspace_id, thread_id=None):
         if thread_id is None:

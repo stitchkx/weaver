@@ -31,6 +31,7 @@
     '收起工作区侧栏': 'Collapse workspace sidebar',
     '新建工作对话': 'New work chat',
     '置顶': 'Pinned',
+    '已归档': 'Archived',
     '项目': 'Projects',
     '添加本机项目': 'Add a local project',
     '展开工作区侧栏': 'Expand workspace sidebar',

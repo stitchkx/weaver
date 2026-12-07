@@ -36,6 +36,7 @@
 #preferences [data-page] > h3, .settings-heading h3 { font-size: clamp(21px, 2vw, 30px); }
 #archive-search { margin: 20px 0 8px; }
 .archive-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.archive-actions { display: flex; flex: none; gap: 8px; }
 .archive-row button { flex: none; padding: 6px 14px; background: var(--quiet); }
 @media (max-width:720px) {
   .column { width: calc(100% - 26px); }

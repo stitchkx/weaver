@@ -1168,3 +1168,53 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             mode.launch([seat], msgs)
             await asyncio.gather(*tuple(mode.runners))
         self.assertEqual(mode.inflight_calls, 0)
+
+    async def test_archive_and_delete_threads_keep_project_files_and_reject_running(self):
+        self.release.set()
+        first = await self.finish((await self.post('run', self.params))['id'])
+        # Apply a proposed change to create a real deliverable in the project directory.
+        change_id = first['changes'][0]['id']
+        await self.post('apply', dict(workspace_id=self.workspace, job_id=first['id'], change_id=change_id))
+        applied_text = (self.root / 'note.md').read_text(encoding='utf-8')
+        await self.post('pin', dict(workspace_id=self.workspace, thread_id=first['thread_id'], pinned=True))
+
+        # Start a second thread and keep it running to verify 409 rejection.
+        await self.post('new', dict(workspace_id=self.workspace))
+        self.release.clear()
+        running = await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, task='Active task'))
+        try:
+            await self.post('archive', dict(workspace_id=self.workspace, thread_id=first['thread_id'], archived=True), 409)
+            await self.post('delete', dict(workspace_id=self.workspace, thread_id=first['thread_id']), 409)
+        finally:
+            self.release.set()
+        await self.finish(running['id'])
+
+        # Validation errors.
+        await self.post('archive', dict(workspace_id=self.workspace, thread_id=first['thread_id'], archived='yes'), 400)
+        await self.post('archive', dict(workspace_id=self.workspace, thread_id='bad', archived=True), 400)
+        await self.post('archive', dict(workspace_id=self.workspace, thread_id=uuid.uuid4().hex, archived=True), 404)
+        await self.post('delete', dict(workspace_id=self.workspace, thread_id='bad'), 400)
+        await self.post('delete', dict(workspace_id=self.workspace, thread_id=uuid.uuid4().hex), 404)
+        await self.post('delete', dict(workspace_id='stale', thread_id=first['thread_id']), 409)
+
+        # Archive the current (running->completed) thread: switches to new thread, stays in index as archived.
+        after_archive = await self.post('archive', dict(workspace_id=self.workspace, thread_id=running['thread_id'], archived=True))
+        self.assertIsNone(after_archive['job'])
+        threads = {row['id']: row for row in (await self.get('threads?workspace_id=' + self.workspace))['threads']}
+        self.assertTrue(threads[running['thread_id']].get('archived'))
+        # Unarchive it.
+        await self.post('archive', dict(workspace_id=self.workspace, thread_id=running['thread_id'], archived=False))
+        threads = {row['id']: row for row in (await self.get('threads?workspace_id=' + self.workspace))['threads']}
+        self.assertFalse(threads[running['thread_id']].get('archived', False))
+
+        # Open first thread (which wrote note.md and is pinned), then delete it.
+        await self.post('open', dict(workspace_id=self.workspace, thread_id=first['thread_id']))
+        after_delete = await self.post('delete', dict(workspace_id=self.workspace, thread_id=first['thread_id']))
+        self.assertIsNone(after_delete['job'])
+        threads = {row['id']: row for row in (await self.get('threads?workspace_id=' + self.workspace))['threads']}
+        self.assertNotIn(first['thread_id'], threads)
+        # Project file MUST NOT be deleted or modified!
+        self.assertEqual((self.root / 'note.md').read_text(encoding='utf-8'), applied_text)
+        # Pin was cleared.
+        project_id = (await self.get('status'))['workspace']['project_id']
+        self.assertNotIn(first['thread_id'], WorkProjects(self.root.parent).records()[project_id]['pins'])
