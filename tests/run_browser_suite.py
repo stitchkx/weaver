@@ -31,6 +31,9 @@ CASES = (
     ('work_browser.py', ('archive-delete',), False),
     ('work_browser.py', ('work-trust-files',), False),
     ('work_browser.py', ('work-auto-summary',), False),
+    ('provider_import_browser.py', (), False),
+    ('subscription_browser.py', (), False),
+    ('chatgpt_browser.py', (), False),
 )
 
 

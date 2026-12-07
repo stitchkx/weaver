@@ -39,6 +39,28 @@ const providerSettings = (() => {
     Object.entries(discoveryMessages).map(([key, values]) => [`provider.discovery.${key}`, values[index]]),
   )])));
   const discoveryText = key => ui.t(`provider.discovery.${key}`);
+  const layoutMessages = {
+    payg: ['按量付费', 'Pay-as-you-go'],
+    plan: ['套餐', 'Plan'],
+    gateway: ['网关', 'Gateway'],
+    modelsCount: ['{count} 个模型', '{count} models'],
+    keySet: ['密钥 ••••', 'Key ••••'],
+    keyUnset: ['未设置密钥', 'No key'],
+    groupApi: ['API 密钥', 'API keys'],
+    groupRelay: ['第三方中转', 'Third-party relays'],
+    groupSub: ['订阅登录', 'Subscription sign-in'],
+    chatgptSub: ['本机账户授权登录', 'Local account sign-in'],
+    plansTitle: ['直连订阅套餐', 'Direct subscription plans'],
+    plansSub: ['Synthetic · NanoGPT · MiniMax · OpenCode', 'Synthetic · NanoGPT · MiniMax · OpenCode'],
+    magpieSub: ['本机多模型网关', 'Local multi-model gateway'],
+    relayOpenAI: ['OpenAI 兼容中转', 'OpenAI-compatible relay'],
+    relayResponses: ['Responses 兼容中转', 'Responses-compatible relay'],
+    relayAnthropic: ['Anthropic 兼容中转', 'Anthropic-compatible relay'],
+  };
+  ui.addMessages(Object.fromEntries(['zh-CN', 'en'].map((locale, index) => [locale, Object.fromEntries(
+    Object.entries(layoutMessages).map(([key, values]) => [`provider.layout.${key}`, values[index]]),
+  )])));
+  const layoutText = (key, values) => ui.t(`provider.layout.${key}`, values);
   const form = $('provider-form');
   const status = $('provider-status');
   const discoverButton = $('provider-discover');
@@ -81,6 +103,17 @@ const providerSettings = (() => {
     discovered.replaceChildren();
     if (!form.hidden) status.textContent = '';
   }
+  function maskAccount(value) {
+    const raw = String(value || '');
+    if ($('provider-mask-accounts')?.checked === false) return raw;
+    return raw.replace(/([a-zA-Z0-9._%+-])([a-zA-Z0-9._%+-]*)@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g, '$1***@$3');
+  }
+  function avatarCircle(name) {
+    const ch = (String(name || '?').trim()[0] || '?').toUpperCase();
+    const el = element('span', ch, 'provider-avatar');
+    el.setAttribute('aria-hidden', 'true');
+    return el;
+  }
   function closeEditor() {
     resetImport();
     $('codex-import').open = false;
@@ -94,15 +127,36 @@ const providerSettings = (() => {
     resetDiscovery();
     editing = null;
     form.hidden = true;
+    $('provider-edit-actions').hidden = true;
+    $('provider-edit-actions').replaceChildren();
+    $('chatgpt-plan').hidden = true;
+    $('subscription-plans').hidden = true;
+    $('provider-detail').hidden = true;
     $('provider-browser').hidden = false;
-    $('provider-add').hidden = false;
   }
-  function openEditor(row) {
+  function openDetailShell(title) {
     closeEditor();
+    status.textContent = '';
+    $('provider-editor-title').textContent = title;
+    $('provider-browser').hidden = true;
+    $('provider-detail').hidden = false;
+  }
+  function openChatGPT() {
+    openDetailShell('ChatGPT Plus / Pro');
+    $('chatgpt-plan').hidden = false;
+    window.chatgptPlan?.load();
+    $('provider-back').focus();
+  }
+  function openSubscriptions() {
+    openDetailShell(layoutText('plansTitle'));
+    $('subscription-plans').hidden = false;
+    window.subscriptionPlans?.open();
+    $('provider-back').focus();
+  }
+  function openEditor(row, presetKey) {
+    openDetailShell(row ? `编辑 ${row.name}` : '添加供应商');
     editing = row || null;
     $('codex-import').hidden = !!row;
-    status.textContent = '';
-    $('provider-editor-title').textContent = row ? `编辑 ${row.name}` : '添加供应商';
     $('provider-key').placeholder = row?.has_key ? '留空以保留已保存的密钥' : '输入供应商密钥';
     $('provider-name').value = row?.name || '';
     $('provider-protocol').value = row?.protocol || 'openai';
@@ -112,13 +166,45 @@ const providerSettings = (() => {
     $('provider-delete').hidden = !row;
     $('provider-preset').parentElement.hidden = !!row;
     $('provider-preset-search').parentElement.hidden = !!row;
+    const editActions = $('provider-edit-actions');
+    editActions.replaceChildren();
+    if (row) {
+      const testBtn = action(row.models.length ? '测试回复（可能计费）' : '测试连接', () => run(async () => {
+        status.textContent = `正在测试 ${row.name}…`;
+        const result = await json(`${path(row)}/test`, {});
+        status.textContent = `${row.name} · ${result.ok ? '连接成功' : '测试失败'}${result.message ? ` · ${result.message}` : ''}`;
+      }));
+      testBtn.disabled = !row.has_key;
+      const changeKey = action(row.has_key ? '更换密钥' : '设置密钥', () => $('provider-key').focus());
+      editActions.append(testBtn, changeKey);
+      if (row.source !== 'subscription') {
+        editActions.append(action('添加另一把密钥', () => {
+          openEditor(null);
+          $('provider-editor-title').textContent = `为 ${row.name} 添加独立密钥`;
+          let number = 2;
+          while (savedRows.some(item => item.name === `${row.name} · 密钥 ${number}`)) number++;
+          $('provider-name').value = `${row.name} · 密钥 ${number}`;
+          $('provider-protocol').value = row.protocol;
+          $('provider-url').value = row.base_url;
+          $('provider-models').value = row.models.join('\n');
+          updateUrlHint();
+          $('provider-key').focus();
+        }));
+      }
+      editActions.hidden = false;
+    } else {
+      editActions.hidden = true;
+    }
     filterPresets();
-    updatePresetHelp();
-    updateUrlHint();
-    $('provider-browser').hidden = true;
-    $('provider-add').hidden = true;
+    if (!row && presetKey && Object.hasOwn(presets, presetKey)) {
+      $('provider-preset').value = presetKey;
+      $('provider-preset').onchange({target: $('provider-preset')});
+    } else {
+      updatePresetHelp();
+      updateUrlHint();
+    }
     form.hidden = false;
-    (row ? $('provider-name') : $('provider-preset')).focus();
+    (row ? $('provider-name') : presetKey ? $('provider-key') : $('provider-preset')).focus();
   }
   function filterPresets() {
     const query = $('provider-preset-search').value.trim().toLowerCase();
@@ -181,7 +267,7 @@ const providerSettings = (() => {
     const state = gateway?.catalogStatus;
     const summary = element('summary', undefined, 'supplier-summary');
     const title = element('span', undefined, 'supplier-title');
-    title.append(element('strong', magpieText('title')));
+    title.append(element('strong', magpieText('title')), element('span', layoutText('gateway'), 'supplier-billing'));
     const connection = magpieText(state || 'unknown', {count: gateway?.models.length});
     summary.append(title, element('small', gateway ? `${connection} · ${gateway.address}` : connection));
     const details = element('details', undefined, 'provider-details');
@@ -236,7 +322,7 @@ const providerSettings = (() => {
     }
     setup.append(buttons);
     details.append(setup);
-    const card = element('article', undefined, 'provider-row');
+    const card = element('article', undefined, 'provider-row provider-gateway-card');
     card.append(details);
     return card;
   }
@@ -264,29 +350,20 @@ const providerSettings = (() => {
       if ((filter === 'on' && !row.enabled) || (filter === 'off' && row.enabled)) continue;
       if (!matches([row.name, row.base_url, protocol, ...row.models])) continue;
       const card = element('article', undefined, 'provider-row');
-      const heading = element('details', undefined, 'provider-details');
-      const summary = element('summary', undefined, 'supplier-summary');
-      const title = element('span', undefined, 'supplier-title');
-      const address = element('small', `${new URL(row.base_url).host} · ${row.models.length} 个模型 · ${row.has_key ? '密钥 ••••' : '未设置密钥'}`, 'provider-address');
+      const main = element('div', undefined, 'provider-main');
+      const titleRow = element('div', undefined, 'provider-title-row');
+      titleRow.append(element('strong', row.name), element('span', layoutText(source === 'subscription' ? 'plan' : 'payg'), 'supplier-billing'));
+      let host = row.base_url;
+      try { host = new URL(row.base_url).host; } catch { /* keep raw */ }
+      const address = element('small', `${host} · ${layoutText('modelsCount', {count: row.models.length})}`, 'provider-address');
       address.title = row.base_url;
-      title.append(element('strong', row.name), element('span', source === 'subscription' ? '订阅套餐' : 'API 计费', 'supplier-billing'));
-      summary.append(title, address);
-      const changeKey = action(row.has_key ? '更换密钥' : '设置密钥', () => { openEditor(row); $('provider-key').focus(); });
-      heading.append(summary, element('p', `${protocol} · ${row.base_url}`, 'supplier-detail'),
-        element('p', row.models.length ? row.models.join('、') : '尚未配置模型', 'supplier-detail'), changeKey);
-      if (source === 'key') heading.append(action('添加另一把密钥', () => {
-        openEditor();
-        $('provider-editor-title').textContent = `为 ${row.name} 添加独立密钥`;
-        let number = 2;
-        while (savedRows.some(item => item.name === `${row.name} · 密钥 ${number}`)) number++;
-        $('provider-name').value = `${row.name} · 密钥 ${number}`;
-        $('provider-protocol').value = row.protocol;
-        $('provider-url').value = row.base_url;
-        $('provider-models').value = row.models.join('\n');
-        updateUrlHint();
-        $('provider-key').focus();
-      }));
-      const buttons = element('div', undefined, 'settings-buttons');
+      main.append(titleRow, address);
+
+      const right = element('div', undefined, 'provider-right');
+      const keyMeta = element('span', undefined, 'provider-key-meta');
+      const dot = element('span', undefined, row.enabled && row.has_key ? 'provider-dot is-on' : 'provider-dot');
+      dot.setAttribute('aria-hidden', 'true');
+      keyMeta.append(dot, element('span', row.key_hint || layoutText(row.has_key ? 'keySet' : 'keyUnset')));
       const toggle = action(row.enabled ? '已启用' : '已停用', () => run(async () => {
         await json(path(row), {enabled: !row.enabled}, 'PUT');
         await refresh();
@@ -295,21 +372,34 @@ const providerSettings = (() => {
       toggle.setAttribute('role', 'switch');
       toggle.setAttribute('aria-checked', String(row.enabled));
       toggle.setAttribute('aria-label', `启用 ${row.name}`);
-      buttons.append(action('编辑', () => openEditor(row)), action(row.models.length ? '测试回复（可能计费）' : '测试连接', () => run(async () => {
-        status.textContent = `正在测试 ${row.name}…`;
-        const result = await json(`${path(row)}/test`, {});
-        status.textContent = `${row.name} · ${result.ok ? '连接成功' : '测试失败'}${result.message ? ` · ${result.message}` : ''}`;
-      })));
-      buttons.lastChild.disabled = !row.has_key;
-      card.append(heading, toggle, buttons);
+      const detailBtn = action('›', () => openEditor(row));
+      detailBtn.className = 'provider-chevron';
+      detailBtn.setAttribute('aria-label', `编辑 ${row.name}`);
+      right.append(keyMeta, toggle, detailBtn);
+      card.append(avatarCircle(row.name), main, right);
       results.append(card);
     }
     const accountModels = models.filter(id => id.startsWith('direct/chatgpt/')).map(id => id.split('/').slice(3).join('/'));
     if (accountModels.length && ['', 'subscription', 'on'].includes(filter) && matches(['ChatGPT Plus / Pro', ...accountModels])) {
       const card = element('article', undefined, 'provider-row');
-      const details = element('div', undefined, 'provider-details');
-      details.append(element('strong', 'ChatGPT'), element('small', `账号订阅 · ${accountModels.length} 个模型`));
-      card.append(details, action('管理账号', () => { $('chatgpt-plan').open = true; $('chatgpt-plan').scrollIntoView({block:'nearest'}); }));
+      const main = element('div', undefined, 'provider-main');
+      const titleRow = element('div', undefined, 'provider-title-row');
+      titleRow.append(element('strong', 'ChatGPT'), element('span', layoutText('plan'), 'supplier-billing'));
+      main.append(titleRow, element('small', `chatgpt.com · ${layoutText('modelsCount', {count: accountModels.length})}`, 'provider-address'));
+      const right = element('div', undefined, 'provider-right');
+      const acctLabel = maskAccount(window.chatgptPlan?.currentLabel?.() || '');
+      if (acctLabel) {
+        const meta = element('span', undefined, 'provider-key-meta');
+        const dot = element('span', undefined, 'provider-dot is-on');
+        dot.setAttribute('aria-hidden', 'true');
+        meta.append(dot, element('span', acctLabel));
+        right.append(meta);
+      }
+      const manage = action('›', openChatGPT);
+      manage.className = 'provider-chevron';
+      manage.setAttribute('aria-label', '管理 ChatGPT 账号');
+      right.append(manage);
+      card.append(avatarCircle('C'), main, right);
       results.append(card);
     }
     const gateway = magpieSettings?.gateway;
@@ -317,9 +407,84 @@ const providerSettings = (() => {
       results.append(gatewayCard(magpieOpen));
     }
     if (!results.childElementCount) results.append(element('p', '没有符合条件的供应商。', 'hint'));
+    renderCatalog();
+  }
+  function renderCatalog() {
+    const host = $('provider-catalog');
+    if (!host) return;
+    const query = ($('provider-quick-input')?.value || '').trim().toLowerCase();
+    const groups = [
+      {title: layoutText('groupApi'), items: [
+        {key: 'OpenAI', name: 'OpenAI', sub: 'api.openai.com'},
+        {key: 'Anthropic', name: 'Claude (Anthropic)', sub: 'api.anthropic.com'},
+        {key: 'DeepSeek', name: 'DeepSeek', sub: 'api.deepseek.com'},
+        {key: 'Qwen', name: 'Qwen', sub: 'dashscope.aliyuncs.com'},
+        {key: 'Gemini', name: 'Gemini', sub: 'generativelanguage.googleapis.com'},
+        {key: 'OpenRouter', name: 'OpenRouter', sub: 'openrouter.ai'},
+        {key: 'Nous Portal API', name: 'Nous Portal API', sub: 'inference-api.nousresearch.com'},
+        {key: 'xAI Grok', name: 'xAI Grok', sub: 'api.x.ai'},
+        {key: 'Kimi API', name: 'Kimi API', sub: 'api.moonshot.ai'},
+        {key: 'Z.AI GLM API', name: 'Z.AI GLM API', sub: 'api.z.ai'},
+      ].map(item => ({...item, onClick: () => openEditor(null, item.key)}))},
+      {title: layoutText('groupRelay'), items: [
+        {key: 'relay-openai', name: layoutText('relayOpenAI'), sub: 'Chat Completions'},
+        {key: 'relay-responses', name: layoutText('relayResponses'), sub: 'OpenAI Responses'},
+        {key: 'relay-anthropic', name: layoutText('relayAnthropic'), sub: 'Anthropic Messages'},
+      ].map(item => ({...item, onClick: () => openEditor(null, item.key)}))},
+      {title: layoutText('groupSub'), items: [
+        {key: 'chatgpt', name: 'ChatGPT Plus / Pro', sub: layoutText('chatgptSub'), onClick: openChatGPT},
+        {key: 'plans', name: layoutText('plansTitle'), sub: layoutText('plansSub'), onClick: openSubscriptions},
+        {key: 'magpie', name: magpieText('title'), sub: layoutText('magpieSub'), onClick: () => {
+          const mg = $('magpie-gateway');
+          if (mg) { mg.open = true; mg.scrollIntoView?.({block: 'nearest'}); }
+        }},
+      ]},
+    ];
+    host.replaceChildren();
+    for (const group of groups) {
+      const visible = group.items.filter(item => !query || `${item.name} ${item.sub} ${item.key}`.toLowerCase().includes(query));
+      if (!visible.length) continue;
+      const sec = element('div', undefined, 'provider-group');
+      sec.append(element('h5', group.title));
+      const grid = element('div', undefined, 'provider-catalog-grid');
+      for (const item of visible) {
+        const btn = element('button', undefined, 'provider-catalog-card');
+        btn.type = 'button';
+        btn.setAttribute('data-catalog-key', item.key);
+        btn.onclick = item.onClick;
+        const info = element('span');
+        info.append(element('strong', item.name), element('small', item.sub));
+        btn.append(avatarCircle(item.name), info);
+        grid.append(btn);
+      }
+      sec.append(grid);
+      host.append(sec);
+    }
   }
   $('provider-search').oninput = list;
   $('provider-filter').onchange = list;
+  $('provider-mask-accounts').onchange = list;
+  $('provider-quick-input').oninput = renderCatalog;
+  $('provider-quick-input').onkeydown = event => {
+    if (event.key !== 'Enter') return;
+    const raw = $('provider-quick-input').value.trim();
+    const urlMatch = raw.match(/https?:\/\/\S+/i);
+    if (!urlMatch) return;
+    event.preventDefault();
+    const url = urlMatch[0];
+    const rest = raw.replace(url, '').trim();
+    $('provider-quick-input').value = '';
+    openEditor(null, 'custom');
+    $('provider-url').value = url;
+    if (rest && !/\s/.test(rest)) $('provider-key').value = rest;
+    updateUrlHint();
+  };
+  $('provider-import-toggle').onclick = () => {
+    const panel = $('provider-import');
+    panel.hidden = !panel.hidden;
+    $('provider-import-toggle').setAttribute('aria-expanded', String(!panel.hidden));
+  };
+  $('provider-back').onclick = () => { closeEditor(); status.textContent = ''; };
   window.addEventListener('weaver:languagechange', () => {
     discoverButton.textContent = discoveryText('action');
     if (!magpieSettings) return;
@@ -586,6 +751,6 @@ const providerSettings = (() => {
     if ((next === 'providers' || next === 'routes') && previous !== next) refresh().catch(error => { status.textContent = error.message; });
   }
   for (const tab of prefsDialog.querySelectorAll('[data-category]')) tab.onclick = () => show(tab.dataset.category);
-  return {show, refresh};
+  return {show, refresh, openChatGPT, openSubscriptions, closeEditor};
 })();
 function showCategory(category) { providerSettings.show(category); }

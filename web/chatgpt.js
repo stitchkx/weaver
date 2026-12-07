@@ -4,9 +4,16 @@
   const picker = document.getElementById('chatgpt-profile');
   const buttons = [...panel.querySelectorAll('[data-action]')];
   let busy = false;
+  let lastData = null;
+  function maskLabel(label) {
+    const mask = document.getElementById('provider-mask-accounts');
+    if (mask && !mask.checked) return label;
+    return String(label).replace(/([a-zA-Z0-9._%+-])([a-zA-Z0-9._%+-]*)@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g, '$1***@$3');
+  }
   function showProfiles(data) {
+    lastData = data;
     picker.replaceChildren(...data.profiles.map(profile => {
-      const option = new Option(profile.label + (profile.pending ? ' · 等待登录' : ''), profile.id);
+      const option = new Option(maskLabel(profile.label) + (profile.pending ? ' · 等待登录' : ''), profile.id);
       option.dataset.pending = String(profile.pending);
       return option;
     }));
@@ -14,6 +21,9 @@
     buttons.find(b => b.dataset.action === 'disconnect').hidden = data.status !== 'connected';
     buttons.find(b => b.dataset.action === 'models').hidden = !data.sharing;
   }
+  document.getElementById('provider-mask-accounts')?.addEventListener('change', () => {
+    if (lastData) showProfiles(lastData);
+  });
   async function run(action) {
     if (busy) return;
     busy = true;
@@ -46,5 +56,5 @@
       buttons.filter(b => ['disconnect', 'models'].includes(b.dataset.action)).forEach(b => { b.hidden = true; });
     } else run('select');
   };
-  panel.addEventListener('toggle', () => { if (panel.open) run('status'); });
+  window.chatgptPlan = { load: () => run('status'), currentLabel: () => lastData?.profiles?.find(p => p.id === lastData.active)?.label || '' };
 })();

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from aiohttp import web
 from playwright.async_api import async_playwright, expect
+from browser_helper import launch_chromium
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server.local import create_app
@@ -46,13 +47,13 @@ async def main():
             await web.SockSite(app, app_sock).start()
             try:
                 async with async_playwright() as pw:
-                    browser = await pw.chromium.launch(channel='chrome')
+                    browser = await launch_chromium(pw)
                     page = await browser.new_page()
                     await page.goto('http://' + host + '/#token=demo')
                     await page.locator('#settings').click()
                     await page.locator('[data-category="providers"]').click()
                     panel = page.locator('#subscription-plans')
-                    await panel.locator('summary').click()
+                    await page.locator('[data-catalog-key="plans"]').click()
                     configs = [
                         ('api.synthetic.new', {'env': {'ANTHROPIC_BASE_URL': 'https://api.synthetic.new/anthropic', 'ANTHROPIC_AUTH_TOKEN': key, 'ANTHROPIC_MODEL': 'syn:large:text'}}, '/anthropic/v1/messages'),
                         ('api.nano-gpt.com', {'base_url': 'https://api.nano-gpt.com/api/v1', 'models': ['example-model'], 'api_key': key}, '/api/subscription/v1/chat/completions'),
@@ -86,11 +87,13 @@ async def main():
                         await panel.get_by_text('订阅已保存', exact=False).wait_for()
                         page.remove_listener('dialog', inspect)
                         assert len(confirmations) == 2 and all(all(value in msg for value in [name, address, model]) and key not in msg for msg in confirmations)
+                        assert not await panel.locator('[type=password]').input_value()
+                        await page.locator('#provider-back').click()
                         card = page.locator('.provider-row').filter(has_text=name)
                         await page.locator('#provider-filter').select_option('subscription')
                         await expect(card).to_have_count(1)
-                        await card.locator('summary').click()
-                        await card.get_by_role('button', name='测试回复', exact=False).click()
+                        await card.locator('.provider-chevron').click()
+                        await page.locator('#provider-edit-actions').get_by_role('button', name='测试回复', exact=False).click()
                         await page.locator('#provider-status').get_by_text('连接成功', exact=False).wait_for()
                         endpoint, headers, body = calls[-1]
                         assert endpoint == path and body['model'] == model
@@ -101,7 +104,8 @@ async def main():
                         assert bool(session) == (upstream_host == 'opencode.ai')
                         if session:
                             assert headers['User-Agent'].startswith('Weaver/')
-                        assert not await panel.locator('[type=password]').input_value()
+                        await page.locator('#provider-back').click()
+                        await page.locator('[data-catalog-key="plans"]').click()
                     assert len(calls) == len(configs)
                     db = Providers(Path(tmp))
                     assert key not in db.path.read_text()
@@ -113,7 +117,7 @@ async def main():
                     await page.locator('[data-category="appearance"]').click()
                     await page.locator('#ui-language').select_option('en')
                     await page.locator('[data-category="providers"]').click()
-                    await panel.locator('summary').click()
+                    await page.locator('[data-catalog-key="plans"]').click()
                     await expect(panel.get_by_label('Subscription API key')).to_be_visible(timeout=1500)
                     await expect(panel.get_by_role('button', name='Review and save subscription')).to_be_visible()
                     print('PASS: five subscription presets, file import, confirmation/cancel, provider-specific wire requests, English labels and', db.storage)

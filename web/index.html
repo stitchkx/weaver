@@ -105,71 +105,97 @@
       <p id="settings-empty" class="hint" role="status" hidden>没有匹配的设置</p>
     </nav><div class="settings-content">
     <section id="settings-providers" data-page>
-      <div class="settings-heading"><h3>模型供应商</h3><button id="provider-add" class="filled">添加供应商</button></div>
+      <div class="settings-heading"><h3>模型供应商</h3></div>
+      <link rel="stylesheet" href="/providers.css">
       <div id="provider-browser">
-        <link rel="stylesheet" href="/providers.css">
-        <div id="provider-import">
-          <label class="import-picker"><span aria-hidden="true">↥</span>导入本机配置<input id="provider-file" type="file" accept=".toml,.json,application/json"></label>
-          <small>选择 Codex TOML 或供应商 JSON，预览后选择要导入的接口。</small>
-          <div id="provider-preview" hidden><div id="provider-candidates"></div><div class="settings-buttons"><button id="provider-commit" type="button" class="filled" disabled>导入所选供应商</button><button id="provider-dismiss" type="button">取消导入</button></div></div>
-        </div>
-        <div class="provider-tools"><input type="search" id="provider-search" aria-label="搜索供应商" placeholder="搜索名称、地址或模型"><select id="provider-filter" aria-label="筛选供应商"><option value="">全部来源</option><option value="key">API 密钥</option><option value="subscription">订阅套餐</option><option value="gateway">Magpie 网关</option><optgroup label="启用状态"><option value="on">已启用</option><option value="off">已停用</option></optgroup></select></div>
-        <div id="provider-list"></div>
-        <details id="chatgpt-plan"><summary>ChatGPT Plus / Pro · 本机账户登录</summary>
+        <section class="provider-section" id="provider-configured-section" aria-labelledby="provider-configured-heading">
+          <div class="provider-section-head">
+            <h4 id="provider-configured-heading">已配置的供应商</h4>
+            <div class="provider-tools">
+              <input type="search" id="provider-search" aria-label="搜索供应商" placeholder="搜索名称、地址或模型">
+              <select id="provider-filter" aria-label="筛选供应商"><option value="">全部来源</option><option value="key">API 密钥</option><option value="subscription">订阅套餐</option><option value="gateway">Magpie 网关</option><optgroup label="启用状态"><option value="on">已启用</option><option value="off">已停用</option></optgroup></select>
+              <label class="provider-mask-toggle"><input id="provider-mask-accounts" type="checkbox" checked><span>账号打码</span></label>
+            </div>
+          </div>
+          <div id="provider-list"></div>
+        </section>
+        <section class="provider-section" id="provider-add-section" aria-labelledby="provider-add-heading">
+          <div class="provider-section-head">
+            <h4 id="provider-add-heading">添加供应商</h4>
+          </div>
+          <div class="provider-add-bar">
+            <input type="search" id="provider-quick-input" aria-label="查找供应商，或粘贴地址和密钥" placeholder="查找供应商，或粘贴地址和密钥…">
+            <button id="provider-add" type="button" class="filled">＋ 自定义供应商</button>
+            <button id="provider-import-toggle" type="button" aria-expanded="false" aria-controls="provider-import">导入…</button>
+          </div>
+          <div id="provider-import" hidden>
+            <label class="import-picker"><span aria-hidden="true">↥</span>导入本机配置<input id="provider-file" type="file" accept=".toml,.json,application/json"></label>
+            <small>选择 Codex TOML 或供应商 JSON，预览后选择要导入的接口。</small>
+            <div id="provider-preview" hidden><div id="provider-candidates"></div><div class="settings-buttons"><button id="provider-commit" type="button" class="filled" disabled>导入所选供应商</button><button id="provider-dismiss" type="button">取消导入</button></div></div>
+          </div>
+          <div id="provider-catalog"></div>
+        </section>
+      </div>
+      <section id="provider-detail" hidden>
+        <div class="provider-detail-bar"><button id="provider-back" type="button">← 返回</button><h4 id="provider-editor-title"></h4></div>
+        <div id="provider-edit-actions" class="settings-buttons" hidden></div>
+        <form id="provider-form" hidden autocomplete="off">
+          <details id="codex-import"><summary>从 Codex 配置填写接口</summary>
+            <label>选择 config.toml<input id="codex-file" type="file" accept=".toml"></label>
+            <label hidden>选择接口<select id="codex-entries"></select></label>
+            <small>本机预览地址、协议和模型。请核对地址，并在下方填写该接口的密钥。</small>
+          </details>
+          <label>搜索预设<input id="provider-preset-search" type="search" placeholder="供应商名称、协议或域名"></label>
+          <label>供应商预设<select id="provider-preset">
+            <option value="custom" data-i18n="provider.customOption">自定义 API 接口（手动填写）</option>
+            <optgroup label="第三方中转">
+              <option value="relay-openai">OpenAI 兼容中转 · Chat Completions</option>
+              <option value="relay-responses">OpenAI 兼容中转 · Responses</option>
+              <option value="relay-anthropic">Anthropic 兼容中转 · Messages</option>
+            </optgroup>
+            <optgroup label="官方 API 密钥">
+              <option>OpenAI</option>
+              <option value="Anthropic">Claude (Anthropic)</option>
+              <option>DeepSeek</option>
+              <option>Qwen</option>
+              <option>Gemini</option>
+              <option>OpenRouter</option>
+              <option>Nous Portal API</option>
+              <option>xAI Grok</option>
+              <option>Kimi API</option>
+              <option>Z.AI GLM API</option>
+            </optgroup>
+          </select></label>
+          <small class="hint" id="provider-custom-help" data-provider-preset="custom" data-i18n="provider.customHelp" hidden>选择供应商支持的协议，填写接口地址和 API 密钥。可手动填写模型 ID，也可保存后编辑此供应商并点击「读取模型」。</small>
+          <small class="hint" id="provider-gemini-help" data-provider-preset="Gemini" hidden>
+            <span data-i18n="provider.geminiCredits">符合条件的 Google AI Pro 和 Ultra 用户可在 Google AI Studio 领取每月 Google Cloud 额度，并通过付费 Gemini API 密钥在织雀等外部应用中使用这些额度。</span>
+            <a href="https://aistudio.google.com/docs/google-ai-plans" target="_blank" rel="noopener noreferrer" data-i18n="provider.geminiCreditsGuide">查看领取步骤</a>
+          </small>
+          <small class="hint" id="provider-nous-help" data-provider-preset="Nous Portal API" data-i18n="provider.nousBilling" hidden>使用 Nous Portal 开发者 API 密钥时，按用量扣除 API 额度。通过 Hermes 登录使用套餐内额度。</small>
+          <label>显示名称<input id="provider-name" required></label>
+          <label>接口协议<select id="provider-protocol"><option value="openai">OpenAI Chat Completions</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></select></label>
+          <label>接口地址<input id="provider-url" type="url" placeholder="https://relay.example/api/v1" required aria-describedby="provider-url-hint"></label>
+          <small class="hint" id="provider-url-hint"></small>
+          <label>API 密钥<input id="provider-key" type="password" autocomplete="new-password" spellcheck="false"></label>
+          <label>模型 ID（每行一个）<textarea id="provider-models" rows="3" spellcheck="false"></textarea></label>
+          <button id="provider-discover" type="button" hidden>读取模型</button><div id="discovered-models"></div>
+          <label><input id="provider-enabled" type="checkbox" checked> 启用此供应商</label>
+          <div class="settings-buttons"><button class="filled" type="submit">保存供应商</button><button id="provider-cancel" type="button">取消</button><button id="provider-delete" type="button" hidden>删除供应商</button></div>
+        </form>
+        <section id="chatgpt-plan" class="provider-subview" hidden>
           <p>个人本机使用。套餐模型的每轮输出预算仅为目标，实际用量可能超出。服务返回用量时按实际值记账，缺失时显示估算。</p>
           <label>ChatGPT 账户 <select id="chatgpt-profile"></select></label>
-          <button type="button" data-action="signin" data-siwc-button>Continue with ChatGPT</button>
-          <button type="button" data-action="add">添加账户或工作区</button>
-          <button type="button" data-action="models" hidden>刷新套餐模型</button>
-          <button type="button" data-action="disconnect" hidden>断开连接</button>
+          <div class="settings-buttons">
+            <button type="button" data-action="signin" data-siwc-button class="filled">Continue with ChatGPT</button>
+            <button type="button" data-action="add">添加账户或工作区</button>
+            <button type="button" data-action="models" hidden>刷新套餐模型</button>
+            <button type="button" data-action="disconnect" hidden>断开连接</button>
+          </div>
           <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">管理 ChatGPT 用量</a>
-          <p role="status"></p></details>
-        <details id="subscription-plans"><summary>直连订阅套餐与配置导入</summary></details>
-      </div>
-      <form id="provider-form" hidden autocomplete="off">
-        <h4 id="provider-editor-title"></h4>
-        <details id="codex-import"><summary>从 Codex 配置填写接口</summary>
-          <label>选择 config.toml<input id="codex-file" type="file" accept=".toml"></label>
-          <label hidden>选择接口<select id="codex-entries"></select></label>
-          <small>本机预览地址、协议和模型。请核对地址，并在下方填写该接口的密钥。</small>
-        </details>
-        <label>搜索预设<input id="provider-preset-search" type="search" placeholder="供应商名称、协议或域名"></label>
-        <label>供应商预设<select id="provider-preset">
-          <option value="custom" data-i18n="provider.customOption">自定义 API 接口（手动填写）</option>
-          <optgroup label="第三方中转">
-            <option value="relay-openai">OpenAI 兼容中转 · Chat Completions</option>
-            <option value="relay-responses">OpenAI 兼容中转 · Responses</option>
-            <option value="relay-anthropic">Anthropic 兼容中转 · Messages</option>
-          </optgroup>
-          <optgroup label="官方 API 密钥">
-            <option>OpenAI</option>
-            <option value="Anthropic">Claude (Anthropic)</option>
-            <option>DeepSeek</option>
-            <option>Qwen</option>
-            <option>Gemini</option>
-            <option>OpenRouter</option>
-            <option>Nous Portal API</option>
-            <option>xAI Grok</option>
-            <option>Kimi API</option>
-            <option>Z.AI GLM API</option>
-          </optgroup>
-        </select></label>
-        <small class="hint" id="provider-custom-help" data-provider-preset="custom" data-i18n="provider.customHelp" hidden>选择供应商支持的协议，填写接口地址和 API 密钥。可手动填写模型 ID，也可保存后编辑此供应商并点击「读取模型」。</small>
-        <small class="hint" id="provider-gemini-help" data-provider-preset="Gemini" hidden>
-          <span data-i18n="provider.geminiCredits">符合条件的 Google AI Pro 和 Ultra 用户可在 Google AI Studio 领取每月 Google Cloud 额度，并通过付费 Gemini API 密钥在织雀等外部应用中使用这些额度。</span>
-          <a href="https://aistudio.google.com/docs/google-ai-plans" target="_blank" rel="noopener noreferrer" data-i18n="provider.geminiCreditsGuide">查看领取步骤</a>
-        </small>
-        <small class="hint" id="provider-nous-help" data-provider-preset="Nous Portal API" data-i18n="provider.nousBilling" hidden>使用 Nous Portal 开发者 API 密钥时，按用量扣除 API 额度。通过 Hermes 登录使用套餐内额度。</small>
-        <label>显示名称<input id="provider-name" required></label>
-        <label>接口协议<select id="provider-protocol"><option value="openai">OpenAI Chat Completions</option><option value="responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></select></label>
-        <label>接口地址<input id="provider-url" type="url" placeholder="https://relay.example/api/v1" required aria-describedby="provider-url-hint"></label>
-        <small class="hint" id="provider-url-hint"></small>
-        <label>API 密钥<input id="provider-key" type="password" autocomplete="new-password" spellcheck="false"></label>
-        <label>模型 ID（每行一个）<textarea id="provider-models" rows="3" spellcheck="false"></textarea></label>
-        <button id="provider-discover" type="button" hidden>读取模型</button><div id="discovered-models"></div>
-        <label><input id="provider-enabled" type="checkbox" checked> 启用此供应商</label>
-        <div class="settings-buttons"><button class="filled" type="submit">保存供应商</button><button id="provider-cancel" type="button">取消</button><button id="provider-delete" type="button" hidden>删除供应商</button></div>
-      </form>
+          <p role="status"></p>
+        </section>
+        <section id="subscription-plans" class="provider-subview" hidden></section>
+      </section>
       <p id="provider-status" role="status"></p><small id="key-storage"></small>
     </section>
     <section id="settings-diagnostics" data-page hidden></section>

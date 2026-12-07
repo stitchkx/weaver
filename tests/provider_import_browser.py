@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from aiohttp import web
 from playwright.async_api import async_playwright, expect
+from browser_helper import launch_chromium
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server.local import create_app
@@ -69,7 +70,7 @@ async def main():
         await web.SockSite(runner, sock).start()
         try:
             async with async_playwright() as pw:
-                browser = await pw.chromium.launch(channel='chrome')
+                browser = await launch_chromium(pw)
                 page = await browser.new_page()
                 errors = []
                 page.on('pageerror', lambda error: errors.append(str(error)))
@@ -91,6 +92,8 @@ async def main():
                 ])
 
                 async def upload(name, content):
+                    if await page.locator('#provider-import').is_hidden():
+                        await page.locator('#provider-import-toggle').click()
                     await file.set_input_files({'name': name, 'mimeType': 'text/plain', 'buffer': content.encode()})
 
                 async def rows():
@@ -113,20 +116,22 @@ async def main():
                 assert key not in json.dumps(stored) and not calls
                 assert header_key not in (Path(tmp) / 'providers.json').read_text()
                 row = page.locator('.provider-row').filter(has_text='Relay A')
-                await row.locator('summary').click()
-                await row.get_by_text('更换密钥').click()
+                await row.locator('.provider-chevron').click()
+                await page.locator('#provider-edit-actions').get_by_text('更换密钥').click()
                 await expect(page.locator('#provider-key')).to_have_value('')
                 await page.locator('#provider-key').fill('fixture-rotated')
                 await page.locator('#provider-form [type=submit]').click()
                 await expect(status).to_contain_text('已保存 Relay A')
-                await row.get_by_role('button', name='测试回复', exact=False).click()
+                await row.locator('.provider-chevron').click()
+                await page.locator('#provider-edit-actions').get_by_role('button', name='测试回复', exact=False).click()
                 await expect(status).to_contain_text('连接成功')
                 assert calls == ['Bearer fixture-rotated']
+                await page.locator('#provider-back').click()
                 await row.get_by_role('switch').click()
                 await expect(status).to_contain_text('已停用')
                 assert not (await rows())[0]['enabled']
-                await row.locator('summary').click()
-                await row.get_by_text('添加另一把密钥').click()
+                await row.locator('.provider-chevron').click()
+                await page.locator('#provider-edit-actions').get_by_text('添加另一把密钥').click()
                 await expect(page.locator('#provider-key')).to_have_value('')
                 await expect(page.locator('#provider-url')).to_have_value(endpoint)
                 await page.locator('#provider-key').fill('second-fixture')
@@ -260,7 +265,7 @@ async def main():
                 )
 
                 manual_row = page.locator('.provider-row').filter(has_text='Manual Responses')
-                await manual_row.get_by_role('button', name='编辑', exact=True).click()
+                await manual_row.locator('.provider-chevron').click()
                 await expect(custom_help).to_be_hidden()
                 await expect(key_field).to_have_value('')
                 await discover.click()
@@ -276,8 +281,10 @@ async def main():
                 await page.locator('#provider-cancel').click()
                 assert (await rows())[-1] == manual
 
-                await manual_row.get_by_role('button', name='测试回复', exact=False).click()
+                await manual_row.locator('.provider-chevron').click()
+                await page.locator('#provider-edit-actions').get_by_role('button', name='测试回复', exact=False).click()
                 await expect(status).to_contain_text('连接成功')
+                await page.locator('#provider-back').click()
                 assert custom_calls == [
                     ('GET', '/manual/v1/models', 'Bearer fixture-stale-credential'),
                     ('GET', '/manual/v1/models', 'Bearer fixture-custom-credential'),
@@ -290,8 +297,12 @@ async def main():
                 ]
 
                 await page.locator('#provider-add').click()
-                await page.locator('#provider-cancel').click()
-                await page.set_viewport_size({'width': 390, 'height': 800})
+                await expect(page.locator('#provider-detail')).to_be_visible()
+                await page.locator('#provider-back').click()
+                await expect(page.locator('#provider-catalog')).to_be_visible()
+                await expect(page.locator('#provider-mask-accounts')).to_be_checked()
+                await expect(page.locator('#provider-quick-input')).to_be_visible()
+                await page.set_viewport_size({'width': 380, 'height': 800})
                 assert await page.locator('#provider-browser').evaluate('(el) => el.scrollWidth <= el.clientWidth + 1')
                 assert not errors, errors
                 print('PASS: import, key consent and rotation, relay probe, toggle, TOML, invalid file, official presets and bilingual help, draft and saved discovery, stale discovery response, Responses probe, mobile layout')
