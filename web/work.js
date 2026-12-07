@@ -43,6 +43,9 @@
     '文件已移动或暂时无法读取。': 'The file moved or is temporarily unavailable.',
     '预览': 'Preview',
     '预览 {path}': 'Preview {path}',
+    '未信任，无法浏览文件': 'Untrusted — cannot browse files',
+    '信任此文件夹': 'Trust this folder',
+    '项目：{project}': 'Project: {project}',
     '目录中没有支持的文件。': 'This folder has no supported files.',
     '先选择工作目录。': 'Choose a working folder first.',
     '当前项目：{project}。点击切换。': 'Current project: {project}. Select to switch.',
@@ -187,16 +190,71 @@
   let busy = false, timer, pollVersion = 0, previewVersion = 0;
   let lastSubmission = null;
   const files = new Set(), participants = new Set(), picks = new Map();
-  const fileListOption = $('work-file-list-option');
-  const includeList = $('work-include-file-list');
-  const fileListLabel = element('span');
-  let fileListScope = null;
   let filePaths = null, draftScope = null;
   const pendingDrafts = new Map(), draftWrites = new Map();
-  includeList.defaultChecked = includeList.checked = false;
-  fileListOption.classList.add('work-choice');
-  fileListOption.replaceChildren(includeList,fileListLabel);
-  $('work-context-hint').before(fileListOption);
+  const declinedProjects = new Set();
+  const narrowTree = matchMedia('(max-width:960px)');
+  const isTrusted = projectId => Boolean(projectId && preferences.trustedWorkProjects?.[projectId] === true);
+  async function ensurePreferencesLoaded() {
+    if (!prefsReady) {
+      try { loadPreferences(await json('/api/preferences')); }
+      catch { /* keep current preferences */ }
+    }
+  }
+  let trustPromise = null;
+  function askTrust(projectId, projectName) {
+    if (trustPromise) return trustPromise;
+    const dialog = $('work-trust-dialog');
+    $('work-trust-project').textContent = projectName ? uiText('项目：{project}',{project:projectName}) : '';
+    trustPromise = new Promise(resolve => {
+      let settled = false;
+      const done = value => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (dialog.open) dialog.close();
+        trustPromise = null;
+        resolve(value);
+      };
+      const onCancel = () => done(false);
+      const onConfirm = async () => {
+        $('work-trust-confirm').disabled = true;
+        try {
+          await ensurePreferencesLoaded();
+          preferences.trustedWorkProjects = {...(preferences.trustedWorkProjects || {}), [projectId]: true};
+          lastSavedPreferences = structuredClone(preferences);
+          await json('/api/preferences',{trustedWorkProjects:{[projectId]:true}},'PATCH');
+          done(true);
+        } catch (error) {
+          message(uiText(error.message));
+          done(false);
+        } finally {
+          $('work-trust-confirm').disabled = false;
+        }
+      };
+      const cleanup = () => {
+        $('work-trust-cancel').removeEventListener('click',onCancel);
+        $('work-trust-confirm').removeEventListener('click',onConfirm);
+        dialog.removeEventListener('close',onCancel);
+      };
+      $('work-trust-cancel').addEventListener('click',onCancel);
+      $('work-trust-confirm').addEventListener('click',onConfirm);
+      dialog.addEventListener('close',onCancel);
+      dialog.showModal();
+      $('work-trust-confirm').focus();
+    });
+    return trustPromise;
+  }
+  async function ensureProjectTrust(projectId, {forcePrompt = false} = {}) {
+    if (!projectId) return false;
+    await ensurePreferencesLoaded();
+    if (isTrusted(projectId)) return true;
+    if (!forcePrompt && declinedProjects.has(projectId)) return false;
+    const ok = await askTrust(projectId, workspace?.name || '');
+    if (ok) { declinedProjects.delete(projectId); return true; }
+    declinedProjects.add(projectId);
+    return false;
+  }
   const visible = () => !$('work-view').hidden;
   const active = () => ['running','cancelling'].includes(job?.status);
   const questionPending = () => Boolean(job?.decision?.questions.length) && !active();
@@ -441,6 +499,7 @@
   }
   function openProject(project, thread) {
     closeWorkMenus();
+    declinedProjects.delete(project.id);
     void action(async () => {
       const changed = project.id !== workspace?.project_id;
       if (changed) showWorkspace(await work('project',{project_id:project.id}));
@@ -502,14 +561,6 @@
     send.title = sendLabel; send.setAttribute('aria-label',sendLabel);
     send.setAttribute('aria-keyshortcuts',modifierShortcut() ? 'Control+Enter Meta+Enter' : 'Enter');
     send.disabled = busy || active() || !workspace || !answer || (answering ? answer.length > 2000 : !participants.size);
-    fileListOption.hidden = !workspace || answering;
-    includeList.disabled = busy || active() || !fileListScope?.count;
-    const {count, total} = fileListScope || {};
-    const scope = count === undefined ? uiText('目录清单不可用') : uiText(count < total ?
-      '可附 {count} 个相对路径，共 {total} 个（清单已截断）' : '可附 {count} 个相对路径',{count,total});
-    fileListLabel.textContent = `${uiText('附目录清单')} · ${scope}`;
-    fileListOption.title = uiText('长任务或较大的参考文件可能减少可发送的路径数量。');
-    includeList.setAttribute('aria-description',fileListOption.title);
     const answerHint = uiText(answer.length > 2000 ? '回答最多 2000 字。' : '回答会接着当前任务处理。讨论轮数和预计调用次数见上方。');
     $('work-context-hint').textContent = answering ? `${answerHint} ${defaultContextHint()}` : defaultContextHint();
     for (const id of ['work-discuss-go','work-discuss-stop']) {
@@ -525,8 +576,11 @@
     for (const button of $('work-results').querySelectorAll('[data-prior-write], [data-work-retry]')) {
       button.disabled = busy || active();
     }
-    for (const [id,set,max] of [['work-files',files,12],['work-routes',participants,3]]) {
-      for (const input of $(id).querySelectorAll('input')) input.disabled = busy || (!input.checked && set.size >= max);
+    for (const [id,set,max] of [['work-files',files,12],['work-tree',files,12],['work-routes',participants,3]]) {
+      for (const input of $(id).querySelectorAll('input')) {
+        if (set === files) input.checked = set.has(input.value);
+        input.disabled = busy || (!input.checked && set.size >= max);
+      }
     }
     document.dispatchEvent(new CustomEvent('work:file-selection',{detail:{selected:new Set(files), busy}}));
   }
@@ -558,17 +612,19 @@
       }
     }
   }
-  async function preview(path, line) {
+  async function preview(path, line, target = 'popover') {
     if (!workspace) return;
     const version = ++previewVersion;
     try {
       const params = new URLSearchParams({path, workspace_id:workspace.id});
       const value = await work(`read?${params}`);
       if (version !== previewVersion) return;
-      $('work-preview-title').textContent = path;
-      const text = $('work-preview-text');
+      const box = $(target === 'tree' ? 'work-tree-preview' : 'work-preview');
+      const titleEl = $(target === 'tree' ? 'work-tree-preview-title' : 'work-preview-title');
+      const text = $(target === 'tree' ? 'work-tree-preview-text' : 'work-preview-text');
+      titleEl.textContent = path;
       text.textContent = value.text;
-      $('work-preview').hidden = false; $('work-preview').open = true;
+      box.hidden = false; box.open = true;
       text.scrollTop = 0;
       if (line) {
         const chunks = value.text.split(/(\r\n|[\n\r\u000b\u000c\u001c-\u001e\u0085\u2028\u2029])/);
@@ -578,7 +634,7 @@
           text.replaceChildren(chunks.slice(0,index).join(''),mark,chunks.slice(index+1).join(''));
           mark.scrollIntoView({block:'nearest'});
         }
-        $('work-preview-title').focus({preventScroll:true});
+        titleEl.focus({preventScroll:true});
       }
     } catch (error) { if (version === previewVersion) message(uiText(error.message)); }
   }
@@ -605,29 +661,76 @@
     }
   });
   async function listFiles() {
-    fileListScope = null;
-    const paths = workspace ? (await work('files')).files : [];
-    filePaths = new Set(paths);
-    // Work sends at most 80 paths under a 3,000-character listing budget.
-    const depth = path => path.split('/').length;
-    const ranked = paths.slice().sort((a,b) => depth(a) - depth(b) || (a < b ? -1 : Number(a > b)));
-    let count = 0, remaining = 3000;
-    for (const path of ranked) {
-      const points = [...path];
-      if (points.length > 512 || /[\\:<>"|?*\p{C}\p{Z}]/u.test(path.replaceAll(' ','')) ||
-          path.split('/').some(part => !part || /[. ]$/.test(part))) continue;
-      remaining -= points.length + 4;
-      if (count === 80 || remaining < 0) break;
-      count++;
+    if (!workspace || !isTrusted(workspace.project_id)) {
+      filePaths = null;
+      showFiles();
+      return;
     }
-    fileListScope = {count,total:paths.length};
-    if (!count) includeList.checked = false;
+    const paths = (await work('files')).files;
+    filePaths = new Set(paths);
     const selected = files.size;
     for (const file of files) if (!filePaths.has(file)) files.delete(file);
     if (files.size !== selected) draftChanged('files');
     showFiles();
   }
+  function buildFileTreeNodes(paths) {
+    const root = {dirs: new Map(), files: []};
+    for (const path of paths) {
+      const parts = path.split('/');
+      let node = root;
+      for (let i = 0; i < parts.length - 1; i++) {
+        if (!node.dirs.has(parts[i])) node.dirs.set(parts[i], {dirs: new Map(), files: []});
+        node = node.dirs.get(parts[i]);
+      }
+      node.files.push({name: parts.at(-1), path});
+    }
+    const renderNode = node => {
+      const items = [];
+      for (const name of [...node.dirs.keys()].sort((a,b) => a.localeCompare(b))) {
+        const details = element('details',undefined,'work-tree-folder');
+        details.open = true;
+        details.append(element('summary',name));
+        const children = element('div',undefined,'work-tree-children');
+        children.append(...renderNode(node.dirs.get(name)));
+        details.append(children);
+        items.push(details);
+      }
+      for (const entry of node.files.sort((a,b) => a.name.localeCompare(b.name))) {
+        const row = element('div',undefined,'work-tree-file');
+        const input = element('input'); input.type = 'checkbox'; input.value = entry.path;
+        input.checked = files.has(entry.path);
+        input.setAttribute('aria-label',entry.path);
+        input.onchange = () => toggleSet(files,entry.path,input.checked);
+        const nameBtn = element('button',entry.name,'work-tree-name');
+        nameBtn.type = 'button'; nameBtn.title = entry.path;
+        nameBtn.onclick = () => preview(entry.path,undefined,'tree');
+        row.append(input,nameBtn);
+        items.push(row);
+      }
+      return items;
+    };
+    return renderNode(root);
+  }
   function showFiles() {
+    const trusted = workspace && isTrusted(workspace.project_id);
+    $('work-tree-pane').hidden = !workspace;
+    if (!workspace) {
+      $('work-files').textContent = uiText('先选择工作目录。');
+      $('work-tree').replaceChildren();
+      return;
+    }
+    if (!trusted) {
+      $('work-files').textContent = uiText('未信任，无法浏览文件');
+      const box = element('div',undefined,'work-tree-untrusted');
+      const retry = element('button',uiText('信任此文件夹'));
+      retry.id = 'work-trust-retry'; retry.type = 'button';
+      retry.onclick = () => action(async () => {
+        if (await ensureProjectTrust(workspace.project_id,{forcePrompt:true})) await listFiles();
+      });
+      box.append(element('p',uiText('未信任，无法浏览文件')),retry);
+      $('work-tree').replaceChildren(box);
+      return;
+    }
     $('work-files').replaceChildren(...Array.from(filePaths || [], path => {
       const row = element('div',undefined,'work-file-row');
       const button = element('button',uiText('预览')); button.type = 'button';
@@ -635,11 +738,20 @@
       button.onclick = () => preview(path);
       row.append(checkbox(path,files.has(path),on => toggleSet(files,path,on)),button); return row;
     }));
-    if (!filePaths?.size) $('work-files').textContent = uiText(workspace ? '目录中没有支持的文件。' : '先选择工作目录。');
+    if (!filePaths?.size) {
+      $('work-files').textContent = uiText('目录中没有支持的文件。');
+      $('work-tree').replaceChildren(element('p',uiText('目录中没有支持的文件。'),'work-tree-untrusted'));
+    } else {
+      $('work-tree').replaceChildren(...buildFileTreeNodes(filePaths));
+    }
   }
-  async function refreshComposer() {
-    try { await listFiles(); }
-    finally { await restoreDraft(); }
+  async function refreshComposer({promptTrust = true} = {}) {
+    try {
+      if (workspace && promptTrust) await ensureProjectTrust(workspace.project_id);
+      await listFiles();
+    } finally {
+      await restoreDraft();
+    }
   }
   function showJobModels(record) {
     participants.clear();
@@ -660,10 +772,11 @@
     showFolder();
     $('work-local-search').hidden = !workspace;
     if (changed) {
-      if (previousWorkspace?.project_id !== workspace?.project_id) includeList.checked = false;
-      filePaths = fileListScope = null;
+      filePaths = null;
       picks.clear(); lastSubmission = null; ++previewVersion;
       $('work-files').replaceChildren(); $('work-preview').hidden = true; $('work-preview-text').textContent = '';
+      $('work-tree').replaceChildren(); $('work-tree-preview').hidden = true; $('work-tree-preview-text').textContent = '';
+      $('work-tree-pane').hidden = !workspace;
       document.dispatchEvent(new Event('work:workspace-change'));
     }
     if (status.job && (changed || threadId(status.job) !== threadId(job))) showJobModels(status.job);
@@ -992,6 +1105,9 @@
     $(id).onclick = () => { closeWorkMenus(); sidebar(false); openSettings('providers',true); };
   }
   narrow.addEventListener('change',() => { placeModeSwitch(); sidebar(false); });
+  const syncTreeCollapse = () => { $('work-tree-details').open = !narrowTree.matches; };
+  syncTreeCollapse();
+  narrowTree.addEventListener('change',syncTreeCollapse);
   $('work-view').addEventListener('keydown',event => {
     if (event.key === 'Escape' && $('work-view').classList.contains('work-sidebar-open')) sidebar(false,$('work-sidebar-toggle'));
   });
@@ -1005,7 +1121,9 @@
   $('preferences').addEventListener('close',() => { if (visible()) void action(sync); });
   $('work-pick').onclick = () => action(async () => {
     closeWorkMenus();
-    showWorkspace(await work('pick',{})); await Promise.all([refreshComposer(),refreshProjects()]);
+    const next = await work('pick',{});
+    if (next.workspace?.project_id) declinedProjects.delete(next.workspace.project_id);
+    showWorkspace(next); await Promise.all([refreshComposer(),refreshProjects()]);
     sidebar(false,$('work-task'));
   });
   $('work-browse').onclick = () => $('work-pick').click();
@@ -1038,7 +1156,6 @@
     target?.focus({preventScroll:true});
   };
   $('work-get-started').onclick = () => workspace ? $('work-members-panel').showPopover() : $('work-pick').click();
-  $('work-include-file-list').onchange = controls;
   window.addEventListener('weaver:send-shortcut-change',controls);
   window.addEventListener('weaver:languagechange',() => {
     showProjects(); showRoutes(); showFiles(); showFolder(); showJob(job,true);
@@ -1060,7 +1177,7 @@
     }
     void action(async () => {
       const body = {workspace_id:workspace.id,task:draft.trim(),models:[...participants],files:[...files],
-                    include_file_list:includeList.checked && Boolean(fileListScope?.count),permission};
+                    include_file_list:false,permission};
       const signature = JSON.stringify(body);
       if (lastSubmission?.signature !== signature) lastSubmission = {signature,id:crypto.randomUUID()};
       const next = await work('run',{...body,client_id:lastSubmission.id});

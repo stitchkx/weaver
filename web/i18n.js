@@ -67,6 +67,10 @@
     '附目录清单（相对路径）': 'Include a file listing (relative paths)',
     '选择参考文件，最多十二个': 'Choose up to twelve reference files',
     '文件预览': 'File preview',
+    '项目文件': 'Project files',
+    '是否信任此文件夹？': 'Trust this folder?',
+    '织雀会列出其中的文件供你浏览和选作参考。成员只会读取你勾选的文件；写入文件前仍需要你逐项确认。': 'Weaver will list files in this folder so you can browse and attach them as references. Models only read files you select, and file writes still require your approval.',
+    '信任并打开': 'Trust and open',
     '工作权限': 'Work permissions',
     '只读': 'Read only',
     '待确认写入': 'Review pending writes',
@@ -327,7 +331,7 @@
   const attributes = ['aria-label', 'placeholder', 'title', 'label', 'data-keywords'];
   const bindingSelector = ['[data-i18n]', ...attributes.map(attribute => `[data-i18n-${attribute}]`)].join(',');
   const shellRoots = ['head > title', '#shade', '#sidebar', 'main', 'body > dialog'];
-  const dynamic = '#room-title, #connection, #shortcut-hint, #work-title, #work-empty-title, #work-empty-hint, #work-get-started, #work-folder, #work-attach, #work-approval, #work-members, #work-task, #work-run, #work-context-hint, #work-preview-title, #work-default-project';
+  const dynamic = '#room-title, #connection, #shortcut-hint, #work-title, #work-empty-title, #work-empty-hint, #work-get-started, #work-folder, #work-attach, #work-approval, #work-members, #work-task, #work-run, #work-context-hint, #work-preview-title, #work-tree-preview-title, #work-trust-project, #work-default-project';
   const bindings = [];
 
   function addMessages(messages) {

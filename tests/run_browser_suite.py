@@ -29,6 +29,7 @@ CASES = (
     ('work_browser.py', ('batch-status-failed', 'localized-write-errors', 'stale-delivery', 'stale-delivery-en', 'stale-delivery-zh'), False),
     ('work_browser.py', ('work-settings',), False),
     ('work_browser.py', ('archive-delete',), False),
+    ('work_browser.py', ('work-trust-files',), False),
 )
 
 

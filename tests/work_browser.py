@@ -20,7 +20,8 @@ from server.work_files import WorkspaceFiles
 
 
 @asynccontextmanager
-async def work_fixture(second_model_failures=0, propose_change=False, second_model_error=None, proposal_paths=()):
+async def work_fixture(second_model_failures=0, propose_change=False, second_model_error=None, proposal_paths=(),
+                       trust=True, browser_preview=False):
     models = ['codex/gpt-first', 'codex/gpt-second']
     calls = []
 
@@ -48,7 +49,8 @@ async def work_fixture(second_model_failures=0, propose_change=False, second_mod
             (project / f'note-{index:02d}.md').write_text('fixture text', encoding='utf-8')
         sock.bind(('127.0.0.1', 0))
         host = f'127.0.0.1:{sock.getsockname()[1]}'
-        app = create_app(host, 'demo', root / 'data', startup_workspace=WorkspaceFiles(project))
+        app = create_app(host, 'demo', root / 'data', browser_preview=browser_preview,
+                         startup_workspace=WorkspaceFiles(project))
         runner = web.AppRunner(app)
         with (patch('server.local.catalog', return_value=models),
               patch('server.local.gateway_json', side_effect=gateway),
@@ -66,7 +68,9 @@ async def work_fixture(second_model_failures=0, propose_change=False, second_mod
                     await page.goto(f'http://{host}/#token=demo')
                     await page.locator('#mode-work').click()
                     await expect(page.locator('#work-folder')).to_have_text('Workshop')
-                    await expect(page.locator('#work-new')).to_be_enabled()
+                    if trust:
+                        await page.locator('#work-trust-confirm').click()
+                        await expect(page.locator('#work-new')).to_be_enabled()
                     yield page, models, calls, root
                     assert not errors, errors
                 finally:
@@ -674,6 +678,79 @@ async def archive_and_delete_ui():
     print('PASS: chat and work archive and delete UI flows work and preserve project files')
 
 
+async def work_trust_and_file_tree():
+    async with work_fixture(trust=False) as (page, models, calls, root):
+        (root / 'Workshop' / 'docs').mkdir(exist_ok=True)
+        (root / 'Workshop' / 'docs' / 'guide.md').write_text('nested guide content', encoding='utf-8')
+        await page.set_viewport_size({'width': 1280, 'height': 800})
+
+        # 1. Trust dialog appears on first untrusted project open; cancelling hides file tree.
+        dialog = page.locator('#work-trust-dialog')
+        await expect(dialog).to_be_visible()
+        await expect(dialog).to_contain_text('是否信任此文件夹')
+        await page.locator('#work-trust-cancel').click()
+        await expect(dialog).not_to_be_visible()
+        await expect(page.locator('#work-tree')).to_contain_text('未信任，无法浏览文件')
+        await expect(page.locator('#work-tree input[type="checkbox"]')).to_have_count(0)
+
+        # 2. Trusting opens file tree immediately, saves only project id (no path plaintext) in appearance.json.
+        await page.locator('#work-trust-retry').click()
+        await expect(dialog).to_be_visible()
+        await page.locator('#work-trust-confirm').click()
+        await expect(dialog).not_to_be_visible()
+        await expect(page.locator('#work-tree')).to_contain_text('note-00.md')
+        await expect(page.locator('#work-tree')).to_contain_text('guide.md')
+        prefs_raw = (root / 'data' / 'appearance.json').read_text(encoding='utf-8')
+        prefs_data = json.loads(prefs_raw)
+        trusted = prefs_data.get('trustedWorkProjects', {})
+        assert len(trusted) == 1 and all(len(k) == 32 and v is True for k, v in trusted.items()), trusted
+        assert 'Workshop' not in prefs_raw and str(root) not in prefs_raw, prefs_raw
+
+        # 3. Clicking filename previews file; checking file syncs with +Reference files popover; max 12 enforced.
+        await page.locator('#work-tree button.work-tree-name', has_text='guide.md').click()
+        await expect(page.locator('#work-tree-preview')).to_be_visible()
+        await expect(page.locator('#work-tree-preview-text')).to_have_text('nested guide content')
+        tree_box = page.locator('#work-tree input[value="docs/guide.md"]')
+        await tree_box.check()
+        await expect(page.locator('#work-attach')).to_contain_text('1')
+        await page.locator('#work-attach').click()
+        await expect(page.locator('#work-files input[value="docs/guide.md"]')).to_be_checked()
+        await page.keyboard.press('Escape')
+
+        # 4. include_file_list checkbox is removed and POST /api/work/run always sends include_file_list=false.
+        await expect(page.locator('#work-include-file-list')).to_have_count(0)
+        run_payloads = []
+        async def capture_run(route):
+            run_payloads.append(route.request.post_data_json)
+            await route.continue_()
+        await page.route('**/api/work/run', capture_run)
+        await page.locator('#work-members').click()
+        await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+        await page.keyboard.press('Escape')
+        await page.locator('#work-task').fill('Check tree selection')
+        await page.locator('#work-run').click()
+        await expect(page.locator('#work-progress')).to_contain_text('已完成')
+        assert run_payloads and run_payloads[0]['include_file_list'] is False, run_payloads
+        assert 'workspace_file_list' not in calls[0][1], calls
+
+        # 5. Reloading with same data dir does NOT show trust dialog again; file tree loads immediately.
+        await page.reload()
+        await page.locator('#mode-work').click()
+        await expect(page.locator('#work-tree')).to_contain_text('note-00.md')
+        await expect(dialog).not_to_be_visible()
+
+        # 6. Narrow viewport shows collapsible file tree panel.
+        await page.set_viewport_size({'width': 560, 'height': 800})
+        await expect(page.locator('#work-tree-details > summary')).to_be_visible()
+
+    # 7. Browser preview (read-only) also supports trust + file tree browsing.
+    async with work_fixture(trust=False, browser_preview=True) as (page, _, _, _):
+        await expect(page.locator('#work-trust-dialog')).to_be_visible()
+        await page.locator('#work-trust-confirm').click()
+        await expect(page.locator('#work-tree')).to_contain_text('note-00.md')
+    print('PASS: work folder trust dialog, persistent project-id trust, file tree, preview, and no file-list checkbox')
+
+
 async def main():
     checks = {'scope': directory_sharing, 'draft': draft_restoration, 'draft-reload': draft_reload_during_restore,
               'shortcut': send_shortcut, 'retry': manual_retry, 'retry-network': retry_after_lost_response,
@@ -682,6 +759,7 @@ async def main():
               'localized-write-errors': localized_write_errors,
               'work-settings': work_settings_entry,
               'archive-delete': archive_and_delete_ui,
+              'work-trust-files': work_trust_and_file_tree,
               'stale-delivery': lambda: delivery_versions(True),
               'stale-delivery-en': lambda: delivery_versions('en'),
               'stale-delivery-zh': lambda: delivery_versions('zh')}

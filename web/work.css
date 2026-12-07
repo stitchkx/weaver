@@ -4,7 +4,8 @@
 body.work-mode { grid-template-columns:minmax(0,1fr); }
 body.work-mode #sidebar, body.work-mode .topbar > :not(.weaver-modes), body.work-mode #scroll, body.work-mode main > footer { display:none !important; }
 body.work-mode .topbar { position:absolute; inset:0 0 auto auto; padding:0 14px; height:54px; min-height:0; background:transparent; border:0; }
-#work-view { flex:1; display:grid; grid-template-columns:clamp(214px,19vw,270px) minmax(0,1fr); min-height:0; background:var(--paper); }
+#work-view { flex:1; display:grid; grid-template-columns:clamp(214px,19vw,270px) minmax(0,1fr) clamp(220px,22vw,300px); min-height:0; background:var(--paper); }
+#work-view:has(#work-tree-pane[hidden]) { grid-template-columns:clamp(214px,19vw,270px) minmax(0,1fr); }
 #work-mode-switch { margin:0 0 9px; }
 #work-mode-switch:empty { display:none; }
 #work-mode-switch .weaver-modes { display:flex; }
@@ -141,12 +142,36 @@ body.work-mode .topbar { position:absolute; inset:0 0 auto auto; padding:0 14px;
 #work-weather-open { display:block; margin-block:5px 9px; }
 #work-result-preview-text { white-space:pre-wrap; overflow-wrap:anywhere; max-height:55vh; overflow:auto; }
 #work-weather-form input { width:12em; max-width:49%; }
+#work-tree-pane { min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; padding:12px 14px; background:color-mix(in srgb,var(--rail) 55%,var(--paper)); border-left:1px solid var(--line); }
+#work-tree-details > summary { cursor:pointer; padding:4px 2px 8px; font-size:13px; font-weight:600; color:var(--muted); }
+#work-tree { font-size:13px; color:var(--ink); }
+.work-tree-folder { margin-inline-start:8px; }
+.work-tree-folder > summary { cursor:pointer; padding:4px 4px; border-radius:6px; color:var(--muted); font-weight:500; overflow-wrap:anywhere; }
+.work-tree-folder > summary:hover { background:var(--quiet); color:var(--ink); }
+.work-tree-children { margin-inline-start:10px; padding-inline-start:6px; border-inline-start:1px solid var(--line); }
+.work-tree-file { display:flex; align-items:center; gap:6px; min-width:0; padding:2px 4px; border-radius:6px; }
+.work-tree-file:hover { background:var(--quiet); }
+.work-tree-file input { flex:none; accent-color:var(--primary); }
+#work-view .work-tree-name { flex:1; min-width:0; padding:3px 4px; text-align:start; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.work-tree-untrusted { margin:8px 0; color:var(--muted); font-size:13px; }
+.work-tree-untrusted button { margin-top:8px; padding:6px 12px; border:1px solid var(--line); background:var(--surface); color:var(--accent); }
+#work-tree-preview { margin-top:10px; border-top:1px solid var(--line); padding-top:8px; }
+#work-tree-preview summary { cursor:pointer; font-size:12px; color:var(--accent); overflow-wrap:anywhere; }
+#work-trust-dialog .actions { justify-content:flex-end; margin-top:16px; }
+#work-trust-dialog .actions button { padding:7px 14px; border:1px solid var(--line); }
+#work-trust-dialog .work-primary { background:var(--primary); color:var(--on-primary); border-color:transparent; }
+#work-trust-project { font-weight:600; margin:6px 0; }
 #work-sidebar-toggle, #work-close-sidebar, #work-heading-settings { display:none; }
+@media(max-width:960px) {
+  #work-view { grid-template-columns:clamp(214px,19vw,270px) minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; }
+  #work-tree-pane { grid-column:2; max-height:40dvh; border-left:0; border-top:1px solid var(--line); }
+}
 @media(max-width:720px) {
-  #work-view { grid-template-columns:minmax(0,1fr); }
+  #work-view { grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(0,1fr) auto; }
   #work-sidebar { display:none; }
   #work-view.work-sidebar-open #work-sidebar { display:flex; }
-  #work-view.work-sidebar-open .work-desk { display:none; }
+  #work-view.work-sidebar-open .work-desk, #work-view.work-sidebar-open #work-tree-pane { display:none; }
+  #work-tree-pane { grid-column:1; }
   #work-sidebar-toggle, #work-close-sidebar, #work-heading-settings { display:inline-grid; place-items:center; min-width:44px; font-size:19px; }
   #work-heading-settings { margin-inline-start:auto; flex:none; }
   .work-brand { padding-right:120px; }
