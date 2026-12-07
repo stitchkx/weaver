@@ -3,6 +3,7 @@
   const {t, addMessages} = window.weaverI18n;
   addMessages({en:{
     '{model} 汇总成员意见': '{model} summarized the proposals',
+    '指定汇总模型 {from} 未完成，已回退由 {model} 汇总。': 'Selected summary model {from} did not finish; fell back to {model}.',
     '汇总未完成，是否重新汇总？': 'The summary failed. Try generating it again?',
     '有成员未完成这一轮。接下来怎么做？': 'Some models did not finish this round. What would you like to do next?',
     '成员需要你确认': 'A model needs your input',
@@ -57,6 +58,11 @@
       const model = routeLabel(job.conclusion.model);
       conclusion.append(node('h3',t(single ? '任务结果' : '共同结论')),
         node('small',single ? model : t('{model} 汇总成员意见',{model})));
+      if (job.conclusion.fallback_from) {
+        const note = node('p',t('指定汇总模型 {from} 未完成，已回退由 {model} 汇总。',{from:routeLabel(job.conclusion.fallback_from),model}));
+        note.className = 'work-fallback-note';
+        conclusion.append(note);
+      }
       const content = node('div'); content.className = 'work-final-text'; content.style.whiteSpace = 'pre-wrap';
       content.append(window.roundtableMarkdown.render(job.conclusion.text));
       conclusion.append(content); host.append(conclusion);

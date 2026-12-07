@@ -74,6 +74,8 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
                 result = json.dumps(dict(summary='Discussed peer ' + seat, changes=[], question=(
                     'Which finish?' if getattr(self, 'ask_once', False) and seat=='b' and len(context['user_decisions'])==1 else None)))
             elif context.get('phase') == 'synthesis':
+                if getattr(self, 'fail_synthesis_seat', None) == seat:
+                    return web.json_response({'error': 'synthetic synthesis failure'}, status=500)
                 result = json.dumps(dict(summary='Both members support matte finish', changes=[]))
             elif getattr(self, 'ask_initial', False) and seat == 'a':
                 result = json.dumps(dict(summary='Need the finish', changes=[], question='Matte or gloss?'))
@@ -1232,3 +1234,66 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(follow_up['thread_id'], tid)
         threads = {row['id']: row for row in (await self.get('threads?workspace_id=' + self.workspace))['threads']}
         self.assertFalse(threads[tid].get('archived', False))
+
+    async def test_auto_summary_validation_and_disabled_matches_legacy(self):
+        self.release.set()
+        await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, summary_model='codex/not-selected'), 400)
+        await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, auto_summary='yes'), 400)
+        await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, auto_rounds=4), 400)
+        await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, auto_rounds=-1), 400)
+        await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, auto_rounds=True), 400)
+        job = await self.finish((await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex, auto_summary=False,
+            summary_model=self.params['models'][1], auto_rounds=1)))['id'])
+        self.assertIsNotNone(job['decision'])
+        self.assertIsNone(job.get('conclusion'))
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_auto_summary_with_specified_model_and_auto_rounds(self):
+        self.release.set()
+        target_model = self.params['models'][1]
+        started = await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex, auto_summary=True,
+            summary_model=target_model, auto_rounds=1))
+        job = await self.finish(started['id'])
+        self.assertEqual(job['status'], 'completed')
+        self.assertIsNone(job['decision'])
+        self.assertEqual(job['conclusion']['model'], target_model)
+        self.assertNotIn('fallback_from', job['conclusion'])
+        # 2 proposal + 2 discussion (1 round) + 1 synthesis = 5 calls.
+        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(self.requests[-1][1]['model'], target_model.split('/')[-1])
+
+    async def test_auto_summary_fallback_when_summary_model_fails(self):
+        self.release.set()
+        target_model = self.params['models'][1]
+        first_model = self.params['models'][0]
+        self.fail_synthesis_seat = 'b'
+        started = await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex, auto_summary=True,
+            summary_model=target_model, auto_rounds=0))
+        job = await self.finish(started['id'])
+        self.assertEqual(job['status'], 'partial')
+        self.assertIsNone(job['decision'])
+        self.assertEqual(job['conclusion']['model'], first_model)
+        self.assertEqual(job['conclusion']['fallback_from'], target_model)
+
+    async def test_auto_summary_stops_for_question_or_member_failure(self):
+        self.release.set()
+        self.ask_initial = True
+        job = await self.finish((await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex, auto_summary=True, auto_rounds=1)))['id'])
+        self.assertIsNotNone(job['decision'])
+        self.assertEqual(len(job['decision']['questions']), 1)
+        self.assertIsNone(job.get('conclusion'))
+        self.assertEqual(len(self.requests), 2)
+
+        # Member failure during proposal also stops and prompts user.
+        self.ask_initial = False
+        self.malformed = True
+        await self.post('new', dict(workspace_id=self.workspace))
+        failed_job = await self.finish((await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex,
+            auto_summary=True, summary_model=self.params['models'][1], auto_rounds=0)))['id'])
+        self.assertIsNone(failed_job.get('conclusion'))
+        self.assertEqual(failed_job['status'], 'partial')

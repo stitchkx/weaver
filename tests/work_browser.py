@@ -751,6 +751,42 @@ async def work_trust_and_file_tree():
     print('PASS: work folder trust dialog, persistent project-id trust, file tree, preview, and no file-list checkbox')
 
 
+async def work_auto_summary_ui():
+    async with work_fixture() as (page, models, calls, _):
+        await page.locator('#work-members').click()
+        auto_box = page.locator('#work-auto-summary')
+        summary_sel = page.locator('#work-summary-model')
+        rounds_sel = page.locator('#work-auto-rounds')
+        await expect(auto_box).to_be_checked()
+        await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+        await page.locator(f'#work-routes input[value="{models[1]}"]').check()
+        await summary_sel.select_option(models[1])
+        await rounds_sel.select_option('1')
+        await page.keyboard.press('Escape')
+
+        await page.locator('#work-task').fill('Auto summarize this')
+        await page.locator('#work-run').click()
+        await expect(page.locator('#work-conclusion')).to_be_visible(timeout=8000)
+        await expect(page.locator('#work-conclusion')).to_contain_text(models[1])
+        assert len(calls) == 5, len(calls)
+
+        # Reload verifies preferences persisted; turning off auto-summary stops at manual decision.
+        await page.reload()
+        await page.locator('#mode-work').click()
+        await page.locator('#work-new').click()
+        await page.locator('#work-members').click()
+        await expect(auto_box).to_be_checked()
+        await expect(rounds_sel).to_have_value('1')
+        await auto_box.uncheck()
+        await page.locator(f'#work-routes input[value="{models[0]}"]').check()
+        await page.locator(f'#work-routes input[value="{models[1]}"]').check()
+        await page.keyboard.press('Escape')
+        await page.locator('#work-task').fill('Manual decision task')
+        await page.locator('#work-run').click()
+        await expect(page.locator('#work-discuss')).to_contain_text('成员已提交意见，还要讨论几轮？')
+    print('PASS: work auto-summary settings persist, auto-summarize with chosen model, and toggle back to manual')
+
+
 async def main():
     checks = {'scope': directory_sharing, 'draft': draft_restoration, 'draft-reload': draft_reload_during_restore,
               'shortcut': send_shortcut, 'retry': manual_retry, 'retry-network': retry_after_lost_response,
@@ -760,6 +796,7 @@ async def main():
               'work-settings': work_settings_entry,
               'archive-delete': archive_and_delete_ui,
               'work-trust-files': work_trust_and_file_tree,
+              'work-auto-summary': work_auto_summary_ui,
               'stale-delivery': lambda: delivery_versions(True),
               'stale-delivery-en': lambda: delivery_versions('en'),
               'stale-delivery-zh': lambda: delivery_versions('zh')}

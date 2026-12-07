@@ -227,13 +227,19 @@ class WorkMode:
             task, models, paths = data['task'], data['models'], data['files']
             include_file_list = data.get('include_file_list', False)
             permission = data.get('permission', READ_ONLY if self.browser_preview else CONFIRM_WRITE)
+            auto_summary = data.get('auto_summary', False)
+            summary_model = data.get('summary_model')
+            auto_rounds = data.get('auto_rounds', 0)
             if permission not in (READ_ONLY, CONFIRM_WRITE):
                 raise self.problem(400, '工作权限无效。')
             if self.browser_preview and permission != READ_ONLY:
                 raise self.problem(403, '浏览器预览版的工作目录为只读。')
-            if (type(include_file_list) is not bool or not isinstance(task, str) or not task.strip() or len(task) > 8000 or '\x00' in task
+            if (type(include_file_list) is not bool or type(auto_summary) is not bool
+                    or type(auto_rounds) is not int or not 0 <= auto_rounds <= work_discussion.MAX_ROUNDS
+                    or not isinstance(task, str) or not task.strip() or len(task) > 8000 or '\x00' in task
                     or not isinstance(models, list) or not 1 <= len(models) <= 3
                     or any(not isinstance(m, str) for m in models) or len(set(models)) != len(models)
+                    or (summary_model is not None and (not isinstance(summary_model, str) or summary_model not in models))
                     or not isinstance(paths, list) or len(paths) > 12 or any(not safe_path(p) for p in paths)
                     or len({p.casefold() for p in paths}) != len(paths)):
                 raise self.problem(400, '任务、模型或文件选择无效。')
@@ -268,7 +274,8 @@ class WorkMode:
                                                room_id=tid, calls=service.calls), model in direct, service.providers)
                           for i, model in enumerate(models, 1)]
             self.job = dict(id=jid, thread_id=tid, turns=turns, workspace_id=self.workspace['id'], task=task, status='running',
-                            phase='proposal', reviewed=False, calls=[], changes=[], permission=permission)
+                            phase='proposal', reviewed=False, calls=[], changes=[], permission=permission,
+                            auto_summary=auto_summary, summary_model=summary_model, auto_rounds=auto_rounds)
             self.job['discussion_context'] = dict(base=base, context=context)
             self.base, self.context = base, context
             self.receipts[cid] = signature, jid
@@ -798,7 +805,7 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
 
     async def run(request):
         return await mode.start(await body(request, ('workspace_id', 'client_id', 'models', 'task', 'files'),
-                                           optional=('include_file_list', 'permission')))
+                                           optional=('include_file_list', 'permission', 'auto_summary', 'summary_model', 'auto_rounds')))
 
     async def job(request):
         return mode.current(request.match_info['id'])

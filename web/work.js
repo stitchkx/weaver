@@ -195,10 +195,49 @@
   const declinedProjects = new Set();
   const narrowTree = matchMedia('(max-width:960px)');
   const isTrusted = projectId => Boolean(projectId && preferences.trustedWorkProjects?.[projectId] === true);
+  let autoSummaryPrefsLoaded = false;
+  function getAutoSummaryPref() { return preferences.workAutoSummary !== false; }
+  function getAutoRoundsPref() {
+    const n = Number(preferences.workAutoRounds);
+    return Number.isInteger(n) && n >= 0 && n <= 3 ? n : 0;
+  }
+  function saveWorkAutoPrefs(patch) {
+    Object.assign(preferences, patch);
+    lastSavedPreferences = structuredClone(preferences);
+    void json('/api/preferences', patch, 'PATCH').catch(() => {});
+  }
+  function syncAutoSummaryControls() {
+    const autoBox = $('work-auto-summary');
+    const modelSel = $('work-summary-model');
+    const roundsSel = $('work-auto-rounds');
+    if (!autoBox || !modelSel || !roundsSel) return;
+    const autoOn = getAutoSummaryPref();
+    autoBox.checked = autoOn;
+    autoBox.disabled = busy;
+    const selected = [...participants];
+    const currentVal = selected.includes(preferences.workSummaryModel) ? preferences.workSummaryModel : (selected[0] || '');
+    const key = selected.join('\n') + '|' + window.weaverI18n.language;
+    if (modelSel.dataset.key !== key) {
+      modelSel.dataset.key = key;
+      modelSel.replaceChildren(...selected.map(route => {
+        const opt = element('option', routeLabel(route));
+        opt.value = route;
+        return opt;
+      }));
+    }
+    if (currentVal) modelSel.value = currentVal;
+    modelSel.disabled = busy || !autoOn || !selected.length;
+    roundsSel.value = String(getAutoRoundsPref());
+    roundsSel.disabled = busy || !autoOn || selected.length < 2;
+  }
   async function ensurePreferencesLoaded() {
     if (!prefsReady) {
       try { loadPreferences(await json('/api/preferences')); }
       catch { /* keep current preferences */ }
+    }
+    if (!autoSummaryPrefsLoaded) {
+      autoSummaryPrefsLoaded = true;
+      syncAutoSummaryControls();
     }
   }
   let trustPromise = null;
@@ -582,6 +621,7 @@
         input.disabled = busy || (!input.checked && set.size >= max);
       }
     }
+    syncAutoSummaryControls();
     document.dispatchEvent(new CustomEvent('work:file-selection',{detail:{selected:new Set(files), busy}}));
   }
   function checkbox(text, checked, change) {
@@ -1139,7 +1179,21 @@
     await Promise.all([restoreDraft(),refreshProjects()]);
   });
   $('work-members-panel').addEventListener('toggle',event => {
-    if (event.newState === 'open') $('work-routes').querySelector('input:not(:disabled),button')?.focus();
+    if (event.newState === 'open') {
+      void ensurePreferencesLoaded().then(syncAutoSummaryControls);
+      $('work-routes').querySelector('input:not(:disabled),button')?.focus();
+    }
+  });
+  $('work-auto-summary')?.addEventListener('change',event => {
+    saveWorkAutoPrefs({workAutoSummary: event.target.checked});
+    syncAutoSummaryControls();
+  });
+  $('work-summary-model')?.addEventListener('change',event => {
+    saveWorkAutoPrefs({workSummaryModel: event.target.value});
+  });
+  $('work-auto-rounds')?.addEventListener('change',event => {
+    const rounds = Math.max(0, Math.min(3, Number(event.target.value) || 0));
+    saveWorkAutoPrefs({workAutoRounds: rounds});
   });
   for (const [id, choice] of [['work-permission-read-only',READ_ONLY],['work-permission-confirm',CONFIRM_WRITE]]) {
     $(id)?.addEventListener('click',() => {
@@ -1176,8 +1230,15 @@
       return;
     }
     void action(async () => {
-      const body = {workspace_id:workspace.id,task:draft.trim(),models:[...participants],files:[...files],
-                    include_file_list:false,permission};
+      await ensurePreferencesLoaded();
+      const models = [...participants];
+      const autoSummary = getAutoSummaryPref();
+      const autoRounds = getAutoRoundsPref();
+      const chosenSummary = $('work-summary-model')?.value;
+      const summaryModel = models.includes(chosenSummary) ? chosenSummary : models[0];
+      const body = {workspace_id:workspace.id,task:draft.trim(),models,files:[...files],
+                    include_file_list:false,permission,auto_summary:autoSummary,auto_rounds:autoRounds,
+                    ...(summaryModel ? {summary_model:summaryModel} : {})};
       const signature = JSON.stringify(body);
       if (lastSubmission?.signature !== signature) lastSubmission = {signature,id:crypto.randomUUID()};
       const next = await work('run',{...body,client_id:lastSubmission.id});
