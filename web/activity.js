@@ -162,10 +162,11 @@
           ? window.weaverAvatars.createAvatarElement(document, {model: rawModel || name, label: name, style: preferences?.avatarStyle === 'minimal' ? 'minimal' : 'ai-girls', sizePx: 28})
           : null;
         const seatLabel = isActive ? `席位 ${id} · 正在回复…` : `席位 ${id}`;
+        const sourceIcon = window.weaverBrands?.brandAvatar?.(source, '', '', true) || null;
         row.append(
           routeNode(seatLabel, name, 'seat-node', av),
           routeConnector(isActive, flash),
-          routeNode('来源', source, 'source-node'),
+          routeNode('来源', source, 'source-node', sourceIcon),
           routeConnector(isActive, flash),
           routeNode(state, model, 'model-node'),
         );

@@ -780,7 +780,9 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
             if request.method not in ('GET', 'HEAD', 'OPTIONS') or request.path == '/ws':
                 if request.headers.getall('Origin', []) != [origin]:
                     raise Problem(403, '请求来源无效。')
-            if request.path not in ASSETS and not request.path.startswith('/avatars/ai-girls/') and (request.method, request.path) != ('POST', '/api/session'):
+            if (request.path not in ASSETS and not request.path.startswith('/avatars/ai-girls/')
+                    and not request.path.startswith('/brands/')
+                    and (request.method, request.path) != ('POST', '/api/session')):
                 if not key_matches(request.cookies.get(cookie_name), session):
                     raise Problem(401, '请通过启动链接建立本机会话。')
                 request[SESSION_USER] = OWNER
@@ -880,6 +882,22 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
             raise Problem(404, '未找到头像资源。') from None
         if name.endswith('.webp'):
             return web.Response(body=raw, content_type='image/webp')
+        return web.Response(body=raw, content_type='text/markdown', charset='utf-8')
+
+    async def brand_asset(request):
+        name = request.match_info.get('name', '')
+        if not re.fullmatch(r'(?:[a-z0-9-]+\.svg|CREDITS\.md)', name):
+            raise Problem(404, '未找到品牌图标资源。')
+        try:
+            raw = asset(f'brands/{name}')
+        except FileNotFoundError:
+            raise Problem(404, '未找到品牌图标资源。') from None
+        if name.endswith('.svg'):
+            return web.Response(
+                body=raw,
+                content_type='image/svg+xml',
+                headers={'Content-Security-Policy': "default-src 'none'; sandbox"},
+            )
         return web.Response(body=raw, content_type='text/markdown', charset='utf-8')
 
     async def authenticate(request):
@@ -1132,6 +1150,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
     for path in ASSETS:
         app.router.add_get(path, static)
     app.router.add_get('/avatars/ai-girls/{name}', avatar_asset)
+    app.router.add_get('/brands/{name}', brand_asset)
     app.router.add_routes([
         web.post('/api/imports', import_archive),
         web.post('/api/rooms/{id}/archive', archive_chat),

@@ -47,8 +47,11 @@ const providerSettings = (() => {
     keySet: ['密钥 ••••', 'Key ••••'],
     keyUnset: ['未设置密钥', 'No key'],
     groupApi: ['API 密钥', 'API keys'],
+    groupApiIntl: ['国际', 'International'],
+    groupApiCn: ['国内', 'China'],
     groupRelay: ['第三方中转', 'Third-party relays'],
     groupSub: ['订阅登录', 'Subscription sign-in'],
+    addedBadge: ['已添加', 'Added'],
     chatgptSub: ['本机账户授权登录', 'Local account sign-in'],
     plansTitle: ['直连订阅套餐', 'Direct subscription plans'],
     plansSub: ['Synthetic · NanoGPT · MiniMax · OpenCode', 'Synthetic · NanoGPT · MiniMax · OpenCode'],
@@ -108,12 +111,47 @@ const providerSettings = (() => {
     if ($('provider-mask-accounts')?.checked === false) return raw;
     return raw.replace(/([a-zA-Z0-9._%+-])([a-zA-Z0-9._%+-]*)@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g, '$1***@$3');
   }
-  function avatarCircle(name) {
+  const brandRules = [
+    ['chatgpt', /\bchatgpt\b|chatgpt\.com/i],
+    ['openai', /\bopenai\b|api\.openai\.com/i],
+    ['anthropic', /\banthropic\b|\bclaude\b|anthropic\.com/i],
+    ['deepseek', /\bdeepseek\b|deepseek\.com/i],
+    ['qwen', /\bqwen\b|dashscope\.aliyuncs\.com|通义/i],
+    ['gemini', /\bgemini\b|generativelanguage\.googleapis\.com/i],
+    ['openrouter', /\bopenrouter\b|openrouter\.ai/i],
+    ['xai', /\bxai\b|\bgrok\b|api\.x\.ai/i],
+    ['moonshot', /\bkimi\b|\bmoonshot\b|moonshot\.(ai|cn)/i],
+    ['zhipu', /\bz\.?ai\b|\bglm\b|\bzhipu\b|bigmodel\.cn|api\.z\.ai/i],
+  ];
+  function resolveBrandSlug(name, baseUrl = '', key = '') {
+    const k = String(key || '').toLowerCase();
+    if (k.startsWith('relay-') || k === 'custom' || k === 'magpie' || k === 'plans') return null;
+    const text = `${key || ''} ${name || ''} ${baseUrl || ''}`;
+    for (const [slug, pattern] of brandRules) {
+      if (pattern.test(text)) return slug;
+    }
+    return null;
+  }
+  function avatarCircle(name, baseUrl = '', key = '', small = false) {
+    const slug = resolveBrandSlug(name, baseUrl, key);
+    if (slug) {
+      const wrap = element('span', undefined, `brand-icon-wrap${small ? ' is-sm' : ''}`);
+      wrap.setAttribute('aria-hidden', 'true');
+      const img = element('img', undefined, 'brand-icon-img');
+      img.src = `/brands/${slug}.svg`;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      wrap.append(img);
+      return wrap;
+    }
+    if (small) return null;
     const ch = (String(name || '?').trim()[0] || '?').toUpperCase();
     const el = element('span', ch, 'provider-avatar');
     el.setAttribute('aria-hidden', 'true');
     return el;
   }
+  window.weaverBrands = {resolveBrandSlug, brandAvatar: avatarCircle};
   function closeEditor() {
     resetImport();
     $('codex-import').open = false;
@@ -376,7 +414,7 @@ const providerSettings = (() => {
       detailBtn.className = 'provider-chevron';
       detailBtn.setAttribute('aria-label', `编辑 ${row.name}`);
       right.append(keyMeta, toggle, detailBtn);
-      card.append(avatarCircle(row.name), main, right);
+      card.append(avatarCircle(row.name, row.base_url), main, right);
       results.append(card);
     }
     const accountModels = models.filter(id => id.startsWith('direct/chatgpt/')).map(id => id.split('/').slice(3).join('/'));
@@ -399,7 +437,7 @@ const providerSettings = (() => {
       manage.className = 'provider-chevron';
       manage.setAttribute('aria-label', '管理 ChatGPT 账号');
       right.append(manage);
-      card.append(avatarCircle('C'), main, right);
+      card.append(avatarCircle('ChatGPT', 'chatgpt.com', 'chatgpt'), main, right);
       results.append(card);
     }
     const gateway = magpieSettings?.gateway;
@@ -409,56 +447,113 @@ const providerSettings = (() => {
     if (!results.childElementCount) results.append(element('p', '没有符合条件的供应商。', 'hint'));
     renderCatalog();
   }
+  function findConfiguredRow(presetKey, subHost) {
+    const preset = presets[presetKey];
+    let presetHost = (subHost || '').toLowerCase();
+    if (preset && preset[1]) {
+      try { presetHost = new URL(preset[1]).host.toLowerCase(); } catch { /* keep */ }
+    }
+    return savedRows.find(row => {
+      if (row.name.toLowerCase() === presetKey.toLowerCase()) return true;
+      if (presetHost) {
+        try {
+          if (new URL(row.base_url).host.toLowerCase() === presetHost) return true;
+        } catch { /* ignore */ }
+      }
+      return false;
+    }) || null;
+  }
+  function renderCatalogCard(item) {
+    const btn = element('button', undefined, `provider-catalog-card${item.added ? ' is-added' : ''}`);
+    btn.type = 'button';
+    btn.setAttribute('data-catalog-key', item.key);
+    btn.title = `${item.name} — ${item.sub}`;
+    btn.onclick = item.onClick;
+    const info = element('span', undefined, 'provider-catalog-info');
+    const titleEl = element('strong', item.name);
+    titleEl.title = item.name;
+    const subEl = element('small', item.sub);
+    subEl.title = item.sub;
+    info.append(titleEl, subEl);
+    btn.append(avatarCircle(item.name, item.sub, item.key), info);
+    if (item.added) {
+      btn.append(element('span', layoutText('addedBadge'), 'provider-added-badge'));
+    }
+    return btn;
+  }
   function renderCatalog() {
     const host = $('provider-catalog');
     if (!host) return;
     const query = ($('provider-quick-input')?.value || '').trim().toLowerCase();
+    const hasChatGPT = models.some(id => id.startsWith('direct/chatgpt/')) || Boolean(window.chatgptPlan?.currentLabel?.());
+    const hasMagpie = Boolean(magpieSettings?.gateway?.connected);
+    const hasSubPlan = savedRows.some(row => row.source === 'subscription');
+    const apiItem = item => {
+      const configured = findConfiguredRow(item.key, item.sub);
+      return {
+        ...item,
+        added: Boolean(configured),
+        onClick: () => openEditor(configured, configured ? undefined : item.key),
+      };
+    };
     const groups = [
-      {title: layoutText('groupApi'), items: [
-        {key: 'OpenAI', name: 'OpenAI', sub: 'api.openai.com'},
-        {key: 'Anthropic', name: 'Claude (Anthropic)', sub: 'api.anthropic.com'},
-        {key: 'DeepSeek', name: 'DeepSeek', sub: 'api.deepseek.com'},
-        {key: 'Qwen', name: 'Qwen', sub: 'dashscope.aliyuncs.com'},
-        {key: 'Gemini', name: 'Gemini', sub: 'generativelanguage.googleapis.com'},
-        {key: 'OpenRouter', name: 'OpenRouter', sub: 'openrouter.ai'},
-        {key: 'Nous Portal API', name: 'Nous Portal API', sub: 'inference-api.nousresearch.com'},
-        {key: 'xAI Grok', name: 'xAI Grok', sub: 'api.x.ai'},
-        {key: 'Kimi API', name: 'Kimi API', sub: 'api.moonshot.ai'},
-        {key: 'Z.AI GLM API', name: 'Z.AI GLM API', sub: 'api.z.ai'},
-      ].map(item => ({...item, onClick: () => openEditor(null, item.key)}))},
+      {title: layoutText('groupSub'), items: [
+        {key: 'chatgpt', name: 'ChatGPT Plus / Pro', sub: layoutText('chatgptSub'), added: hasChatGPT, onClick: openChatGPT},
+        {key: 'magpie', name: magpieText('title'), sub: layoutText('magpieSub'), added: hasMagpie, onClick: () => {
+          const mg = $('magpie-gateway');
+          if (mg) { mg.open = true; mg.scrollIntoView?.({block: 'nearest'}); }
+        }},
+        {key: 'plans', name: layoutText('plansTitle'), sub: layoutText('plansSub'), added: hasSubPlan, onClick: openSubscriptions},
+      ]},
+      {title: layoutText('groupApi'), subgroups: [
+        {title: layoutText('groupApiIntl'), items: [
+          {key: 'OpenAI', name: 'OpenAI', sub: 'api.openai.com'},
+          {key: 'Anthropic', name: 'Claude (Anthropic)', sub: 'api.anthropic.com'},
+          {key: 'Gemini', name: 'Gemini', sub: 'generativelanguage.googleapis.com'},
+          {key: 'xAI Grok', name: 'xAI Grok', sub: 'api.x.ai'},
+          {key: 'OpenRouter', name: 'OpenRouter', sub: 'openrouter.ai'},
+          {key: 'Nous Portal API', name: 'Nous Portal API', sub: 'inference-api.nousresearch.com'},
+        ].map(apiItem)},
+        {title: layoutText('groupApiCn'), items: [
+          {key: 'DeepSeek', name: 'DeepSeek', sub: 'api.deepseek.com'},
+          {key: 'Qwen', name: 'Qwen', sub: 'dashscope.aliyuncs.com'},
+          {key: 'Kimi API', name: 'Kimi API', sub: 'api.moonshot.ai'},
+          {key: 'Z.AI GLM API', name: 'Z.AI GLM API', sub: 'api.z.ai'},
+        ].map(apiItem)},
+      ]},
       {title: layoutText('groupRelay'), items: [
         {key: 'relay-openai', name: layoutText('relayOpenAI'), sub: 'Chat Completions'},
         {key: 'relay-responses', name: layoutText('relayResponses'), sub: 'OpenAI Responses'},
         {key: 'relay-anthropic', name: layoutText('relayAnthropic'), sub: 'Anthropic Messages'},
-      ].map(item => ({...item, onClick: () => openEditor(null, item.key)}))},
-      {title: layoutText('groupSub'), items: [
-        {key: 'chatgpt', name: 'ChatGPT Plus / Pro', sub: layoutText('chatgptSub'), onClick: openChatGPT},
-        {key: 'plans', name: layoutText('plansTitle'), sub: layoutText('plansSub'), onClick: openSubscriptions},
-        {key: 'magpie', name: magpieText('title'), sub: layoutText('magpieSub'), onClick: () => {
-          const mg = $('magpie-gateway');
-          if (mg) { mg.open = true; mg.scrollIntoView?.({block: 'nearest'}); }
-        }},
-      ]},
+      ].map(item => ({...item, added: false, onClick: () => openEditor(null, item.key)}))},
     ];
     host.replaceChildren();
+    const matchItem = item => !query || `${item.name} ${item.sub} ${item.key}`.toLowerCase().includes(query);
     for (const group of groups) {
-      const visible = group.items.filter(item => !query || `${item.name} ${item.sub} ${item.key}`.toLowerCase().includes(query));
-      if (!visible.length) continue;
-      const sec = element('div', undefined, 'provider-group');
-      sec.append(element('h5', group.title));
-      const grid = element('div', undefined, 'provider-catalog-grid');
-      for (const item of visible) {
-        const btn = element('button', undefined, 'provider-catalog-card');
-        btn.type = 'button';
-        btn.setAttribute('data-catalog-key', item.key);
-        btn.onclick = item.onClick;
-        const info = element('span');
-        info.append(element('strong', item.name), element('small', item.sub));
-        btn.append(avatarCircle(item.name), info);
-        grid.append(btn);
+      if (group.subgroups) {
+        const subBlocks = group.subgroups
+          .map(sg => ({title: sg.title, visible: sg.items.filter(matchItem)}))
+          .filter(sg => sg.visible.length);
+        if (!subBlocks.length) continue;
+        const sec = element('div', undefined, 'provider-group');
+        sec.append(element('h5', group.title));
+        for (const sg of subBlocks) {
+          sec.append(element('h6', sg.title, 'provider-subgroup-title'));
+          const grid = element('div', undefined, 'provider-catalog-grid');
+          for (const item of sg.visible) grid.append(renderCatalogCard(item));
+          sec.append(grid);
+        }
+        host.append(sec);
+      } else {
+        const visible = group.items.filter(matchItem);
+        if (!visible.length) continue;
+        const sec = element('div', undefined, 'provider-group');
+        sec.append(element('h5', group.title));
+        const grid = element('div', undefined, 'provider-catalog-grid');
+        for (const item of visible) grid.append(renderCatalogCard(item));
+        sec.append(grid);
+        host.append(sec);
       }
-      sec.append(grid);
-      host.append(sec);
     }
   }
   $('provider-search').oninput = list;

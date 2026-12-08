@@ -242,7 +242,15 @@
       for (const [gName, groupItems] of byGroup) {
         const header = document.createElement('div');
         header.className = 'mp-group-title';
-        header.textContent = gName;
+        const brandIcon = window.weaverBrands?.brandAvatar?.(gName, '', '', true);
+        if (brandIcon) {
+          header.style.display = 'flex';
+          header.style.alignItems = 'center';
+          header.style.gap = '6px';
+          header.append(brandIcon, document.createTextNode(gName));
+        } else {
+          header.textContent = gName;
+        }
         list.append(header);
         for (const item of groupItems) {
           const row = document.createElement('div');
