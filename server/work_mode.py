@@ -128,6 +128,8 @@ class WorkMode:
         self.history = None
         self.projects = None
         self.receipts = {}
+        self.pending_starts = {}
+        self._auto_select_tasks = set()
         self.stop = threading.Event()
 
     def ensure_capacity(self, needed: int):
@@ -241,6 +243,12 @@ class WorkMode:
             return dict(default_project_id=project_id)
 
     async def start(self, data):
+        loop = asyncio.get_running_loop()
+        pending_fut = None
+        need_auto = False
+        ws_id = None
+        ws_files = None
+        slot_reserved = False
         async with self.lock:
             self.selected(data['workspace_id'])
             cid = data['client_id']
@@ -252,84 +260,142 @@ class WorkMode:
                 if digest == signature and self.job and self.job['id'] == jid:
                     return self.job
                 raise self.problem(409, '此提交标识已使用。')
-            self.idle()
-            task, models, paths = data['task'], data['models'], data['files']
-            include_file_list = data.get('include_file_list', False)
-            permission = data.get('permission', READ_ONLY if self.browser_preview else CONFIRM_WRITE)
-            auto_summary = data.get('auto_summary', False)
-            summary_model = data.get('summary_model')
-            auto_rounds = data.get('auto_rounds', 0)
-            auto_files = data.get('auto_files', False)
-            if permission not in VALID_PERMISSIONS:
-                raise self.problem(400, '工作权限无效。')
-            if self.browser_preview:
-                permission = READ_ONLY
-            if (type(include_file_list) is not bool or type(auto_summary) is not bool
-                    or type(auto_files) is not bool
-                    or type(auto_rounds) is not int or not 0 <= auto_rounds <= work_discussion.MAX_ROUNDS
-                    or not isinstance(task, str) or not task.strip() or len(task) > 8000 or '\x00' in task
-                    or not isinstance(models, list) or not 1 <= len(models) <= 3
-                    or any(not isinstance(m, str) for m in models) or len(set(models)) != len(models)
-                    or (summary_model is not None and (not isinstance(summary_model, str) or summary_model not in models))
-                    or not isinstance(paths, list) or len(paths) > 12 or any(not safe_path(p) for p in paths)
-                    or len({p.casefold() for p in paths}) != len(paths)):
-                raise self.problem(400, '任务、模型或文件选择无效。')
-            task.encode('utf8')
-            service = self.service()
-            direct = await self.authorized(models)
-            pinned_paths = list(paths)
-            auto_selected: list[str] = []
-            if auto_files and len(pinned_paths) < 12:
-                auto_selected = await self._auto_select_files(
-                    task, pinned_paths, summary_model or models[0], direct,
-                )
-                paths = pinned_paths + auto_selected
-            base = {}
-            valid_auto: list[str] = []
-            for path in paths:
+            if cid in self.pending_starts:
+                p_sig, wait_fut = self.pending_starts[cid]
+                if p_sig != signature:
+                    raise self.problem(409, '此提交标识已使用。')
+            else:
+                wait_fut = None
+            if wait_fut is None:
+                self.idle()
+                task, models, paths = data['task'], data['models'], data['files']
+                include_file_list = data.get('include_file_list', False)
+                permission = data.get('permission', READ_ONLY if self.browser_preview else CONFIRM_WRITE)
+                auto_summary = data.get('auto_summary', False)
+                summary_model = data.get('summary_model')
+                auto_rounds = data.get('auto_rounds', 0)
+                auto_files = data.get('auto_files', False)
+                if permission not in VALID_PERMISSIONS:
+                    raise self.problem(400, '工作权限无效。')
+                if self.browser_preview:
+                    permission = READ_ONLY
+                if (type(include_file_list) is not bool or type(auto_summary) is not bool
+                        or type(auto_files) is not bool
+                        or type(auto_rounds) is not int or not 0 <= auto_rounds <= work_discussion.MAX_ROUNDS
+                        or not isinstance(task, str) or not task.strip() or len(task) > 8000 or '\x00' in task
+                        or not isinstance(models, list) or not 1 <= len(models) <= 3
+                        or any(not isinstance(m, str) for m in models) or len(set(models)) != len(models)
+                        or (summary_model is not None and (not isinstance(summary_model, str) or summary_model not in models))
+                        or not isinstance(paths, list) or len(paths) > 12 or any(not safe_path(p) for p in paths)
+                        or len({p.casefold() for p in paths}) != len(paths)):
+                    raise self.problem(400, '任务、模型或文件选择无效。')
+                task.encode('utf8')
+                service = self.service()
+                direct = await self.authorized(models)
+                pinned_paths = list(paths)
+                ws_id = self.workspace['id']
+                ws_files = self.files
+                if auto_files and len(pinned_paths) < 12:
+                    self.ensure_capacity(1)
+                    self.inflight_calls += 1
+                    slot_reserved = True
+                    need_auto = True
+                    pending_fut = loop.create_future()
+                    pending_fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
+                    self.pending_starts[cid] = (signature, pending_fut)
+
+        if wait_fut is not None:
+            return await asyncio.shield(wait_fut)
+
+        auto_selected: list[str] = []
+        try:
+            if need_auto:
                 try:
-                    file = await asyncio.to_thread(self.files.read, path)
-                    base[path] = file
-                    if path in auto_selected:
-                        valid_auto.append(path)
-                except (ValueError, OSError):
-                    if path in pinned_paths:
-                        raise
-            auto_selected = valid_auto
-            context = dict(task=task, files={p: f['text'] for p, f in base.items()})
-            if permission == READ_ONLY:
-                context['permission'] = permission
-            turns = list(self.job.get('turns', [])) if self.job else []
-            if self.job:
-                turns.append({k: self.job[k] for k in ('id', 'task', 'calls', 'changes', 'status', 'directions', 'conclusion', 'permission') if k in self.job})
-                if len(turns) > 64 or len(json.dumps(turns, ensure_ascii=False).encode()) > 5500000:
-                    raise self.problem(409, '此对话已达长度上限。请新建工作对话，原对话可从历史中查看。')
-                recent = self.recent_conversation(context, turns)
-                if recent:
-                    context['conversation'] = recent
-            messages = self.messages(context)
-            if include_file_list:
-                room = MAX_INPUT - estimate_messages(messages)
-                if room > 100:
-                    context['workspace_file_list'] = await asyncio.to_thread(self.file_list_context, min(3000, room - 100))
-                    messages = self.messages(context)
-            self.ensure_capacity(len(models))
-            jid = secrets.token_hex(16)
-            tid = self.job.get('thread_id', self.job['id']) if self.job else jid
-            self.seats = [self.local_seat(dict(id=f's{i}', owner='owner', label=model, model=model,
-                                               room_id=tid, calls=service.calls), model in direct, service.providers)
-                          for i, model in enumerate(models, 1)]
-            self.job = dict(id=jid, thread_id=tid, turns=turns, workspace_id=self.workspace['id'], task=task, status='running',
-                            phase='proposal', reviewed=False, calls=[], changes=[], permission=permission,
-                            models=list(models),
-                            auto_summary=auto_summary, summary_model=summary_model, auto_rounds=auto_rounds,
-                            auto_selected_files=auto_selected)
-            self.job['discussion_context'] = dict(base=base, context=context)
-            self.base, self.context = base, context
-            self.receipts[cid] = signature, jid
-            self.history.set_archived(tid, False)
-            self.launch(self.seats, messages)
-            return self.job
+                    select_task = asyncio.create_task(
+                        self._auto_select_files(task, pinned_paths, summary_model or models[0], direct, ws_files)
+                    )
+                    self._auto_select_tasks.add(select_task)
+                    try:
+                        auto_selected = await asyncio.wait_for(select_task, timeout=20.0)
+                    except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                        auto_selected = []
+                    finally:
+                        self._auto_select_tasks.discard(select_task)
+                finally:
+                    if slot_reserved:
+                        self.inflight_calls -= 1
+                        slot_reserved = False
+
+            async with self.lock:
+                if self.closing:
+                    raise self.problem(409, '工作服务正在关闭。')
+                if not self.workspace or self.workspace['id'] != ws_id or self.files is not ws_files:
+                    raise self.problem(409, '请重新确认当前工作区。')
+                if cid in self.receipts:
+                    digest, jid = self.receipts[cid]
+                    if digest == signature and self.job and self.job['id'] == jid:
+                        return self.job
+                    raise self.problem(409, '此提交标识已使用。')
+                self.idle()
+                paths = pinned_paths + auto_selected
+                base = {}
+                valid_auto: list[str] = []
+                for path in paths:
+                    try:
+                        file = await asyncio.to_thread(self.files.read, path)
+                        base[path] = file
+                        if path in auto_selected:
+                            valid_auto.append(path)
+                    except (ValueError, OSError):
+                        if path in pinned_paths:
+                            raise
+                auto_selected = valid_auto
+                context = dict(task=task, files={p: f['text'] for p, f in base.items()})
+                if permission == READ_ONLY:
+                    context['permission'] = permission
+                turns = list(self.job.get('turns', [])) if self.job else []
+                if self.job:
+                    turns.append({k: self.job[k] for k in ('id', 'task', 'calls', 'changes', 'status', 'directions', 'conclusion', 'permission') if k in self.job})
+                    if len(turns) > 64 or len(json.dumps(turns, ensure_ascii=False).encode()) > 5500000:
+                        raise self.problem(409, '此对话已达长度上限。请新建工作对话，原对话可从历史中查看。')
+                    recent = self.recent_conversation(context, turns)
+                    if recent:
+                        context['conversation'] = recent
+                messages = self.messages(context)
+                if include_file_list:
+                    room = MAX_INPUT - estimate_messages(messages)
+                    if room > 100:
+                        context['workspace_file_list'] = await asyncio.to_thread(self.file_list_context, min(3000, room - 100))
+                        messages = self.messages(context)
+                self.ensure_capacity(len(models))
+                jid = secrets.token_hex(16)
+                tid = self.job.get('thread_id', self.job['id']) if self.job else jid
+                self.seats = [self.local_seat(dict(id=f's{i}', owner='owner', label=model, model=model,
+                                                   room_id=tid, calls=service.calls), model in direct, service.providers)
+                              for i, model in enumerate(models, 1)]
+                self.job = dict(id=jid, thread_id=tid, turns=turns, workspace_id=self.workspace['id'], task=task, status='running',
+                                phase='proposal', reviewed=False, calls=[], changes=[], permission=permission,
+                                models=list(models),
+                                auto_summary=auto_summary, summary_model=summary_model, auto_rounds=auto_rounds,
+                                auto_selected_files=auto_selected)
+                self.job['discussion_context'] = dict(base=base, context=context)
+                self.base, self.context = base, context
+                self.receipts[cid] = signature, jid
+                self.history.set_archived(tid, False)
+                self.launch(self.seats, messages)
+                result_job = self.job
+            if pending_fut is not None and not pending_fut.done():
+                pending_fut.set_result(result_job)
+            return result_job
+        except BaseException as exc:
+            if pending_fut is not None and not pending_fut.done():
+                pending_fut.set_exception(exc)
+            raise
+        finally:
+            if slot_reserved:
+                self.inflight_calls -= 1
+            if pending_fut is not None:
+                self.pending_starts.pop(cid, None)
 
     def file_list_context(self, budget):
         try:
@@ -755,12 +821,13 @@ class WorkMode:
             self.checkpoint()
             return job
 
-    async def _auto_select_files(self, task: str, pinned: list[str], model: str, direct: set[str]) -> list[str]:
+    async def _auto_select_files(self, task: str, pinned: list[str], model: str, direct: set[str], ws_files=None) -> list[str]:
+        files_obj = ws_files or self.files
         remaining = 12 - len(pinned)
-        if remaining <= 0 or not self.files:
+        if remaining <= 0 or not files_obj or self.closing:
             return []
         try:
-            listing = await asyncio.to_thread(self.files.list_files)
+            listing = await asyncio.to_thread(files_obj.list_files)
         except Exception:
             return []
         pinned_lower = {p.casefold() for p in pinned}
@@ -769,11 +836,11 @@ class WorkMode:
             rel = entry['path'] if isinstance(entry, dict) else entry
             if isinstance(rel, str) and rel and rel.casefold() not in pinned_lower:
                 try:
-                    sz = (self.files.root.joinpath(*_parts(rel))).stat().st_size
+                    sz = (files_obj.root.joinpath(*_parts(rel))).stat().st_size
                 except Exception:
                     sz = 0
                 candidates.append((rel, sz))
-        if not candidates:
+        if not candidates or self.closing:
             return []
         manifest_lines = []
         total_chars = 0
@@ -794,13 +861,14 @@ class WorkMode:
         if estimate_messages(prompt_messages) > MAX_INPUT:
             return []
         try:
-            self.ensure_capacity(1)
             svc = self.service()
             seat = self.local_seat(
                 dict(id='s0', owner='owner', label=model, model=model, room_id=None, calls=svc.calls),
                 model in direct, svc.providers,
             )
             reply = await asyncio.get_running_loop().run_in_executor(self.pool, seat.reply, prompt_messages, 400)
+            if self.closing:
+                return []
             raw = (reply.text or '').strip()
             if raw.startswith('```'):
                 raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw, flags=re.DOTALL).strip()
@@ -908,6 +976,8 @@ class WorkMode:
 
     async def begin_close(self):
         self.closing = True
+        for task in tuple(self._auto_select_tasks):
+            task.cancel()
         async with self.lock:
             if self.job and self.job['status'] in ACTIVE:
                 self.cancel(self.job['id'])

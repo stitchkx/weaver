@@ -365,6 +365,107 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
                 await client.close()
                 await gw_runner.cleanup()
 
+    async def test_f2_auto_select_unlocked_inflight_dedup_and_fast_close(self):
+        import time
+        from server.work_mode import WorkMode
+        from server.local import Problem, Service, local_seat
+        from server.store import Store
+
+        started_ev = asyncio.Event()
+        release_ev = asyncio.Event()
+
+        async def fake_models(_request):
+            return web.json_response({'data': [{'id': 'deepseek/deepseek-chat'}]})
+
+        async def fake_chat(request):
+            body = await request.json()
+            if 'Select up to' in body['messages'][0]['content']:
+                started_ev.set()
+                await asyncio.wait_for(release_ev.wait(), timeout=15)
+                return web.json_response({
+                    'choices': [{'message': {'content': json.dumps({'files': ['a.txt']})}}],
+                    'usage': {'prompt_tokens': 5, 'completion_tokens': 5},
+                })
+            return web.json_response({
+                'choices': [{'message': {'content': json.dumps({'summary': 'done', 'changes': []})}}],
+                'usage': {'prompt_tokens': 5, 'completion_tokens': 5},
+            })
+
+        gw_app = web.Application()
+        gw_app.router.add_get('/v1/models', fake_models)
+        gw_app.router.add_post('/v1/chat/completions', fake_chat)
+        gw_runner = web.AppRunner(gw_app)
+        await gw_runner.setup()
+        gw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        gw_sock.bind(('127.0.0.1', 0))
+        gw_sock.listen(16)
+        gw_port = gw_sock.getsockname()[1]
+        await web.SockSite(gw_runner, gw_sock).start()
+
+        with tempfile.TemporaryDirectory() as tmp, patch('server.local.GATEWAY', ('127.0.0.1', gw_port)):
+            root = Path(tmp)
+            proj = root / 'proj'
+            proj.mkdir()
+            (proj / 'a.txt').write_text('hello', encoding='utf-8')
+            store = Store(root / 'data')
+            loop = asyncio.get_running_loop()
+            svc = Service(store, loop, lambda _rid=None: None)
+
+            def make_seat(fields, is_direct, providers):
+                return local_seat(fields, is_direct, providers, svc.magpie)
+
+            mode = WorkMode(lambda: svc, make_seat, lambda: {'deepseek/deepseek-chat'}, Problem)
+            mode.activate_directory(WorkspaceFiles(proj))
+            wid = mode.workspace['id']
+            try:
+                # 1. Duplicate client_id + inflight_calls tracking
+                cid = uuid.uuid4().hex
+                payload = {
+                    'workspace_id': wid, 'client_id': cid,
+                    'models': ['deepseek/deepseek-chat'], 'task': 'dedup test',
+                    'files': [], 'auto_files': True,
+                }
+                t1 = asyncio.create_task(mode.start(payload))
+                await asyncio.wait_for(started_ev.wait(), timeout=5)
+                self.assertEqual(mode.inflight_calls, 1)
+
+                # Second concurrent call with same client_id awaits the first without creating a second job
+                t2 = asyncio.create_task(mode.start(payload))
+                await asyncio.sleep(0.05)
+                self.assertEqual(mode.inflight_calls, 1)
+                release_ev.set()
+                j1, j2 = await asyncio.gather(t1, t2)
+                self.assertEqual(j1['id'], j2['id'])
+                await mode.drain_runners()
+                self.assertEqual(mode.inflight_calls, 0)
+
+                # 2. Hanging auto-select -> begin_close() returns within 1s and creates no new job
+                started_ev.clear()
+                release_ev.clear()
+                prev_job_id = mode.job['id']
+                t3 = asyncio.create_task(mode.start({
+                    'workspace_id': wid, 'client_id': uuid.uuid4().hex,
+                    'models': ['deepseek/deepseek-chat'], 'task': 'close test',
+                    'files': [], 'auto_files': True,
+                }))
+                await asyncio.wait_for(started_ev.wait(), timeout=5)
+                t0 = time.monotonic()
+                await mode.begin_close()
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 1.0, f'begin_close took {elapsed:.2f}s')
+                svc.active_http.abort_all()
+                release_ev.set()
+                with self.assertRaises(Problem) as ctx:
+                    await t3
+                self.assertEqual(ctx.exception.status, 409)
+                self.assertEqual(mode.job['id'], prev_job_id)
+                self.assertEqual(mode.inflight_calls, 0)
+            finally:
+                await mode.close(None)
+                svc.shutdown()
+                store.close()
+                await gw_runner.cleanup()
+
 
 if __name__ == '__main__':
     unittest.main()
