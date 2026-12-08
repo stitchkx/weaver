@@ -466,6 +466,108 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
                 store.close()
                 await gw_runner.cleanup()
 
+    async def test_f3_remove_created_security_and_async_auto_apply(self):
+        import hashlib
+        import os
+        import subprocess
+        import threading
+        from server.work_mode import AUTO_NEW
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'ws'
+            root.mkdir()
+            outside = Path(tmp) / 'outside.txt'
+            outside.write_text('secret outside\n', encoding='utf-8')
+            outside_sha = hashlib.sha256(outside.read_bytes()).hexdigest()
+
+            wf = WorkspaceFiles(root)
+            created = wf.apply('created.txt', 'hello created\n', None)
+            self.assertTrue((root / 'created.txt').exists())
+
+            # 1. Mismatched sha256 is rejected and file stays intact
+            with self.assertRaises(ValueError):
+                wf.remove_created('created.txt', '0' * 64)
+            self.assertTrue((root / 'created.txt').exists())
+
+            # 2. Invalid sha256 format is rejected
+            with self.assertRaises(ValueError):
+                wf.remove_created('created.txt', 'not-a-sha')
+            self.assertTrue((root / 'created.txt').exists())
+
+            # 3. Normal delete succeeds when sha256 matches
+            wf.remove_created('created.txt', created['sha256'])
+            self.assertFalse((root / 'created.txt').exists())
+
+            # 4. Symlink replacement is rejected without touching target
+            link_path = root / 'link.txt'
+            symlink_created = False
+            try:
+                os.symlink(outside, link_path)
+                symlink_created = True
+            except OSError:
+                symlink_created = False
+            if symlink_created:
+                with self.assertRaises((ValueError, OSError)):
+                    wf.remove_created('link.txt', outside_sha)
+                self.assertTrue(outside.exists())
+                self.assertEqual(outside.read_text(encoding='utf-8'), 'secret outside\n')
+                link_path.unlink()
+            elif os.name == 'nt':
+                # Fallback on Windows without symlink privilege: directory junction inside workspace
+                outside_dir = Path(tmp) / 'outside_dir'
+                outside_dir.mkdir()
+                outside_child = outside_dir / 'nested.txt'
+                outside_child.write_text('secret nested\n', encoding='utf-8')
+                outside_child_sha = hashlib.sha256(outside_child.read_bytes()).hexdigest()
+                junc = root / 'junc'
+                res = subprocess.run(['cmd', '/c', 'mklink', '/J', str(junc), str(outside_dir)],
+                                     capture_output=True, text=True)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                try:
+                    with self.assertRaises((ValueError, OSError)):
+                        wf.remove_created('junc/nested.txt', outside_child_sha)
+                    self.assertTrue(outside_child.exists())
+                    self.assertEqual(outside_child.read_text(encoding='utf-8'), 'secret nested\n')
+                finally:
+                    subprocess.run(['cmd', '/c', 'rmdir', str(junc)], capture_output=True)
+
+            # 5. auto_apply_changes runs files.apply off the event loop thread
+            from server.local import Problem
+            from server.work_mode import WorkMode
+
+            mode = WorkMode(lambda: None, None, lambda: [], Problem)
+            mode.files = WorkspaceFiles(root)
+            mode.checkpoint = lambda: None
+            main_thread_id = threading.get_ident()
+            apply_thread_ids = []
+            orig_apply = mode.files.apply
+
+            def tracked_apply(path, text, expected_sha256):
+                apply_thread_ids.append(threading.get_ident())
+                return orig_apply(path, text, expected_sha256)
+
+            mode.files.apply = tracked_apply
+            job = {
+                'id': 'job1', 'status': 'completed', 'phase': 'synthesis',
+                'permission': AUTO_NEW, 'decision': None,
+                'models': ['m1', 'm2'],
+                'calls': [{'phase': 'synthesis', 'status': 'completed', 'model': 'm1'}],
+                'changes': [{
+                    'id': 'c1', 'phase': 'synthesis', 'path': 'offloop.txt',
+                    'text': 'written off loop\n', 'original': None,
+                    'expected_sha256': None, 'applied': False, 'conflict': False,
+                }],
+            }
+            mode.job = job
+            try:
+                await mode.auto_apply_changes(job)
+                self.assertEqual(len(apply_thread_ids), 1)
+                self.assertNotEqual(apply_thread_ids[0], main_thread_id)
+                self.assertTrue(job['changes'][0]['applied'])
+                self.assertTrue((root / 'offloop.txt').exists())
+            finally:
+                await mode.close(None)
+
 
 if __name__ == '__main__':
     unittest.main()

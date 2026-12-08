@@ -236,6 +236,31 @@ class WorkspaceFiles:
                     pass
         return result
 
+    def remove_created(self, path, expected_sha256):
+        parts = _parts(path)
+        if not isinstance(expected_sha256, str) or not re.fullmatch('[0-9a-f]{64}', expected_sha256):
+            raise ValueError('Expected a valid SHA-256')
+        with _LOCK, self._parent(parts[:-1]) as (parent, _):
+            name, kwargs = _at(parent, parts[-1])
+            if os.name == 'nt':
+                old, st = _bytes(parent, parts[-1])
+                if hashlib.sha256(old).hexdigest() != expected_sha256:
+                    raise ValueError('File changed since preview')
+                st_now = os.stat(name, follow_symlinks=False)
+                if not _safe(st_now) or not stat.S_ISREG(st_now.st_mode) or not os.path.samestat(st, st_now):
+                    raise ValueError('File changed since preview')
+                os.unlink(name)
+            else:
+                import fcntl
+                fcntl.flock(parent, fcntl.LOCK_EX)
+                try:
+                    old, _ = _bytes(parent, parts[-1])
+                    if hashlib.sha256(old).hexdigest() != expected_sha256:
+                        raise ValueError('File changed since preview')
+                    os.unlink(name, **kwargs)
+                finally:
+                    fcntl.flock(parent, fcntl.LOCK_UN)
+
 
 def _windows_update(name, text, digest):
     # TxF detects competing filesystem writes, including from other applications.

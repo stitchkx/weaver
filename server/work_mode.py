@@ -632,7 +632,7 @@ class WorkMode:
 
         try:
             rows = calls if self.job['phase'] == 'proposal' else [row for _, row in pairs]
-            work_discussion.after_pass(self, rows)
+            await work_discussion.after_pass(self, rows)
         except (self.problem, ValueError) as exc:
             error_text = str(exc) if getattr(exc, 'code', None) == WORK_CAPACITY_CODE else '讨论上下文过长。请在下一条消息中缩小任务范围。'
             self.job.update(status='partial', discussion_error=error_text, decision=None)
@@ -892,8 +892,8 @@ class WorkMode:
                     break
         return picked
 
-    def auto_apply_changes(self, job):
-        if self.browser_preview or not self.files or job.get('status') == 'cancelled':
+    async def auto_apply_changes(self, job):
+        if self.browser_preview or not self.files or job.get('status') == 'cancelled' or self.closing:
             return
         perm = job.get('permission')
         if perm not in (AUTO_NEW, AUTO_ALL):
@@ -909,7 +909,7 @@ class WorkMode:
         )
         changed = False
         for change in job.get('changes', []):
-            if job.get('status') == 'cancelled':
+            if job.get('status') == 'cancelled' or self.closing or self.job is not job:
                 break
             if change.get('applied') or (change.get('phase') != 'synthesis' and change.get('conflict')):
                 continue
@@ -924,12 +924,14 @@ class WorkMode:
                 changed = True
                 continue
             try:
-                result = self.files.apply(change['path'], change['text'], change['expected_sha256'])
+                result = await asyncio.to_thread(self.files.apply, change['path'], change['text'], change['expected_sha256'])
                 change.update(applied=True, auto_applied=True, applied_sha256=result['sha256'])
                 changed = True
             except (ValueError, OSError) as exc:
                 change['auto_blocked_reason'] = str(exc)
                 changed = True
+            if job.get('status') == 'cancelled' or self.closing or self.job is not job:
+                break
         if changed:
             self.checkpoint()
 
@@ -957,17 +959,8 @@ class WorkMode:
                 except (ValueError, OSError) as exc:
                     raise self.problem(409, f'撤销冲突：{exc}') from None
             else:
-                def _remove_created():
-                    current = self.files.read(choice['path'])
-                    if current['sha256'] != applied_sha:
-                        raise ValueError('File changed since auto-write')
-                    parts = _parts(choice['path'])
-                    target = self.files.root.joinpath(*parts)
-                    if target.is_symlink() or not target.resolve().is_relative_to(self.files.root):
-                        raise ValueError('Unsafe path')
-                    target.unlink()
                 try:
-                    await asyncio.to_thread(_remove_created)
+                    await asyncio.to_thread(self.files.remove_created, choice['path'], applied_sha)
                 except (ValueError, OSError) as exc:
                     raise self.problem(409, f'撤销冲突：{exc}') from None
             choice.update(applied=False, undone=True)

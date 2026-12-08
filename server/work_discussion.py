@@ -91,7 +91,7 @@ def launch_next(mode):
     mode.launch(target_seats, messages)
 
 
-def after_pass(mode, rows):
+async def after_pass(mode, rows):
     job = mode.job
     if job['status'] == 'cancelled':
         job['decision'] = None
@@ -112,7 +112,7 @@ def after_pass(mode, rows):
             prompt_user(job, good, 'clarify')
         elif (phase == 'proposal' and len(good) == 1 and len(rows) == 1
               and len(job.get('models') or []) == 1):
-            mode.auto_apply_changes(job)
+            await mode.auto_apply_changes(job)
     elif phase == 'discussion':
         if len(good) != len(rows) or any(r.get('question') for r in good):
             prompt_user(job, good, 'clarify' if len(good) == len(rows) else 'partial')
@@ -125,7 +125,7 @@ def after_pass(mode, rows):
                 conclusion['fallback_from'] = job['summary_fallback_from']
             job['conclusion'] = conclusion
             job['decision'] = None
-            mode.auto_apply_changes(job)
+            await mode.auto_apply_changes(job)
         else:
             preferred = job.get('summary_model')
             failed_model = rows[0]['model'] if rows else None
