@@ -156,11 +156,26 @@ function appearance() {
   const theme = ['dark','light'].includes(preferences.theme) ? preferences.theme : 'system';
   const opacity = Math.min(100, Math.max(40, Number(preferences.opacity) || 94));
   const scale = UI_SCALES.includes(Number(preferences.uiScale)) ? Number(preferences.uiScale) : 100;
-  document.documentElement.dataset.dark = String(theme === 'dark' || (theme === 'system' && systemDark.matches));
+  if (window.weaverThemes) {
+    window.weaverThemes.applyAppearance(document.documentElement, preferences, systemDark.matches);
+    window.weaverThemes.renderPanel($('theme-panel'), () => preferences, patch => {
+      Object.assign(preferences, patch);
+      appearance();
+      changed();
+      void savePreferences();
+    }, () => {
+      Object.assign(preferences, window.weaverThemes.DEFAULTS, {opacity: 94, uiScale: 100});
+      appearance();
+      changed();
+      void savePreferences();
+    });
+  } else {
+    document.documentElement.dataset.dark = String(theme === 'dark' || (theme === 'system' && systemDark.matches));
+  }
   document.documentElement.style.setProperty('--glass', `${opacity}%`);
   document.documentElement.style.setProperty('--ui-scale', String(scale / 100));
   document.documentElement.dataset.uiScale = String(scale);
-  $('theme').value = theme;
+  if ($('theme')) $('theme').value = theme;
   $('opacity').value = opacity;
   $('opacity-value').textContent = `${opacity}%`;
   if ($('ui-scale')) $('ui-scale').value = String(scale);
@@ -297,7 +312,8 @@ uiLanguage?.addEventListener('change', () => {
   changed();
   void savePreferences();
 });
-$('theme').onchange = () => { preferences.theme = $('theme').value; appearance(); changed(); };
+if ($('theme')) $('theme').onchange = () => { preferences.theme = $('theme').value; appearance(); changed(); };
+window.addEventListener('weaver:languagechange', appearance);
 $('opacity').oninput = () => { preferences.opacity = Number($('opacity').value); appearance(); changed(); };
 function fillRouteOptions(field, model) {
   field.replaceChildren(new Option(text('app.route.skipSeat'), ''));
