@@ -43,6 +43,7 @@ CASES = (
     ('usage_breakdown_browser.py', (), False),
     ('redaction_browser.py', (), False),
     ('extensions_browser.py', (), False),
+    ('work_review_tiers_browser.py', (), False),
 )
 
 

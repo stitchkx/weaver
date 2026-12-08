@@ -184,7 +184,14 @@
     rate_limited:'请求受限，请检查账户用量，稍后重试。',
     upstream_unavailable:'服务暂不可用，请稍后重试。',
   };
-  const READ_ONLY = 'read_only', CONFIRM_WRITE = 'confirm_write';
+  const READ_ONLY = 'read_only', CONFIRM_WRITE = 'confirm_write', AUTO_NEW = 'auto_new', AUTO_ALL = 'auto_all';
+  const PERMISSION_LABELS = {
+    [READ_ONLY]: '只读',
+    [CONFIRM_WRITE]: '逐项确认',
+    [AUTO_NEW]: '新文件自动',
+    [AUTO_ALL]: '全部自动',
+  };
+  let previewedTreePath = '';
   let workspace = null, job = null, routes = [], catalogUnavailable = false;
   let permission = CONFIRM_WRITE, defaultProjectId = null, browserPreview = false;
   let busy = false, timer, pollVersion = 0, previewVersion = 0;
@@ -576,13 +583,18 @@
     const permissionLocked = active() || questionPending();
     const currentPermission = browserPreview ? READ_ONLY : permissionLocked ? job.permission ?? CONFIRM_WRITE : permission;
     const approval = $('work-approval');
-    approval.textContent = uiText(currentPermission === READ_ONLY ? '只读' : staged ? '待确认写入' : '确认写入');
+    approval.textContent = uiText(currentPermission === CONFIRM_WRITE && staged ? '待确认写入' : (PERMISSION_LABELS[currentPermission] || '逐项确认'));
     approval.title = currentPermission === READ_ONLY && staged ? uiText('只读 · 有待确认改动') : approval.textContent;
-    for (const [id, choice] of [['work-permission-read-only',READ_ONLY],['work-permission-confirm',CONFIRM_WRITE]]) {
+    for (const [id, choice] of [
+      ['work-permission-read-only', READ_ONLY],
+      ['work-permission-confirm', CONFIRM_WRITE],
+      ['work-permission-auto-new', AUTO_NEW],
+      ['work-permission-auto-all', AUTO_ALL],
+    ]) {
       const button = $(id);
       if (button) {
-        button.disabled = busy || permissionLocked || browserPreview && choice === CONFIRM_WRITE;
-        button.setAttribute('aria-pressed',String(choice === currentPermission));
+        button.disabled = busy || permissionLocked || (browserPreview && choice !== READ_ONLY);
+        button.setAttribute('aria-pressed', String(choice === currentPermission));
       }
     }
     $('work-see-changes').hidden = !staged;
@@ -664,6 +676,10 @@
       const text = $(target === 'tree' ? 'work-tree-preview-text' : 'work-preview-text');
       titleEl.textContent = path;
       text.textContent = value.text;
+      if (target === 'tree') {
+        previewedTreePath = path;
+        syncTreePinButton();
+      }
       box.hidden = false; box.open = true;
       text.scrollTop = 0;
       if (line) {
@@ -737,14 +753,13 @@
       }
       for (const entry of node.files.sort((a,b) => a.name.localeCompare(b.name))) {
         const row = element('div',undefined,'work-tree-file');
-        const input = element('input'); input.type = 'checkbox'; input.value = entry.path;
-        input.checked = files.has(entry.path);
-        input.setAttribute('aria-label',entry.path);
-        input.onchange = () => toggleSet(files,entry.path,input.checked);
-        const nameBtn = element('button',entry.name,'work-tree-name');
+        const pinned = files.has(entry.path);
+        const nameBtn = element('button',pinned ? `📌 ${entry.name}` : entry.name,'work-tree-name');
         nameBtn.type = 'button'; nameBtn.title = entry.path;
+        nameBtn.dataset.path = entry.path;
+        if (pinned) nameBtn.dataset.pinned = 'true';
         nameBtn.onclick = () => preview(entry.path,undefined,'tree');
-        row.append(input,nameBtn);
+        row.append(nameBtn);
         items.push(row);
       }
       return items;
@@ -910,8 +925,24 @@
       const written = choices.find(c => c.applied);
       group.toggleAttribute('data-pending-write',!written);
       if (written || !choices.some(c => c.id === picks.get(path))) picks.delete(path);
-      if (written) group.append(element('p',uiText('已写入 {project} / {path}',{project:workspace.name,path})));
-      else if (choices.some(c => c.conflict)) group.append(element('p',uiText('内容冲突，请核对差异并选择一个版本。')));
+      if (written) {
+        const note = element('p', uiText(written.auto_applied ? '已自动写入 {project} / {path}' : '已写入 {project} / {path}', {project:workspace.name, path}));
+        group.append(note);
+        if (!browserPreview && !written.undone) {
+          const undoBtn = element('button', uiText('撤销'), 'work-undo-btn');
+          undoBtn.type = 'button';
+          undoBtn.disabled = active() || busy;
+          undoBtn.onclick = () => void action(async () => {
+            const next = await work('undo', {workspace_id: workspace.id, job_id: job.id, change_id: written.id});
+            showJob(next);
+            message(uiText('已撤销「{path}」的写入。', {path}));
+          });
+          group.append(undoBtn);
+        }
+      } else if (choices.some(c => c.auto_blocked_reason || c.needs_manual_review)) {
+        const reason = choices.find(c => c.auto_blocked_reason)?.auto_blocked_reason || uiText('包含需要人工检查的内容，已退回逐项确认。');
+        group.append(element('p', `${uiText('需人工检查')}：${reason}`, 'work-fallback-note'));
+      } else if (choices.some(c => c.conflict)) group.append(element('p',uiText('内容冲突，请核对差异并选择一个版本。')));
       const options = [];
       for (const c of choices) {
         const label = checkbox([phaseLabel(c.phase),routeLabel(c.model),...(c.applied ? [uiText('已写入')] : [])].join(' · '),picks.get(path) === c.id,on => {
@@ -1048,7 +1079,9 @@
         for (const panel of $('work-turns').querySelectorAll('[data-prior-change]')) panel.open = opened.has(panel.dataset.priorChange);
       }
       $('work-job-task').textContent = job.task;
+      const autoNote = job.auto_selected_files?.length ? `本次参考：${job.auto_selected_files.join('、')}（自动选择）` : '';
       const progress = [phaseLabel(job.phase),statusLabel(job.status)];
+      if (autoNote) progress.push(autoNote);
       if (job.restored) progress.unshift(uiText('已恢复对话'));
       if (job.persisted === false) progress.push(uiText('仅本次可用'));
       $('work-progress').textContent = progress.join(' · ');
@@ -1213,9 +1246,46 @@
     const rounds = Math.max(0, Math.min(3, Number(event.target.value) || 0));
     saveWorkAutoPrefs({workAutoRounds: rounds});
   });
-  for (const [id, choice] of [['work-permission-read-only',READ_ONLY],['work-permission-confirm',CONFIRM_WRITE]]) {
-    $(id)?.addEventListener('click',() => {
+  function syncTreePinButton() {
+    const btn = $('work-tree-pin');
+    if (!btn) return;
+    if (!previewedTreePath) { btn.hidden = true; return; }
+    const pinned = files.has(previewedTreePath);
+    btn.hidden = false;
+    btn.textContent = pinned ? uiText('📌 已设为必须参考') : uiText('📌 必须参考');
+    btn.setAttribute('aria-pressed', String(pinned));
+    btn.disabled = busy || (!pinned && files.size >= 12);
+  }
+  $('work-tree-pin')?.addEventListener('click', () => {
+    if (!previewedTreePath) return;
+    const next = !files.has(previewedTreePath);
+    if (next && files.size >= 12) return;
+    toggleSet(files, previewedTreePath, next);
+    showFiles();
+    syncTreePinButton();
+  });
+  function getAutoFilesPref() {
+    return typeof preferences !== 'undefined' && typeof preferences.workAutoFiles === 'boolean' ? preferences.workAutoFiles : true;
+  }
+  $('work-auto-files')?.addEventListener('change', event => {
+    saveWorkAutoPrefs({workAutoFiles: event.target.checked});
+  });
+  for (const [id, choice] of [
+    ['work-permission-read-only', READ_ONLY],
+    ['work-permission-confirm', CONFIRM_WRITE],
+    ['work-permission-auto-new', AUTO_NEW],
+    ['work-permission-auto-all', AUTO_ALL],
+  ]) {
+    $(id)?.addEventListener('click', () => {
+      if (choice === AUTO_ALL && permission !== AUTO_ALL) {
+        if (!confirm('成员的修改会直接写入这个文件夹，不再逐项询问。删除和敏感文件仍需你确认。你可以在结果里逐项撤销。')) return;
+      }
       permission = choice;
+      if (workspace?.project_id) {
+        const map = (typeof preferences !== 'undefined' && preferences.workPermissions) ? {...preferences.workPermissions} : {};
+        map[workspace.project_id] = choice;
+        saveWorkAutoPrefs({workPermissions: map});
+      }
       closeWorkMenus(); controls(); $('work-approval').focus();
     });
   }
@@ -1254,8 +1324,10 @@
       const autoRounds = getAutoRoundsPref();
       const chosenSummary = $('work-summary-model')?.value;
       const summaryModel = models.includes(chosenSummary) ? chosenSummary : models[0];
+      const autoFiles = getAutoFilesPref();
       const body = {workspace_id:workspace.id,task:draft.trim(),models,files:[...files],
                     include_file_list:false,permission,auto_summary:autoSummary,auto_rounds:autoRounds,
+                    auto_files:autoFiles,
                     ...(summaryModel ? {summary_model:summaryModel} : {})};
       const signature = JSON.stringify(body);
       if (lastSubmission?.signature !== signature) lastSubmission = {signature,id:crypto.randomUUID()};

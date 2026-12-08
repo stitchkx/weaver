@@ -706,13 +706,14 @@ async def work_trust_and_file_tree():
         assert len(trusted) == 1 and all(len(k) == 32 and v is True for k, v in trusted.items()), trusted
         assert 'Workshop' not in prefs_raw and str(root) not in prefs_raw, prefs_raw
 
-        # 3. Clicking filename previews file; checking file syncs with +Reference files popover; max 12 enforced.
+        # 3. Clicking filename previews file; pinning from preview syncs with +Reference files popover; no tree checkboxes.
+        await expect(page.locator('#work-tree input[type="checkbox"]')).to_have_count(0)
         await page.locator('#work-tree button.work-tree-name', has_text='guide.md').click()
         await expect(page.locator('#work-tree-preview')).to_be_visible()
         await expect(page.locator('#work-tree-preview-text')).to_have_text('nested guide content')
-        tree_box = page.locator('#work-tree input[value="docs/guide.md"]')
-        await tree_box.check()
+        await page.locator('#work-tree-pin').click()
         await expect(page.locator('#work-attach')).to_contain_text('1')
+        await expect(page.locator('#work-tree button.work-tree-name[data-pinned="true"]')).to_contain_text('guide.md')
         await page.locator('#work-attach').click()
         await expect(page.locator('#work-files input[value="docs/guide.md"]')).to_be_checked()
         await page.keyboard.press('Escape')
@@ -758,6 +759,7 @@ async def work_auto_summary_ui():
         summary_sel = page.locator('#work-summary-model')
         rounds_sel = page.locator('#work-auto-rounds')
         await expect(auto_box).to_be_checked()
+        await page.locator('#work-auto-files').uncheck()
         await page.locator(f'#work-routes input[value="{models[0]}"]').check()
         await page.locator(f'#work-routes input[value="{models[1]}"]').check()
         await summary_sel.select_option(models[1])

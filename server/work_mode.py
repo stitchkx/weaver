@@ -20,6 +20,34 @@ from .redaction import has_residual_placeholder
 
 READ_ONLY = 'read_only'
 CONFIRM_WRITE = 'confirm_write'
+AUTO_NEW = 'auto_new'
+AUTO_ALL = 'auto_all'
+VALID_PERMISSIONS = (READ_ONLY, CONFIRM_WRITE, AUTO_NEW, AUTO_ALL)
+MAX_AUTO_BYTES = 1024 * 1024
+_SENSITIVE_NAMES = ('.env', '.env.', 'id_rsa', 'id_ed25519', 'id_ecdsa')
+_SENSITIVE_EXTS = ('.pem', '.key', '.p12', '.pfx')
+
+
+def auto_write_block_reason(change: dict) -> str | None:
+    if not isinstance(change, dict) or change.get('delete') or change.get('text') is None:
+        return '删除文件需人工确认'
+    path = change.get('path')
+    if not isinstance(path, str) or not safe_path(path):
+        return '路径超出项目目录，需人工确认'
+    parts = [p.lower() for p in Path(path).parts]
+    if '.git' in parts:
+        return '写入 .git 目录需人工确认'
+    base = Path(path).name.lower()
+    if (base == '.env' or base.startswith('.env.')
+            or base.endswith(_SENSITIVE_EXTS)
+            or base.startswith(('id_rsa', 'id_ed25519', 'id_ecdsa'))):
+        return '疑似密钥或敏感配置文件需人工确认'
+    orig = change.get('original')
+    if (isinstance(orig, str) and len(orig.encode('utf-8')) > MAX_AUTO_BYTES) or len(change['text'].encode('utf-8')) > MAX_AUTO_BYTES:
+        return '超过 1 MB 的文件需人工确认'
+    if change.get('needs_manual_review') or has_residual_placeholder(change['text']):
+        return '包含残留脱敏占位符，需人工检查'
+    return None
 PROPOSAL_PROMPT = ('You may propose edits to supplied text files or create files in existing folders. '
                    'Example changes array: [{"path":"note.md","text":"Full new text"}]. '
                    'Existing Office files are read-only. For new .docx use one paragraph per line, '
@@ -231,11 +259,13 @@ class WorkMode:
             auto_summary = data.get('auto_summary', False)
             summary_model = data.get('summary_model')
             auto_rounds = data.get('auto_rounds', 0)
-            if permission not in (READ_ONLY, CONFIRM_WRITE):
+            auto_files = data.get('auto_files', False)
+            if permission not in VALID_PERMISSIONS:
                 raise self.problem(400, '工作权限无效。')
-            if self.browser_preview and permission != READ_ONLY:
-                raise self.problem(403, '浏览器预览版的工作目录为只读。')
+            if self.browser_preview:
+                permission = READ_ONLY
             if (type(include_file_list) is not bool or type(auto_summary) is not bool
+                    or type(auto_files) is not bool
                     or type(auto_rounds) is not int or not 0 <= auto_rounds <= work_discussion.MAX_ROUNDS
                     or not isinstance(task, str) or not task.strip() or len(task) > 8000 or '\x00' in task
                     or not isinstance(models, list) or not 1 <= len(models) <= 3
@@ -247,10 +277,25 @@ class WorkMode:
             task.encode('utf8')
             service = self.service()
             direct = await self.authorized(models)
+            pinned_paths = list(paths)
+            auto_selected: list[str] = []
+            if auto_files and len(pinned_paths) < 12:
+                auto_selected = await self._auto_select_files(
+                    task, pinned_paths, summary_model or models[0], direct,
+                )
+                paths = pinned_paths + auto_selected
             base = {}
+            valid_auto: list[str] = []
             for path in paths:
-                file = await asyncio.to_thread(self.files.read, path)
-                base[path] = file
+                try:
+                    file = await asyncio.to_thread(self.files.read, path)
+                    base[path] = file
+                    if path in auto_selected:
+                        valid_auto.append(path)
+                except (ValueError, OSError):
+                    if path in pinned_paths:
+                        raise
+            auto_selected = valid_auto
             context = dict(task=task, files={p: f['text'] for p, f in base.items()})
             if permission == READ_ONLY:
                 context['permission'] = permission
@@ -276,7 +321,8 @@ class WorkMode:
                           for i, model in enumerate(models, 1)]
             self.job = dict(id=jid, thread_id=tid, turns=turns, workspace_id=self.workspace['id'], task=task, status='running',
                             phase='proposal', reviewed=False, calls=[], changes=[], permission=permission,
-                            auto_summary=auto_summary, summary_model=summary_model, auto_rounds=auto_rounds)
+                            auto_summary=auto_summary, summary_model=summary_model, auto_rounds=auto_rounds,
+                            auto_selected_files=auto_selected)
             self.job['discussion_context'] = dict(base=base, context=context)
             self.base, self.context = base, context
             self.receipts[cid] = signature, jid
@@ -708,6 +754,149 @@ class WorkMode:
             self.checkpoint()
             return job
 
+    async def _auto_select_files(self, task: str, pinned: list[str], model: str, direct: set[str]) -> list[str]:
+        remaining = 12 - len(pinned)
+        if remaining <= 0 or not self.files:
+            return []
+        try:
+            listing = await asyncio.to_thread(self.files.list_files)
+        except Exception:
+            return []
+        pinned_lower = {p.casefold() for p in pinned}
+        candidates = []
+        for entry in listing:
+            rel = entry['path'] if isinstance(entry, dict) else entry
+            if isinstance(rel, str) and rel and rel.casefold() not in pinned_lower:
+                try:
+                    sz = (self.files.root.joinpath(*_parts(rel))).stat().st_size
+                except Exception:
+                    sz = 0
+                candidates.append((rel, sz))
+        if not candidates:
+            return []
+        manifest_lines = []
+        total_chars = 0
+        for rel, sz in candidates:
+            line = f"{rel} ({sz}B)"
+            if total_chars + len(line) > 3000:
+                break
+            manifest_lines.append(line)
+            total_chars += len(line) + 1
+        prompt_messages = [
+            {'role': 'system', 'content': (
+                f'Select up to {remaining} most relevant relative file paths from the provided workspace file list '
+                'for the user task. Return strict JSON ONLY in the format {"files": ["path1", "path2"]}. '
+                'Only pick paths that appear verbatim in the list.'
+            )},
+            {'role': 'user', 'content': json.dumps({'task': task[:2000], 'files': manifest_lines}, ensure_ascii=False)},
+        ]
+        if estimate_messages(prompt_messages) > MAX_INPUT:
+            return []
+        try:
+            self.ensure_capacity(1)
+            svc = self.service()
+            seat = self.local_seat(
+                dict(id='s0', owner='owner', label=model, model=model, room_id=None, calls=svc.calls),
+                model in direct, svc.providers,
+            )
+            reply = await asyncio.get_running_loop().run_in_executor(self.pool, seat.reply, prompt_messages, 400)
+            raw = (reply.text or '').strip()
+            if raw.startswith('```'):
+                raw = re.sub(r'^```(?:json)?\s*|\s*```$', '', raw, flags=re.DOTALL).strip()
+            parsed = json.loads(raw)
+            chosen = parsed.get('files') if isinstance(parsed, dict) else None
+            if not isinstance(chosen, list):
+                return []
+        except Exception:
+            return []
+        valid_paths = {rel.casefold(): rel for rel, _ in candidates}
+        picked: list[str] = []
+        seen = set(pinned_lower)
+        for p in chosen:
+            if not isinstance(p, str) or not safe_path(p):
+                continue
+            canon = valid_paths.get(p.casefold())
+            if canon and canon.casefold() not in seen:
+                seen.add(canon.casefold())
+                picked.append(canon)
+                if len(picked) >= remaining:
+                    break
+        return picked
+
+    def auto_apply_changes(self, job):
+        if self.browser_preview or not self.files or job.get('status') == 'cancelled':
+            return
+        perm = job.get('permission')
+        if perm not in (AUTO_NEW, AUTO_ALL):
+            return
+        auto_summary = bool(job.get('auto_summary')) and len(work_discussion.successful_models(job)) >= 2
+        changed = False
+        for change in job.get('changes', []):
+            if job.get('status') == 'cancelled':
+                break
+            if change.get('applied') or change.get('conflict'):
+                continue
+            if auto_summary and change.get('phase') != 'synthesis':
+                continue
+            if perm == AUTO_NEW and change.get('original') is not None:
+                continue
+            reason = auto_write_block_reason(change)
+            if reason:
+                change['auto_blocked_reason'] = reason
+                change['needs_manual_review'] = True
+                changed = True
+                continue
+            try:
+                result = self.files.apply(change['path'], change['text'], change['expected_sha256'])
+                change.update(applied=True, auto_applied=True, applied_sha256=result['sha256'])
+                changed = True
+            except (ValueError, OSError) as exc:
+                change['auto_blocked_reason'] = str(exc)
+                changed = True
+        if changed:
+            self.checkpoint()
+
+    async def undo(self, data):
+        async with self.lock:
+            self.selected(data['workspace_id'])
+            if self.browser_preview:
+                raise self.problem(403, '浏览器预览版的工作目录为只读。')
+            job = self.job
+            if not job:
+                raise self.problem(404, '任务已失效。')
+            turn = next((t for t in [job, *job.get('turns', [])] if t['id'] == data['job_id']), None)
+            if turn is None:
+                raise self.problem(404, '任务已失效。')
+            self.idle()
+            choice = next((c for c in turn['changes'] if c['id'] == data['change_id']), None)
+            if choice is None:
+                raise self.problem(404, '未找到变更。')
+            if not choice.get('applied') or choice.get('undone'):
+                raise self.problem(409, '此变更不可撤销。')
+            applied_sha = choice.get('applied_sha256')
+            if choice.get('original') is not None:
+                try:
+                    await asyncio.to_thread(self.files.apply, choice['path'], choice['original'], applied_sha)
+                except (ValueError, OSError) as exc:
+                    raise self.problem(409, f'撤销冲突：{exc}') from None
+            else:
+                def _remove_created():
+                    current = self.files.read(choice['path'])
+                    if current['sha256'] != applied_sha:
+                        raise ValueError('File changed since auto-write')
+                    parts = _parts(choice['path'])
+                    target = self.files.root.joinpath(*parts)
+                    if target.is_symlink() or not target.resolve().is_relative_to(self.files.root):
+                        raise ValueError('Unsafe path')
+                    target.unlink()
+                try:
+                    await asyncio.to_thread(_remove_created)
+                except (ValueError, OSError) as exc:
+                    raise self.problem(409, f'撤销冲突：{exc}') from None
+            choice.update(applied=False, undone=True)
+            self.checkpoint()
+            return job
+
     async def begin_close(self):
         self.closing = True
         async with self.lock:
@@ -807,7 +996,7 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
 
     async def run(request):
         return await mode.start(await body(request, ('workspace_id', 'client_id', 'models', 'task', 'files'),
-                                           optional=('include_file_list', 'permission', 'auto_summary', 'summary_model', 'auto_rounds')))
+                                           optional=('include_file_list', 'permission', 'auto_summary', 'summary_model', 'auto_rounds', 'auto_files')))
 
     async def job(request):
         return mode.current(request.match_info['id'])
@@ -828,6 +1017,9 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
 
     async def apply(request):
         return await mode.apply(await body(request, ('workspace_id', 'job_id', 'change_id')))
+
+    async def undo(request):
+        return await mode.undo(await body(request, ('workspace_id', 'job_id', 'change_id')))
 
     work_results.register(app, mode, problem)
     work_weather.register(app, mode, body, problem)
@@ -850,6 +1042,6 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
                            ('new', new_thread), ('open', open_thread),
                            ('pin', pin), ('archive', archive_thread), ('delete', delete_thread),
                            ('run', run), ('jobs/{id}/cancel', cancel), ('jobs/{id}/retry', retry),
-                           ('jobs/{id}/review', review), ('jobs/{id}/discuss', discuss), ('apply', apply)]:
+                           ('jobs/{id}/review', review), ('jobs/{id}/discuss', discuss), ('apply', apply), ('undo', undo)]:
         app.router.add_post('/api/work/' + route, endpoint(handler))
     return mode

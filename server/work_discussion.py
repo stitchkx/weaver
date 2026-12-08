@@ -108,8 +108,11 @@ def after_pass(mode, rows):
                 launch_next(mode)
             else:
                 prompt_user(job, good)
+                mode.auto_apply_changes(job)
         elif any(row.get('question') for row in good):
             prompt_user(job, good, 'clarify')
+        elif good:
+            mode.auto_apply_changes(job)
     elif phase == 'discussion':
         if len(good) != len(rows) or any(r.get('question') for r in good):
             prompt_user(job, good, 'clarify' if len(good) == len(rows) else 'partial')
@@ -122,6 +125,7 @@ def after_pass(mode, rows):
                 conclusion['fallback_from'] = job['summary_fallback_from']
             job['conclusion'] = conclusion
             job['decision'] = None
+            mode.auto_apply_changes(job)
         else:
             preferred = job.get('summary_model')
             failed_model = rows[0]['model'] if rows else None
