@@ -33,6 +33,7 @@ from .error_log import ErrorLog
 from .inflight_http import ActiveConnections
 from .diagnostics import RecentCalls
 from .usage import UsageLedger
+from .redaction import RedactionStats
 from .direct import DirectSeat, discover, probe
 from .providers import Providers, ProviderError, discover_draft
 from .chatgpt import register as register_chatgpt
@@ -191,8 +192,11 @@ class LocalSeat(GatewaySeat):
     active_http: ActiveConnections | None = field(default=None, repr=False, compare=False, kw_only=True)
 
     def reply(self, messages, max_tokens):
-        return self.calls.call('magpie', self.model, super().reply, messages, max_tokens,
-                               room_id=self.room_id, seat_id=self.id)
+        return self.calls.call_messages(
+            'magpie', self.model, messages,
+            lambda outbound: super(LocalSeat, self).reply(outbound, max_tokens),
+            room_id=self.room_id, seat_id=self.id,
+        )
 
     def quota(self):
         return None  # Room status displays room accounting, not private subscription data.
@@ -377,7 +381,12 @@ class Service:
         self.store = store
         self.active_http = ActiveConnections()
         self.ledger = UsageLedger(store)
-        self.calls = RecentCalls(self.ledger)
+        self.redaction_stats = RedactionStats(store)
+        self.calls = RecentCalls(
+            self.ledger,
+            redaction_rules=lambda: Preferences(store.path.parent).read().get('redaction'),
+            redaction_stats=self.redaction_stats,
+        )
         self.providers = Providers(store.path.parent, active_http=self.active_http)
         self.magpie = MagpieSettings(store.path.parent)
         self.loop = loop
@@ -898,6 +907,12 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
         arg = days if days in ('24h', 'all') else int(days)
         return web.json_response(await asyncio.to_thread(service.ledger.read, arg))
 
+    async def redaction_stats(request):
+        days = request.query.get('days', '7')
+        if days not in ('7', '30'):
+            raise Problem(400, '请选择 7 天或 30 天。')
+        return web.json_response(await asyncio.to_thread(service.redaction_stats.read, int(days)))
+
     async def activity(request):
         return web.json_response(service.calls.activity())
 
@@ -1124,6 +1139,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
         web.delete('/api/rooms/{id}', remove_history), web.post('/api/rooms/{id}/pin', pin),
         web.put('/api/rooms/{id}/route', switch_route),
         web.get('/api/activity', activity, allow_head=False), web.get('/api/usage', usage, allow_head=False),
+        web.get('/api/redaction/stats', redaction_stats, allow_head=False),
         web.get('/api/updates', updates), web.get('/api/diagnostics', diagnostics, allow_head=False),
         web.get('/api/magpie', magpie, allow_head=False), web.put('/api/magpie', save_magpie),
         web.get('/api/providers', providers), web.post('/api/providers', save_provider),

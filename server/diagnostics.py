@@ -1,18 +1,49 @@
 """Bounded process-local metadata for model calls. Never retain request bodies."""
 from collections import deque
+from dataclasses import replace as dc_replace
 from datetime import datetime, timezone
 from itertools import count
 from threading import Lock
 from time import monotonic
 
+from agent_roundtable.seats import SeatError
+from .redaction import redact, restore
+
 
 class RecentCalls:
-    def __init__(self, ledger=None):
+    def __init__(self, ledger=None, *, redaction_rules=None, redaction_stats=None):
         self.ledger = ledger
+        self.redaction_rules = redaction_rules
+        self.redaction_stats = redaction_stats
         self._rows = deque(maxlen=50)
         self._active = {}
         self._ids = count(1)
         self._lock = Lock()
+
+    def call_messages(self, kind, model, messages, send_fn, *, room_id=None, seat_id=None, provider_id=None):
+        rules = None
+        if callable(self.redaction_rules):
+            try:
+                rules = self.redaction_rules()
+            except Exception as exc:
+                raise SeatError('脱敏出错，未发送。') from exc
+        mapping = {}
+        counts = {}
+        outbound = messages
+        if isinstance(rules, dict) and rules.get('enabled') is True:
+            try:
+                outbound, mapping, counts = redact(messages, rules)
+            except Exception as exc:
+                raise SeatError('脱敏出错，未发送。') from exc
+        reply = self.call(kind, model, send_fn, outbound, room_id=room_id, seat_id=seat_id, provider_id=provider_id)
+        if counts and self.redaction_stats is not None:
+            prov_label = provider_id or kind
+            self.redaction_stats.record(prov_label, counts)
+        if mapping and reply is not None and isinstance(getattr(reply, 'text', None), str):
+            restored = restore(reply.text, mapping)
+            if restored != reply.text:
+                reply = dc_replace(reply, text=restored)
+        return reply
 
     def call(self, kind, model, operation, *args, room_id=None, seat_id=None, provider_id=None, **kwargs):
         started = monotonic()

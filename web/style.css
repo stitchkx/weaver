@@ -370,6 +370,14 @@ button.filled:hover { background: var(--accent); color: var(--surface); }
 #avatar-credits-btn { justify-self: start; padding: 5px 8px; color: var(--accent); text-decoration: underline; font-size: 13px; }
 #avatar-credits-dialog { width: min(760px, 94vw); }
 #avatar-credits-body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 68dvh; overflow: auto; font: 12px/1.6 var(--mono); background: var(--paper); padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); }
+.redaction-badge { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--tint); color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.redaction-rules { display: grid; gap: 2px; margin: 8px 0 12px; }
+#redaction-custom { width: 100%; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); font: inherit; resize: vertical; }
+.redaction-total { font-weight: 600; margin: 6px 0; }
+.redaction-bars { display: grid; gap: 6px; margin: 8px 0; }
+.redaction-bar-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) 44px; align-items: center; gap: 8px; font-size: 13px; }
+.redaction-bar-track { height: 8px; border-radius: 999px; background: var(--quiet); overflow: hidden; }
+.redaction-bar-fill { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
 @media (max-width: 560px) {
   .appearance-cards-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .appearance-cards-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }

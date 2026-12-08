@@ -41,6 +41,7 @@ CASES = (
     ('model_picker_browser.py', (), False),
     ('fork_continue_browser.py', (), False),
     ('usage_breakdown_browser.py', (), False),
+    ('redaction_browser.py', (), False),
 )
 
 

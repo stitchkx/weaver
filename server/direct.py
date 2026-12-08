@@ -26,9 +26,13 @@ class DirectSeat(Seat):
             profile_id, separator, slug = model.partition('/')
             if not separator:
                 raise SeatError('请重新选择已授权的 ChatGPT 席位。')
-            return self.calls.call('chatgpt', slug, self.providers.chatgpt.reply, profile_id, slug, messages, max_tokens, **context)
+            return self.calls.call_messages(
+                'chatgpt', slug, messages,
+                lambda outbound: self.providers.chatgpt.reply(profile_id, slug, outbound, max_tokens),
+                **context,
+            )
 
-        def execute():
+        def execute(outbound):
             try:
                 target = self.providers.resolve(pid, model)
             except ProviderError as exc:
@@ -36,10 +40,10 @@ class DirectSeat(Seat):
             conversation = (pid, self.room_id) if self.room_id else None
             active_http = getattr(self.providers, 'active_http', None)
             if active_http is not None and complete is _DEFAULT_COMPLETE:
-                return complete(target, messages, max_tokens, conversation=conversation, active_http=active_http)
-            return complete(target, messages, max_tokens, conversation=conversation)
+                return complete(target, outbound, max_tokens, conversation=conversation, active_http=active_http)
+            return complete(target, outbound, max_tokens, conversation=conversation)
 
-        return self.calls.call('direct', model, execute, **context)
+        return self.calls.call_messages('direct', model, messages, execute, **context)
 
 
 def _opencode_go(url):

@@ -16,6 +16,7 @@ from . import work_picker, work_discussion, work_results, work_weather
 from .work_files import OFFICE, WorkspaceFiles, _parts
 from .work_search import search_files
 from .work_history import WorkProjects, thread_record, workspace_binding
+from .redaction import has_residual_placeholder
 
 READ_ONLY = 'read_only'
 CONFIRM_WRITE = 'confirm_write'
@@ -563,7 +564,8 @@ class WorkMode:
                 if original != change['text']:
                     changes.append(dict(**change, original=original, expected_sha256=base['sha256'] if base else None,
                                         id=secrets.token_hex(16), seat=seat.id, model=seat.model, phase=row['phase'],
-                                        conflict=False, applied=False))
+                                        conflict=False, applied=False,
+                                        needs_manual_review=has_residual_placeholder(change['text'])))
             self.job['changes'].extend(changes)
             alternatives = {}
             for change in self.job['changes']:

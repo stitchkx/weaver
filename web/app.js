@@ -182,6 +182,90 @@ function appearance() {
   const avatarStyle = preferences.avatarStyle === 'minimal' ? 'minimal' : 'ai-girls';
   if ($('avatar-style')) $('avatar-style').value = avatarStyle;
   renderAvatarPreview(avatarStyle);
+  syncRedactionControls();
+}
+const REDACTION_DEFAULTS = {enabled: false, email: true, cn_phone: true, cn_id: true, bank_card: true, secret: true, ip: false, custom: []};
+function redactionPrefs() {
+  return {...REDACTION_DEFAULTS, ...(preferences.redaction || {})};
+}
+function syncRedactionControls() {
+  const cfg = redactionPrefs();
+  if ($('redaction-badge')) $('redaction-badge').hidden = !cfg.enabled;
+  for (const key of ['enabled', 'email', 'cn_phone', 'cn_id', 'bank_card', 'secret', 'ip']) {
+    const el = $(`redaction-${key}`);
+    if (el) el.checked = Boolean(cfg[key]);
+  }
+  const customEl = $('redaction-custom');
+  if (customEl && document.activeElement !== customEl) {
+    customEl.value = Array.isArray(cfg.custom) ? cfg.custom.join('\n') : '';
+  }
+}
+function saveRedactionFromUI() {
+  const customRaw = ($('redaction-custom')?.value || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  const custom = [...new Set(customRaw)].slice(0, 200);
+  preferences.redaction = {
+    enabled: Boolean($('redaction-enabled')?.checked),
+    email: Boolean($('redaction-email')?.checked),
+    cn_phone: Boolean($('redaction-cn_phone')?.checked),
+    cn_id: Boolean($('redaction-cn_id')?.checked),
+    bank_card: Boolean($('redaction-bank_card')?.checked),
+    secret: Boolean($('redaction-secret')?.checked),
+    ip: Boolean($('redaction-ip')?.checked),
+    custom,
+  };
+  syncRedactionControls();
+  changed();
+  void savePreferences();
+}
+for (const key of ['enabled', 'email', 'cn_phone', 'cn_id', 'bank_card', 'secret', 'ip']) {
+  $(`redaction-${key}`)?.addEventListener('change', saveRedactionFromUI);
+}
+$('redaction-custom')?.addEventListener('change', saveRedactionFromUI);
+let redactionDays = 7;
+const REDACT_LABELS = {email: '邮箱', cn_phone: '手机', cn_id: '身份证', bank_card: '银行卡', secret: '密钥', ip: 'IP', custom: '自定义'};
+async function loadRedactionStats(days = redactionDays) {
+  redactionDays = days;
+  const host = $('redaction-stats');
+  if (!host) return;
+  for (const btn of document.querySelectorAll('[data-redact-days]')) {
+    btn.setAttribute('aria-pressed', String(Number(btn.dataset.redactDays) === days));
+  }
+  try {
+    const data = await json(`/api/redaction/stats?days=${days}`);
+    host.replaceChildren();
+    const total = element('p', `近 ${data.days} 天累计脱敏 ${data.total} 次`, 'redaction-total');
+    host.append(total);
+    const kinds = Object.entries(data.by_kind || {});
+    if (kinds.length) {
+      const maxK = Math.max(1, ...kinds.map(([, v]) => v));
+      const list = element('div', undefined, 'redaction-bars');
+      for (const [k, v] of kinds.sort((a, b) => b[1] - a[1])) {
+        const row = element('div', undefined, 'redaction-bar-row');
+        const fill = element('span', undefined, 'redaction-bar-fill');
+        fill.style.width = `${Math.max(4, Math.round(v / maxK * 100))}%`;
+        const track = element('span', undefined, 'redaction-bar-track');
+        track.append(fill);
+        row.append(element('span', REDACT_LABELS[k] || k), track, element('strong', String(v)));
+        list.append(row);
+      }
+      host.append(list);
+    }
+    if ((data.by_provider || []).length) {
+      const provs = element('p', `按供应商：${data.by_provider.map(p => `${providerNames.get(p.provider) || p.provider} (${p.count})`).join(' · ')}`, 'hint');
+      host.append(provs);
+    }
+  } catch (err) {
+    host.textContent = err.message;
+  }
+}
+for (const btn of document.querySelectorAll('[data-redact-days]')) {
+  btn.addEventListener('click', () => void loadRedactionStats(Number(btn.dataset.redactDays)));
+}
+const privacyPageEl = $('settings-privacy');
+if (privacyPageEl) {
+  new MutationObserver(() => {
+    if (prefsDialog.open && !privacyPageEl.hidden) void loadRedactionStats();
+  }).observe(privacyPageEl, {attributes: true, attributeFilter: ['hidden']});
 }
 function renderAvatarPreview(style) {
   const host = $('avatar-preview-strip');
