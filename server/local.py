@@ -29,6 +29,7 @@ from web import asset
 from .intent_assist import register as register_intent_assist
 from .artifacts import register_artifacts
 from .work_mode import register as register_work_mode
+from . import web_research
 from .error_log import ErrorLog
 from .inflight_http import ActiveConnections
 from .diagnostics import RecentCalls
@@ -394,6 +395,7 @@ class Service:
             redaction_stats=self.redaction_stats,
         )
         self.providers = Providers(store.path.parent, active_http=self.active_http)
+        self.web_search = web_research.WebSearchStore(store.path.parent)
         self.magpie = MagpieSettings(store.path.parent)
         self.loop = loop
         self.invalidate = invalidate
@@ -1114,15 +1116,55 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
     async def post(request):
         rid = room_id(request)
         data = await object_body(request)
-        if data.keys() - {'client_id'} != {'text'}:
-            raise Problem(400, '发言请求需要 text，可附 client_id。')
+        if data.keys() - {'client_id', 'web_search'} != {'text'}:
+            raise Problem(400, '发言请求需要 text，可附 client_id 或 web_search。')
         client_id = data.get('client_id')
         if 'client_id' in data:
             if not isinstance(client_id, str) or not re.fullmatch(r'[0-9a-fA-F]{32}', client_id):
                 raise Problem(400, 'client_id 必须为 32 位十六进制字符串。')
             client_id = client_id.lower()
+        want_web = bool(data.get('web_search', False))
+        if 'web_search' in data and type(data['web_search']) is not bool:
+            raise Problem(400, 'web_search 必须为布尔值。')
         text = validated_text(data['text'], '发言', 8000)
-        return web.json_response(present(await service.command(service.post, rid, request[SESSION_USER], text, client_id)))
+        research_res = None
+        if want_web:
+            room_obj = service.rooms.get(rid)
+            if isinstance(room_obj, ChatRoom) and room_obj.seats:
+                planner = room_obj.by_id.get(room_obj.lead_writer) if room_obj.lead_writer else None
+                planner = planner or room_obj.seats[0]
+                prov, api_key = service.web_search.resolve_default()
+
+                def _plan_once(msgs):
+                    r = planner.reply(msgs, 400)
+                    return r.text if r is not None else ''
+
+                try:
+                    research_res = await asyncio.to_thread(
+                        web_research.run_web_research_sync,
+                        text,
+                        _plan_once,
+                        search_provider=prov,
+                        search_api_key=api_key,
+                        active_http=service.active_http,
+                    )
+                except Exception:
+                    research_res = None
+        state = await service.command(service.post, rid, request[SESSION_USER], text, client_id)
+        if research_res:
+            room_obj = service.rooms.get(rid)
+            if isinstance(room_obj, ChatRoom):
+                if research_res.get('context_block'):
+                    room_obj._web_context = research_res['context_block']
+                q_cnt = len(research_res.get('queries') or [])
+                s_cnt = len(research_res.get('sources') or [])
+                if q_cnt or research_res.get('notice'):
+                    summary_line = f"已联网查询：搜索词 ×{q_cnt}、网页 ×{s_cnt}" if q_cnt else research_res.get('notice', '')
+                    room_obj._emit('hint', text=summary_line)
+                    state = snapshot(room_obj)
+                    service.save_room(room_obj, state)
+                    invalidate(rid)
+        return web.json_response(present(state))
 
     async def export(request):
         room = await get_snapshot(request)
@@ -1175,6 +1217,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
     drafts = register_drafts(app, data_dir, lambda: service.store, object_body, Problem)
     register_chatgpt(app, lambda: service.providers.chatgpt)
     register_artifacts(app, lambda: service.store, object_body, Problem)
+    web_research.register_web_search_routes(app, lambda: service.web_search, object_body, Problem)
     for path in ASSETS:
         app.router.add_get(path, static)
     app.router.add_get('/avatars/ai-girls/{name}', avatar_asset)

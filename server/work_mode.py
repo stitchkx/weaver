@@ -15,7 +15,7 @@ from pathlib import Path
 from aiohttp import web
 from agent_roundtable.seats import SeatError, UpstreamError
 from agent_roundtable.tokens import estimate_messages
-from . import work_files, work_picker, work_discussion, work_results, work_weather
+from . import work_files, work_picker, work_discussion, work_results, work_weather, web_research
 from .work_files import OFFICE, WorkspaceFiles, _parts
 from .work_search import search_files
 from .work_history import WorkProjects, thread_record, workspace_binding
@@ -283,12 +283,13 @@ class WorkMode:
                 summary_model = data.get('summary_model')
                 auto_rounds = data.get('auto_rounds', 0)
                 auto_files = data.get('auto_files', False)
+                web_search = data.get('web_search', False)
                 if permission not in VALID_PERMISSIONS:
                     raise self.problem(400, '工作权限无效。')
                 if self.browser_preview:
                     permission = READ_ONLY
                 if (type(include_file_list) is not bool or type(auto_summary) is not bool
-                        or type(auto_files) is not bool
+                        or type(auto_files) is not bool or type(web_search) is not bool
                         or type(auto_rounds) is not int or not 0 <= auto_rounds <= work_discussion.MAX_ROUNDS
                         or not isinstance(task, str) or not task.strip() or len(task) > 8000 or '\x00' in task
                         or not isinstance(models, list) or not 1 <= len(models) <= 3
@@ -303,11 +304,12 @@ class WorkMode:
                 pinned_paths = list(paths)
                 ws_id = self.workspace['id']
                 ws_files = self.files
-                if auto_files and len(pinned_paths) < 12:
+                need_web = bool(web_search)
+                if (auto_files and len(pinned_paths) < 12) or need_web:
                     self.ensure_capacity(1)
                     self.inflight_calls += 1
                     slot_reserved = True
-                    need_auto = True
+                    need_auto = bool(auto_files and len(pinned_paths) < 12)
                     pending_fut = loop.create_future()
                     pending_fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
                     self.pending_starts[cid] = (signature, pending_fut)
@@ -316,19 +318,32 @@ class WorkMode:
             return await asyncio.shield(wait_fut)
 
         auto_selected: list[str] = []
+        research_res: dict | None = None
         try:
-            if need_auto:
+            if need_auto or need_web:
                 try:
-                    select_task = asyncio.create_task(
-                        self._auto_select_files(task, pinned_paths, summary_model or models[0], direct, ws_files)
-                    )
-                    self._auto_select_tasks.add(select_task)
-                    try:
-                        auto_selected = await asyncio.wait_for(select_task, timeout=20.0)
-                    except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
-                        auto_selected = []
-                    finally:
-                        self._auto_select_tasks.discard(select_task)
+                    if need_auto:
+                        select_task = asyncio.create_task(
+                            self._auto_select_files(task, pinned_paths, summary_model or models[0], direct, ws_files)
+                        )
+                        self._auto_select_tasks.add(select_task)
+                        try:
+                            auto_selected = await asyncio.wait_for(select_task, timeout=20.0)
+                        except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                            auto_selected = []
+                        finally:
+                            self._auto_select_tasks.discard(select_task)
+                    if need_web and not self.closing:
+                        res_task = asyncio.create_task(
+                            self._run_web_research(task, summary_model or models[0], direct)
+                        )
+                        self._auto_select_tasks.add(res_task)
+                        try:
+                            research_res = await asyncio.wait_for(res_task, timeout=web_research.RESEARCH_TIMEOUT_S + 2.0)
+                        except (asyncio.TimeoutError, asyncio.CancelledError, Exception):
+                            research_res = None
+                        finally:
+                            self._auto_select_tasks.discard(res_task)
                 finally:
                     if slot_reserved:
                         self.inflight_calls -= 1
@@ -359,6 +374,15 @@ class WorkMode:
                             raise
                 auto_selected = valid_auto
                 context = dict(task=task, files={p: f['text'] for p, f in base.items()})
+                web_meta = None
+                if research_res:
+                    web_meta = {
+                        'queries': list(research_res.get('queries') or []),
+                        'sources': list(research_res.get('sources') or []),
+                        'notice': research_res.get('notice') or '',
+                    }
+                    if research_res.get('context_block'):
+                        context['web_research'] = research_res['context_block']
                 if permission == READ_ONLY:
                     context['permission'] = permission
                 turns = list(self.job.get('turns', [])) if self.job else []
@@ -369,14 +393,34 @@ class WorkMode:
                     recent = self.recent_conversation(context, turns)
                     if recent:
                         context['conversation'] = recent
-                messages = self.messages(context)
+                try:
+                    messages = self.messages(context)
+                except self.problem as exc:
+                    if exc.status == 413 and 'web_research' in context:
+                        # Trim web_research to fit context limit instead of failing
+                        context['web_research'] = context['web_research'][:4000]
+                        messages = self.messages(context)
+                        context_truncated_web = True
+                    else:
+                        raise
+                else:
+                    context_truncated_web = False
                 if include_file_list:
                     room = self.max_input() - estimate_messages(messages)
                     if room > 100:
                         context['workspace_file_list'] = await asyncio.to_thread(self.file_list_context, min(3000, room - 100))
-                        messages = self.messages(context)
+                        try:
+                            messages = self.messages(context)
+                        except self.problem as exc:
+                            if exc.status == 413 and 'web_research' in context:
+                                context['web_research'] = context['web_research'][:4000]
+                                messages = self.messages(context)
+                                context_truncated_web = True
+                            else:
+                                raise
                 context_truncated = bool(
-                    any(any(c.get('text_omitted') for c in t.get('changes', [])) for t in context.get('conversation', []))
+                    context_truncated_web
+                    or any(any(c.get('text_omitted') for c in t.get('changes', [])) for t in context.get('conversation', []))
                     or context.get('workspace_file_list', {}).get('truncated')
                 )
                 self.ensure_capacity(len(models))
@@ -390,8 +434,11 @@ class WorkMode:
                                 models=list(models),
                                 auto_summary=auto_summary, summary_model=summary_model, auto_rounds=auto_rounds,
                                 auto_selected_files=auto_selected,
+                                web_research=web_meta,
                                 context_truncated=context_truncated)
-                self.job['discussion_context'] = dict(base=base, context=context)
+                # Keep fetched web page bodies in memory only (never persist to discussion_context on disk)
+                disk_context = {k: v for k, v in context.items() if k != 'web_research'}
+                self.job['discussion_context'] = dict(base=base, context=disk_context)
                 self.base, self.context = base, context
                 self.receipts[cid] = signature, jid
                 self.history.set_archived(tid, False)
@@ -865,6 +912,34 @@ class WorkMode:
             self.checkpoint()
             return job
 
+    async def _run_web_research(self, task: str, model: str, direct: set[str]) -> dict:
+        svc = self.service()
+        seat = self.local_seat(
+            dict(id='s0', owner='owner', label=model, model=model, room_id=None, calls=svc.calls),
+            model in direct, svc.providers,
+        )
+        search_store = getattr(svc, 'web_search', None)
+        prov, api_key = search_store.resolve_default() if search_store is not None else (None, '')
+        prefs = self._read_prefs()
+        redaction_rules = prefs.get('redaction') if isinstance(prefs.get('redaction'), dict) else None
+        active_http = getattr(svc, 'active_http', None)
+
+        def _plan_fn(plan_messages):
+            reply = seat.reply(plan_messages, 400)
+            return reply.text if reply is not None else ''
+
+        return await asyncio.get_running_loop().run_in_executor(
+            self.pool,
+            lambda: web_research.run_web_research_sync(
+                task, _plan_fn,
+                search_provider=prov,
+                search_api_key=api_key,
+                redaction_rules=redaction_rules,
+                active_http=active_http,
+                stop_event=self.stop,
+            ),
+        )
+
     async def _auto_select_files(self, task: str, pinned: list[str], model: str, direct: set[str], ws_files=None) -> list[str]:
         files_obj = ws_files or self.files
         remaining = 12 - len(pinned)
@@ -1182,7 +1257,7 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
 
     async def run(request):
         return await mode.start(await body(request, ('workspace_id', 'client_id', 'models', 'task', 'files'),
-                                           optional=('include_file_list', 'permission', 'auto_summary', 'summary_model', 'auto_rounds', 'auto_files')))
+                                           optional=('include_file_list', 'permission', 'auto_summary', 'summary_model', 'auto_rounds', 'auto_files', 'web_search')))
 
     async def job(request):
         return mode.current(request.match_info['id'])

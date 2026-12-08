@@ -36,14 +36,15 @@
           <div id="work-empty"><img src="/weaver.svg" alt="" width="42" height="42"><h2 id="work-empty-title">选择项目，开始工作</h2><p id="work-empty-hint">选择工作目录，和成员一起处理文件。</p><button type="button" id="work-get-started">选择工作目录</button></div>
           <section id="work-results" class="work-column" aria-labelledby="work-result-title" hidden>
             <h2 id="work-result-title" class="work-sr">对话记录</h2><div id="work-turns"></div>
-            <article aria-label="当前轮次"><p id="work-job-task" class="work-user" aria-label="用户消息"></p><div id="work-agents"></div><div id="work-discuss"></div><p id="work-progress" role="status"></p><div id="work-changes"></div><div class="work-actions"><button type="button" id="work-review" hidden>请成员互审</button><button id="work-apply" class="work-primary" type="button" hidden>写入所选改动</button></div><section id="work-deliverables" hidden></section></article>
+            <article aria-label="当前轮次"><p id="work-job-task" class="work-user" aria-label="用户消息"></p><details id="work-web-research" class="work-web-research" hidden></details><div id="work-agents"></div><div id="work-discuss"></div><p id="work-progress" role="status"></p><div id="work-changes"></div><div class="work-actions"><button type="button" id="work-review" hidden>请成员互审</button><button id="work-apply" class="work-primary" type="button" hidden>写入所选改动</button></div><section id="work-deliverables" hidden></section></article>
           </section>
         </div>
         <div class="work-compose-area work-column">
           <div class="work-feedback"><p id="work-message" role="status"></p><button id="work-refresh" type="button" hidden>重新载入工作区</button></div>
           <div class="work-project-bar"><span class="work-location">本机项目</span><button id="work-folder" type="button" popovertarget="work-project-menu">选择目录…</button></div>
           <form id="work-form"><label class="work-sr" for="work-task">工作消息</label><textarea id="work-task" rows="1" placeholder="描述任务，或继续追问…" aria-describedby="work-context-hint" required></textarea>
-            <div class="work-toolbar"><button type="button" id="work-attach" popovertarget="work-files-panel">＋ 参考文件</button><button type="button" id="work-approval" popovertarget="work-approval-panel">确认写入</button><span class="work-toolbar-spacer"></span><button type="button" id="work-members" popovertarget="work-members-panel">选择模型</button><button type="button" id="work-stop" aria-label="停止当前任务" title="停止当前任务" hidden>■</button><button id="work-run" type="submit" aria-label="发送工作消息" aria-keyshortcuts="Enter" title="发送工作消息" disabled>↑</button></div>
+            <div class="work-toolbar"><button type="button" id="work-attach" popovertarget="work-files-panel">＋ 参考文件</button><button type="button" id="work-approval" popovertarget="work-approval-panel">确认写入</button><button type="button" id="work-web-search" class="web-toggle-btn" aria-pressed="false" title="联网查资料">🌐 联网</button><span class="work-toolbar-spacer"></span><button type="button" id="work-members" popovertarget="work-members-panel">选择模型</button><button type="button" id="work-stop" aria-label="停止当前任务" title="停止当前任务" hidden>■</button><button id="work-run" type="submit" aria-label="发送工作消息" aria-keyshortcuts="Enter" title="发送工作消息" disabled>↑</button></div>
+            <p id="work-web-hint" class="hint web-search-hint" hidden>本次会把搜索词发送给你设置的搜索服务</p>
           </form>
           <p id="work-context-hint">Enter 发送 · Shift + Enter 换行</p>
           <section popover id="work-project-menu" class="work-popover" aria-labelledby="work-project-menu-title"><h2 id="work-project-menu-title">切换项目</h2><div id="work-project-options"></div><button id="work-browse" type="button">＋ 添加本机目录</button><button id="work-default-project" type="button" hidden>设为默认项目</button></section>
@@ -65,7 +66,7 @@
       <div class="column"><ol id="timeline" aria-label="对话消息" aria-live="polite" aria-relevant="additions"></ol><div id="reply-wait" class="waiting" role="status" hidden><span id="thinker"></span><i></i><i></i><i></i></div></div>
     </div>
     <footer class="column"><button id="retry-reply" type="button" hidden>重试失败的回复</button><p id="notice" role="status" hidden></p><p id="archived-state" hidden>已归档 · 可查看和导出此对话</p>
-      <form id="composer"><div id="mention-list" role="listbox" aria-label="提及成员" hidden></div><span id="mention-status" role="status"></span><textarea id="message" aria-autocomplete="list" aria-controls="mention-list" aria-haspopup="listbox" aria-label="消息" placeholder="输入主题或消息…" rows="2" required></textarea><div id="emoji-palette" role="group" aria-label="常用表情" hidden></div><div class="actions"><details id="group-tools" hidden><summary>群聊工具</summary><div id="tools-popup"><div class="tool-row" id="mention-members" aria-label="提及成员"></div><div class="tool-row"><button type="button" id="intent-open">智能识别发言安排</button></div><div id="discussion-commands"></div></div></details><button id="emoji-toggle" type="button" aria-controls="emoji-palette" aria-expanded="false" aria-label="常用表情">☺</button><span class="hint" id="shortcut-hint">Enter 发送 · Shift + Enter 换行</span><button id="send" type="submit" aria-label="发送" title="发送" disabled>↑</button></div></form>
+      <form id="composer"><div id="mention-list" role="listbox" aria-label="提及成员" hidden></div><span id="mention-status" role="status"></span><textarea id="message" aria-autocomplete="list" aria-controls="mention-list" aria-haspopup="listbox" aria-label="消息" placeholder="输入主题或消息…" rows="2" required></textarea><div id="emoji-palette" role="group" aria-label="常用表情" hidden></div><div class="actions"><details id="group-tools" hidden><summary>群聊工具</summary><div id="tools-popup"><div class="tool-row" id="mention-members" aria-label="提及成员"></div><div class="tool-row"><button type="button" id="intent-open">智能识别发言安排</button></div><div id="discussion-commands"></div></div></details><button id="emoji-toggle" type="button" aria-controls="emoji-palette" aria-expanded="false" aria-label="常用表情">☺</button><button id="chat-web-search" type="button" class="web-toggle-btn" aria-pressed="false" title="联网查资料">🌐 联网</button><span class="hint" id="shortcut-hint">Enter 发送 · Shift + Enter 换行</span><button id="send" type="submit" aria-label="发送" title="发送" disabled>↑</button></div><p id="chat-web-hint" class="hint web-search-hint" hidden>本次会把搜索词发送给你设置的搜索服务</p></form>
     </footer>
   </main>
   <dialog id="intent-dialog" aria-labelledby="intent-title">
@@ -88,6 +89,7 @@
       <section class="settings-group" aria-label="应用"><h3>应用</h3>
         <button data-category="chat" data-keywords="消息 字号 快捷键" aria-controls="settings-chat">聊天</button>
         <button data-category="work" data-keywords="工作 上下文 忽略 目录 文件树" aria-controls="settings-work">工作</button>
+        <button data-category="web" data-keywords="联网 搜索 天气 Brave Tavily SearXNG" aria-controls="settings-web">联网</button>
         <button data-category="appearance" data-keywords="主题 色彩 不透明度" aria-controls="settings-appearance">外观</button>
       </section>
       <section class="settings-group" aria-label="模型与成员"><h3>模型与成员</h3>
@@ -260,6 +262,21 @@
       <label class="setting">每次任务的上下文上限<select id="work-context-tokens"><option value="16000">16k</option><option value="32000">32k</option><option value="64000" selected>64k（默认）</option><option value="128000">128k</option></select></label>
       <label class="setting-block">文件树默认跳过的目录（每行一个）<textarea id="work-skip-dirs" rows="5" spellcheck="false"></textarea></label>
       <p class="hint">修改后重新展开目录或刷新目录即可生效。</p>
+    </section>
+    <section id="settings-web" data-page hidden>
+      <h3>联网搜索服务</h3>
+      <p class="hint">织雀不会让模型直接调用工具或访问任意网址；仅在打开「🌐 联网」开关时，由织雀预先查询资料并作为数据提供给成员。</p>
+      <div class="web-builtin-card"><strong>天气查询（内置 · Open-Meteo）</strong><small class="hint">无需密钥，自动支持地名查询、近 92 天及未来预报与历史天气。</small></div>
+      <div id="web-search-list"></div>
+      <form id="web-search-form" autocomplete="off">
+        <h4>添加网页搜索服务</h4>
+        <label>名称<input id="web-search-name" placeholder="例如：Brave 搜索" required></label>
+        <label>类型<select id="web-search-kind"><option value="brave">Brave Search API</option><option value="tavily">Tavily</option><option value="searxng">自建 SearXNG</option></select></label>
+        <label id="web-search-url-wrap" hidden>服务地址（HTTPS）<input id="web-search-url" type="url" placeholder="https://search.example.com"></label>
+        <label>API 密钥<input id="web-search-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="输入搜索服务密钥"></label>
+        <div class="settings-buttons"><button type="submit" class="filled">保存搜索服务</button></div>
+      </form>
+      <p id="web-search-status" class="hint" role="status"></p>
     </section>
     <section id="settings-appearance" data-page hidden><h3>外观</h3><label class="setting"><span>界面语言</span><select id="ui-language"><option value="zh-CN">简体中文</option><option value="en">English</option></select></label><label class="setting"><span>界面大小</span><select id="ui-scale"><option value="80">80%</option><option value="90">90%</option><option value="100" selected>100%</option><option value="110">110%</option><option value="125">125%</option><option value="150">150%</option></select></label><label class="setting">界面不透明度 <input id="opacity" type="range" min="40" max="100" step="1"><output id="opacity-value" for="opacity"></output></label><div id="theme-panel"></div><div id="avatar-style-section" class="appearance-group"><h4>成员头像</h4><label class="setting"><span>头像风格</span><select id="avatar-style"><option value="ai-girls">AI 娘（社区形象）</option><option value="minimal">简约图形</option></select></label><div id="avatar-preview-strip" class="avatar-preview-strip"></div><button id="avatar-credits-btn" type="button">形象来源与授权</button></div></section>
     <section id="settings-privacy" data-page hidden>

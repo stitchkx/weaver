@@ -459,6 +459,71 @@ $('work-skip-dirs')?.addEventListener('change', () => {
   preferences.workSkipDirs = $('work-skip-dirs').value.split(/[\r\n,]+/).map(s => s.trim()).filter(s => s && !s.includes('/') && !s.includes('\\'));
   changed();
 });
+const chatWebEnabled = new Map();
+function chatWebKey() { return selected || 'new'; }
+function isChatWebOn() { return chatWebEnabled.get(chatWebKey()) === true; }
+function syncChatWebToggle() {
+  const btn = $('chat-web-search');
+  const hint = $('chat-web-hint');
+  const on = isChatWebOn();
+  if (btn) btn.setAttribute('aria-pressed', String(on));
+  if (hint) hint.hidden = !on;
+}
+$('chat-web-search')?.addEventListener('click', () => {
+  chatWebEnabled.set(chatWebKey(), !isChatWebOn());
+  syncChatWebToggle();
+});
+async function loadWebSearchSettings() {
+  const listEl = $('web-search-list');
+  if (!listEl) return;
+  try {
+    const data = await json('/api/web-search');
+    listEl.replaceChildren(...(data.providers || []).map(p => {
+      const row = element('div', undefined, 'web-search-row');
+      const left = element('div');
+      left.append(element('strong', p.name), element('small', ` · ${p.kind}${p.key_hint ? ` · ${p.key_hint}` : ''}${p.base_url ? ` · ${p.base_url}` : ''}`, 'hint'));
+      const right = element('div', undefined, 'settings-buttons');
+      if (data.default_id === p.id) {
+        right.append(element('span', '默认', 'supplier-billing'));
+      } else {
+        const defBtn = element('button', '设为默认');
+        defBtn.type = 'button';
+        defBtn.onclick = async () => { await json('/api/web-search/default', {default_id: p.id}, 'PUT'); await loadWebSearchSettings(); };
+        right.append(defBtn);
+      }
+      const delBtn = element('button', '删除');
+      delBtn.type = 'button';
+      delBtn.onclick = async () => { await request(`/api/web-search/${encodeURIComponent(p.id)}`, {}, 'DELETE'); await loadWebSearchSettings(); };
+      right.append(delBtn);
+      row.append(left, right);
+      return row;
+    }));
+  } catch (err) {
+    if ($('web-search-status')) $('web-search-status').textContent = err.message;
+  }
+}
+$('web-search-kind')?.addEventListener('change', () => {
+  const isSearx = $('web-search-kind').value === 'searxng';
+  if ($('web-search-url-wrap')) $('web-search-url-wrap').hidden = !isSearx;
+});
+$('web-search-form')?.addEventListener('submit', async ev => {
+  ev.preventDefault();
+  const statusEl = $('web-search-status');
+  try {
+    await json('/api/web-search', {
+      name: $('web-search-name').value.trim(),
+      kind: $('web-search-kind').value,
+      base_url: $('web-search-url').value.trim(),
+      api_key: $('web-search-key').value,
+    }, 'POST');
+    $('web-search-form').reset();
+    if ($('web-search-url-wrap')) $('web-search-url-wrap').hidden = true;
+    if (statusEl) statusEl.textContent = '已保存搜索服务。';
+    await loadWebSearchSettings();
+  } catch (err) {
+    if (statusEl) statusEl.textContent = err.message;
+  }
+});
 $('chat-lead-writer')?.addEventListener('change', () => {
   preferences.chatLeadWriter = $('chat-lead-writer').checked;
   changed();
@@ -817,7 +882,7 @@ async function openSettings(category = 'providers', browse = false) {
   drawer(false);
   try {
     if (!prefsReady) loadPreferences(await json('/api/preferences'));
-    appearance(); fillLimits(savedLimits()); seatFields(); prefsDialog.showModal(); showCategory(category);
+    appearance(); fillLimits(savedLimits()); seatFields(); void loadWebSearchSettings(); prefsDialog.showModal(); showCategory(category);
     window.roundtableLibrary.openSettings(browse);
     if (ready) restartRecovery({immediate: needsCatalogFetch()});
   } catch (error) { notice(text('app.prefs.openFailed', {error:error.message})); }
@@ -1163,6 +1228,7 @@ function render() {
   $('archived-state').hidden = !room?.archived;
 
   $('composer').hidden = !!room?.archived;
+  syncChatWebToggle();
   $('send').disabled = !ready || sending || (selected ? !room : !routesReady()) || !input.value.trim();
   const allMessages = room?.messages || [];
   const rawMessages = room?.mode === 'chat' ? allMessages.filter(m => !(m.kind === 'system' && m.tag === 'topic')) : allMessages;
@@ -1350,6 +1416,7 @@ $('composer').onsubmit = async event => {
         pendingPost = {id:selected, draft, key:savedId || crypto.randomUUID().replaceAll('-', '')};
       }
       payload.client_id = pendingPost.key;
+      if (isChatWebOn()) payload.web_search = true;
       draftDeadline ??= performance.now() + 1500;
       // Only bound the wait. Late saves and the eventual clear must stay in order.
       if (await waitForDraftWrite(saveChatDraft(chatDraftKey(), draft, payload.client_id), draftDeadline)) {

@@ -48,6 +48,7 @@ class ChatRoom(Room):
         self._lead_summary_tried = set()
         self._lead_summary_fallback_from = ''
         self._lead_summary_done = False
+        self._web_context = ''
         self.discussion_participants = []
         self.discussion_round = 1
         self._round_all_pass = True
@@ -109,6 +110,7 @@ class ChatRoom(Room):
         self._lead_summary_tried.clear()
         self._lead_summary_fallback_from = ''
         self._lead_summary_done = False
+        self._web_context = ''
         self.question_index = len(self.messages) - 1
         self.completed = 0
         self.discussion_round = 1
@@ -295,6 +297,8 @@ class ChatRoom(Room):
         pins = self.pinned | {m.id for m in self.messages[self.question_index:]
                               if m.kind in ('human', 'ai') and m.tag != 'summary'}
         prompt = self._chat_prompt(seat)
+        if self._web_context:
+            prompt = f'{prompt}\n\n{self._web_context}'
         if self.summary:
             covered = {m.id for m in sources[:self.summary_through]}
             history = [m for m in self.messages if m.id in pins or m is self.summary

@@ -315,6 +315,46 @@
   const pathKey = path => path.toLowerCase();
   const pendingChangeSelector = '#work-changes [data-pending-write], #work-turns [data-prior-write]';
   let projects = [], composing = false;
+  const workWebEnabled = new Map();
+  function workWebKey() { return threadId(job) || workspace?.project_id || 'default'; }
+  function isWorkWebOn() { return workWebEnabled.get(workWebKey()) === true; }
+  function syncWorkWebToggle() {
+    const btn = $('work-web-search');
+    const hint = $('work-web-hint');
+    const on = isWorkWebOn();
+    if (btn) btn.setAttribute('aria-pressed', String(on));
+    if (hint) hint.hidden = !on;
+  }
+  $('work-web-search')?.addEventListener('click', () => {
+    workWebEnabled.set(workWebKey(), !isWorkWebOn());
+    syncWorkWebToggle();
+  });
+  function showWebResearch(record) {
+    const box = $('work-web-research');
+    if (!box) return;
+    const wr = record?.web_research;
+    if (!wr || (!wr.queries?.length && !wr.sources?.length && !wr.notice)) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    const qCnt = (wr.queries || []).length;
+    const sCnt = (wr.sources || []).length;
+    const label = qCnt || sCnt
+      ? `已联网查询：搜索词 ×${qCnt}、网页 ×${sCnt}${wr.notice ? `（${wr.notice}）` : ''}`
+      : wr.notice;
+    const list = element('ul');
+    for (const q of wr.queries || []) list.append(element('li', `搜索词：${q}`));
+    for (const s of wr.sources || []) {
+      const li = element('li');
+      const a = element('a', s.title || s.url);
+      a.href = s.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      li.append(a);
+      list.append(li);
+    }
+    box.replaceChildren(element('summary', label), list);
+    box.hidden = false;
+  }
   const collapsedProjects = new Set();
   const modeSwitch = document.querySelector('.weaver-modes');
   const chatHeader = modeSwitch.parentElement;
@@ -1308,6 +1348,8 @@
       const progress = [phaseLabel(job.phase),statusLabel(job.status)];
       if (autoNote) progress.push(autoNote);
       if (job.restored) progress.unshift(uiText('已恢复对话'));
+      showWebResearch(job);
+      syncWorkWebToggle();
       if (job.persisted === false) progress.push(uiText('仅本次可用'));
       if (job.context_truncated) progress.push(uiText('参考资料已截断'));
       $('work-progress').textContent = progress.join(' · ');
@@ -1317,6 +1359,8 @@
       }
       if (changed || localize || prior?.status !== job.status || JSON.stringify(prior?.changes) !== JSON.stringify(job.changes)) changesView();
     } else {
+      showWebResearch(null);
+      syncWorkWebToggle();
       for (const id of ['work-turns','work-agents','work-changes']) $(id).replaceChildren();
       $('work-progress').textContent = ''; $('work-job-task').textContent = '';
     }
@@ -1554,6 +1598,7 @@
       const body = {workspace_id:workspace.id,task:draft.trim(),models,files:[...files],
                     include_file_list:false,permission,auto_summary:autoSummary,auto_rounds:autoRounds,
                     auto_files:autoFiles,
+                    web_search:isWorkWebOn(),
                     ...(summaryModel ? {summary_model:summaryModel} : {})};
       const signature = JSON.stringify(body);
       if (lastSubmission?.signature !== signature) lastSubmission = {signature,id:crypto.randomUUID()};

@@ -1,0 +1,139 @@
+"""Browser regression for Round 3 Req 2: web research toggle, mocked weather lookup, and UI query record."""
+import asyncio
+import json
+import socket
+import sys
+import tempfile
+from pathlib import Path
+from unittest.mock import patch
+
+from aiohttp import web
+from playwright.async_api import async_playwright, expect
+
+from browser_helper import launch_chromium
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from server.local import create_app
+from server.work_files import WorkspaceFiles
+
+
+async def main():
+    def fake_fetch(url, **_kw):
+        if 'geocoding-api.open-meteo.com' in url:
+            return {
+                'url': url, 'status': 200, 'content_type': 'application/json',
+                'raw_text': json.dumps({'results': [{'name': '北京', 'latitude': 39.904, 'longitude': 116.407}]}),
+                'text': '', 'truncated': False, 'fetched_at': '2026-12-08T00:00:00+00:00',
+            }
+        return {
+            'url': url, 'status': 200, 'content_type': 'application/json',
+            'raw_text': json.dumps({'daily': {
+                'time': ['2026-12-05', '2026-12-06', '2026-12-07', '2026-12-08'],
+                'weather_code': [0, 1, 2, 0],
+                'temperature_2m_min': [-4.0, -3.5, -5.0, -4.2],
+                'temperature_2m_max': [5.0, 6.2, 4.1, 5.5],
+                'precipitation_sum': [0.0, 0.0, 0.2, 0.0],
+            }}),
+            'text': '', 'truncated': False, 'fetched_at': '2026-12-08T00:00:00+00:00',
+        }
+
+    async def fake_models(_req):
+        return web.json_response({'data': [{'id': 'deepseek/deepseek-chat'}]})
+
+    async def fake_chat(req):
+        body = await req.json()
+        sys_msg = body['messages'][0]['content']
+        user_msg = body['messages'][-1]['content']
+        if 'web and weather lookup queries' in sys_msg:
+            return web.json_response({
+                'choices': [{'message': {'content': json.dumps({
+                    'weather': [{'place': '北京', 'start': '2026-12-05', 'end': '2026-12-08'}],
+                    'queries': [],
+                })}}],
+                'usage': {'prompt_tokens': 10, 'completion_tokens': 10},
+            })
+        if '"files": [' in user_msg:
+            return web.json_response({
+                'choices': [{'message': {'content': json.dumps({'paths': []})}}],
+                'usage': {'prompt_tokens': 10, 'completion_tokens': 5},
+            })
+        assert '2026-12-05' in user_msg and '6.2' in user_msg, f'weather data missing in prompt: {user_msg[:400]}'
+        return web.json_response({
+            'choices': [{'message': {'content': json.dumps({
+                'summary': '已根据北京 12 月 5–8 日天气（最高 6.2°C）生成 Excel 表格。',
+                'changes': [{'path': 'beijing-weather.xlsx', 'text': 'Date,Low,High\n2026-12-05,-4.0,5.0\n2026-12-06,-3.5,6.2\n'}],
+            })}}],
+            'usage': {'prompt_tokens': 25, 'completion_tokens': 20},
+        })
+
+    gw_app = web.Application()
+    gw_app.router.add_get('/v1/models', fake_models)
+    gw_app.router.add_post('/v1/chat/completions', fake_chat)
+    gw_runner = web.AppRunner(gw_app)
+    await gw_runner.setup()
+    gw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    gw_sock.bind(('127.0.0.1', 0))
+    gw_sock.listen(16)
+    gw_port = gw_sock.getsockname()[1]
+    await web.SockSite(gw_runner, gw_sock).start()
+
+    with tempfile.TemporaryDirectory() as tmp, \
+            patch('server.local.GATEWAY', ('127.0.0.1', gw_port)), \
+            patch('server.web_research.safe_fetch', side_effect=fake_fetch):
+        ws_dir = Path(tmp) / 'ws'
+        ws_dir.mkdir()
+        (ws_dir / 'readme.txt').write_text('weather workspace\n', encoding='utf-8')
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(('127.0.0.1', 0))
+        sock.listen(16)
+        port = sock.getsockname()[1]
+        authority = f'127.0.0.1:{port}'
+        app = create_app(authority, 'fixture', Path(tmp) / 'data', startup_workspace=WorkspaceFiles(ws_dir))
+        runner = web.AppRunner(app)
+        await runner.setup()
+        await web.SockSite(runner, sock).start()
+        try:
+            async with async_playwright() as pw:
+                browser = await launch_chromium(pw)
+                page = await browser.new_page(viewport={'width': 1280, 'height': 860})
+                await page.goto(f'http://{authority}/#token=fixture')
+                await page.locator('#connection.online').wait_for(timeout=10000)
+
+                await page.get_by_role('button', name='工作', exact=True).click()
+                trust_btn = page.locator('#work-trust-confirm')
+                await trust_btn.wait_for(state='visible', timeout=5000)
+                await trust_btn.click()
+                await expect(page.locator('#work-trust-dialog')).not_to_be_visible()
+
+                # Select a model
+                await page.locator('#work-members').click()
+                cb = page.locator('#work-routes input[type="checkbox"]').first
+                if not await cb.is_checked():
+                    await cb.check()
+                await page.keyboard.press('Escape')
+
+                # Turn on 🌐 联网 toggle -> hint appears
+                web_btn = page.locator('#work-web-search')
+                await expect(web_btn).to_have_attribute('aria-pressed', 'false')
+                await web_btn.click()
+                await expect(web_btn).to_have_attribute('aria-pressed', 'true')
+                await expect(page.locator('#work-web-hint')).to_be_visible()
+
+                # Send weather Excel request
+                await page.locator('#work-task').fill('北京 12 月 5–8 日天气做成 Excel')
+                await page.locator('#work-run').click()
+
+                # Verify research banner and member proposal containing weather data
+                await expect(page.locator('#work-web-research')).to_be_visible(timeout=10000)
+                await expect(page.locator('#work-web-research')).to_contain_text('已联网查询：搜索词 ×1、网页 ×1')
+                await expect(page.locator('#work-agents')).to_contain_text('6.2°C', timeout=10000)
+
+                await browser.close()
+            print('PASS: web research toggle, mocked Open-Meteo weather lookup, proposal data, and query record UI')
+        finally:
+            await runner.cleanup()
+            await gw_runner.cleanup()
+
+
+if __name__ == '__main__':
+    asyncio.run(main())
