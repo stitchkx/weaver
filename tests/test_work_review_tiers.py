@@ -218,6 +218,153 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
                 await client2.close()
                 await gw_runner.cleanup()
 
+    async def test_f1_multi_member_auto_write_rules(self):
+        state = {'mode': 'proposal_only', 'synth_started': asyncio.Event(), 'release_synth': asyncio.Event()}
+        models = ['deepseek/deepseek-chat', 'google/gemini-2.5-pro', 'qwen-cn/qwen-max']
+
+        async def fake_models(_request):
+            return web.json_response({'data': [{'id': m} for m in models]})
+
+        async def fake_chat(request):
+            body = await request.json()
+            model = body['model']
+            sys_msg = body['messages'][0]['content']
+            is_synth = 'Write ONE self-contained team conclusion' in sys_msg
+            if is_synth:
+                state['synth_started'].set()
+                if state['mode'] == 'cancel_before_synth':
+                    await asyncio.wait_for(state['release_synth'].wait(), timeout=10)
+                payload = {
+                    'summary': '团队汇总结论',
+                    'changes': [{'path': 'target.txt', 'text': 'synthesis-version'}],
+                }
+            elif state['mode'] == 'single_question':
+                payload = {
+                    'summary': '需要确认',
+                    'question': '请问要覆盖吗？',
+                    'changes': [{'path': 'target.txt', 'text': 'should-not-write'}],
+                }
+            else:
+                payload = {
+                    'summary': f'proposal by {model}',
+                    'changes': [{'path': 'target.txt', 'text': f'proposal-{model}'}],
+                }
+            return web.json_response({
+                'choices': [{'message': {'content': json.dumps(payload, ensure_ascii=False)}}],
+                'usage': {'prompt_tokens': 10, 'completion_tokens': 10},
+            })
+
+        gw_app = web.Application()
+        gw_app.router.add_get('/v1/models', fake_models)
+        gw_app.router.add_post('/v1/chat/completions', fake_chat)
+        gw_runner = web.AppRunner(gw_app)
+        await gw_runner.setup()
+        gw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        gw_sock.bind(('127.0.0.1', 0))
+        gw_sock.listen(16)
+        gw_port = gw_sock.getsockname()[1]
+        await web.SockSite(gw_runner, gw_sock).start()
+
+        with tempfile.TemporaryDirectory() as tmp, patch('server.local.GATEWAY', ('127.0.0.1', gw_port)):
+            root = Path(tmp)
+            proj = root / 'proj'
+            proj.mkdir()
+            target = proj / 'target.txt'
+            target.write_text('original-bytes', encoding='utf-8')
+
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(('127.0.0.1', 0))
+            sock.listen(16)
+            port = sock.getsockname()[1]
+            sock.close()
+            authority = f'127.0.0.1:{port}'
+            app = create_app(authority, 'tok-f1', root / 'data', startup_workspace=WorkspaceFiles(proj))
+            client = TestClient(TestServer(app, host='127.0.0.1', port=port))
+            await client.start_server()
+            try:
+                hdr = {'Origin': f'http://{authority}'}
+                await client.post('/api/session', json={'token': 'tok-f1'}, headers=hdr)
+                wid = (await (await client.get('/api/work/status')).json())['workspace']['id']
+
+                async def wait_done(jid):
+                    for _ in range(100):
+                        j = await (await client.get(f'/api/work/jobs/{jid}')).json()
+                        if j['status'] not in ('running', 'cancelling'):
+                            return j
+                        await asyncio.sleep(0.05)
+                    raise AssertionError('job timed out')
+
+                # 1. 3 members, auto_all, auto_summary=False: file untouched, decision waits for user
+                state['mode'] = 'proposal_only'
+                r1 = await client.post('/api/work/run', json={
+                    'workspace_id': wid, 'client_id': uuid.uuid4().hex,
+                    'models': models, 'task': 't1', 'files': ['target.txt'],
+                    'permission': 'auto_all', 'auto_summary': False,
+                }, headers=hdr)
+                j1 = await wait_done((await r1.json())['id'])
+                self.assertEqual(target.read_text(encoding='utf-8'), 'original-bytes')
+                self.assertIsNotNone(j1.get('decision'))
+                self.assertFalse(any(c.get('applied') for c in j1['changes']))
+
+                # 2. 3 members, auto_all, auto_summary=True: ONLY synthesis change is written
+                await client.post('/api/work/new', json={'workspace_id': wid}, headers=hdr)
+                r2 = await client.post('/api/work/run', json={
+                    'workspace_id': wid, 'client_id': uuid.uuid4().hex,
+                    'models': models, 'task': 't2', 'files': ['target.txt'],
+                    'permission': 'auto_all', 'auto_summary': True, 'auto_rounds': 0,
+                }, headers=hdr)
+                j2 = await wait_done((await r2.json())['id'])
+                self.assertEqual(target.read_text(encoding='utf-8'), 'synthesis-version')
+                applied = [c for c in j2['changes'] if c.get('applied')]
+                self.assertEqual(len(applied), 1)
+                self.assertEqual(applied[0]['phase'], 'synthesis')
+
+                # 3. 1 member, auto_all, member asks a question: NOT written
+                target.write_text('original-bytes', encoding='utf-8')
+                await client.post('/api/work/new', json={'workspace_id': wid}, headers=hdr)
+                state['mode'] = 'single_question'
+                r3 = await client.post('/api/work/run', json={
+                    'workspace_id': wid, 'client_id': uuid.uuid4().hex,
+                    'models': [models[0]], 'task': 't3', 'files': ['target.txt'],
+                    'permission': 'auto_all',
+                }, headers=hdr)
+                j3 = await wait_done((await r3.json())['id'])
+                self.assertEqual(target.read_text(encoding='utf-8'), 'original-bytes')
+                self.assertIsNotNone(j3.get('decision'))
+
+                # 4. 1 member, auto_all, normal completion: written
+                await client.post('/api/work/new', json={'workspace_id': wid}, headers=hdr)
+                state['mode'] = 'proposal_only'
+                r4 = await client.post('/api/work/run', json={
+                    'workspace_id': wid, 'client_id': uuid.uuid4().hex,
+                    'models': [models[0]], 'task': 't4', 'files': ['target.txt'],
+                    'permission': 'auto_all',
+                }, headers=hdr)
+                await wait_done((await r4.json())['id'])
+                self.assertEqual(target.read_text(encoding='utf-8'), f'proposal-{models[0]}')
+
+                # 5. 3 members, auto_all, auto_summary=True, stopped during synthesis: NOT written
+                target.write_text('original-bytes', encoding='utf-8')
+                await client.post('/api/work/new', json={'workspace_id': wid}, headers=hdr)
+                state['mode'] = 'cancel_before_synth'
+                state['synth_started'].clear()
+                state['release_synth'].clear()
+                r5 = await client.post('/api/work/run', json={
+                    'workspace_id': wid, 'client_id': uuid.uuid4().hex,
+                    'models': models, 'task': 't5', 'files': ['target.txt'],
+                    'permission': 'auto_all', 'auto_summary': True, 'auto_rounds': 0,
+                }, headers=hdr)
+                jid5 = (await r5.json())['id']
+                await asyncio.wait_for(state['synth_started'].wait(), timeout=10)
+                await client.post(f'/api/work/jobs/{jid5}/cancel', json={}, headers=hdr)
+                state['release_synth'].set()
+                j5 = await wait_done(jid5)
+                self.assertEqual(j5['status'], 'cancelled')
+                self.assertEqual(target.read_text(encoding='utf-8'), 'original-bytes')
+            finally:
+                await client.close()
+                await gw_runner.cleanup()
+
 
 if __name__ == '__main__':
     unittest.main()

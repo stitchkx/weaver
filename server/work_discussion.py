@@ -108,10 +108,10 @@ def after_pass(mode, rows):
                 launch_next(mode)
             else:
                 prompt_user(job, good)
-                mode.auto_apply_changes(job)
         elif any(row.get('question') for row in good):
             prompt_user(job, good, 'clarify')
-        elif good:
+        elif (phase == 'proposal' and len(good) == 1 and len(rows) == 1
+              and len(job.get('models') or []) == 1):
             mode.auto_apply_changes(job)
     elif phase == 'discussion':
         if len(good) != len(rows) or any(r.get('question') for r in good):

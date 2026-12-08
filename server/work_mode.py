@@ -321,6 +321,7 @@ class WorkMode:
                           for i, model in enumerate(models, 1)]
             self.job = dict(id=jid, thread_id=tid, turns=turns, workspace_id=self.workspace['id'], task=task, status='running',
                             phase='proposal', reviewed=False, calls=[], changes=[], permission=permission,
+                            models=list(models),
                             auto_summary=auto_summary, summary_model=summary_model, auto_rounds=auto_rounds,
                             auto_selected_files=auto_selected)
             self.job['discussion_context'] = dict(base=base, context=context)
@@ -829,14 +830,22 @@ class WorkMode:
         perm = job.get('permission')
         if perm not in (AUTO_NEW, AUTO_ALL):
             return
-        auto_summary = bool(job.get('auto_summary')) and len(work_discussion.successful_models(job)) >= 2
+        if job.get('decision') is not None:
+            return
+        job_models = job.get('models') or []
+        single_member_task = (
+            len(job_models) == 1
+            and job.get('phase') == 'proposal'
+            and not any(c.get('question') for c in job.get('calls', []))
+            and all(c.get('status') == 'completed' for c in job.get('calls', []) if c.get('phase') == 'proposal')
+        )
         changed = False
         for change in job.get('changes', []):
             if job.get('status') == 'cancelled':
                 break
-            if change.get('applied') or change.get('conflict'):
+            if change.get('applied') or (change.get('phase') != 'synthesis' and change.get('conflict')):
                 continue
-            if auto_summary and change.get('phase') != 'synthesis':
+            if change.get('phase') != 'synthesis' and not single_member_task:
                 continue
             if perm == AUTO_NEW and change.get('original') is not None:
                 continue
