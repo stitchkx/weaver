@@ -73,7 +73,9 @@ ASSETS = {'/': ('index.html', 'text/html'), '/index.html': ('index.html', 'text/
           '/codex-preview.mjs': ('codex-preview.mjs', 'text/javascript'),
           '/providers.css': ('providers.css', 'text/css'),
           '/smol-toml.mjs': ('smol-toml.mjs', 'text/javascript'),
-          '/providers.js': ('providers.js', 'text/javascript'), '/themes.js': ('themes.js', 'text/javascript'), '/ai-avatars.js': ('ai-avatars.js', 'text/javascript'), '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
+          '/providers.js': ('providers.js', 'text/javascript'), '/themes.js': ('themes.js', 'text/javascript'), '/ai-avatars.js': ('ai-avatars.js', 'text/javascript'),
+          '/model-picker.js': ('model-picker.js', 'text/javascript'), '/model-picker.css': ('model-picker.css', 'text/css'),
+          '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
 RANGES = {'room_tokens': (1, MAX_ROOM), 'reply_tokens': (1, 8192),
           'context_tokens': (1, 65536), 'max_rounds': (1, 100)}
 FIELDS = set(RANGES) | {'topic', 'models', 'converge_at', 'blind'}

@@ -1184,6 +1184,24 @@
       $('work-routes').querySelector('input:not(:disabled),button')?.focus();
     }
   });
+  $('work-model-picker-btn')?.addEventListener('click', () => {
+    if (!window.weaverModelPicker) return;
+    window.weaverModelPicker.open({
+      anchor: $('work-model-picker-btn'),
+      routes,
+      selectedSet: participants,
+      multi: true,
+      error: catalogUnavailable ? uiText('模型列表暂时无法加载。') : '',
+      onRetry: () => action(sync),
+      onSelect: (_all, toggled) => {
+        if (!toggled) return;
+        const on = !participants.has(toggled);
+        if (on && participants.size >= 3) return;
+        toggleSet(participants, toggled, on);
+        showRoutes();
+      },
+    });
+  });
   $('work-auto-summary')?.addEventListener('change',event => {
     saveWorkAutoPrefs({workAutoSummary: event.target.checked});
     syncAutoSummaryControls();

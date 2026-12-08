@@ -154,7 +154,23 @@
           finally { item.saving = false; if (selected === rid) { syncControls(graphSeats()); void refresh(); } }
         });
         item.save = save; field.onchange = () => { feedback.textContent = ''; syncControls(graphSeats()); };
-        const line = node('div', undefined,'route-switch'); line.append(node('span',`席位 ${id}`),field,save,feedback); switcher.append(line);
+        const trigger = node('button', undefined, 'mp-trigger');
+        trigger.type = 'button';
+        trigger.onclick = () => {
+          if (!window.weaverModelPicker) return;
+          window.weaverModelPicker.open({
+            anchor: trigger,
+            routes: [...new Set([field.value, ...models])].filter(Boolean),
+            selected: field.value,
+            onSelect: next => {
+              field.value = next;
+              field.onchange();
+            },
+          });
+        };
+        item.trigger = trigger;
+        const line = node('div', undefined,'route-switch'); line.append(node('span',`席位 ${id}`),trigger,field,save,feedback); switcher.append(line);
+        field.className = 'mp-sr-select';
       }
     }
     for (const seat of seats) {
@@ -166,6 +182,7 @@
         item.field.replaceChildren(...options.map(([v,text]) => new Option(text,v)));
         item.field.value = keep; item.options = signature; item.previous = seat.model;
       }
+      if (item.trigger) item.trigger.textContent = routeLabel(item.field.value);
       item.save.setAttribute('aria-disabled',String(!!room.thinking || sending || item.saving || item.field.value === seat.model));
     }
   }

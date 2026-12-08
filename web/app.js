@@ -352,32 +352,149 @@ function fillRouteOptions(field, model) {
   for (const route of models) field.append(new Option(routeLabel(route), route));
   field.value = model;
 }
+function swapSeats(fromIdx, toIdx) {
+  if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= defaults.length || toIdx >= defaults.length) return;
+  const seats = preferences.seats ||= {};
+  const snapshot = defaults.map((_, i) => ({...profile(i)}));
+  const [moved] = snapshot.splice(fromIdx, 1);
+  snapshot.splice(toIdx, 0, moved);
+  snapshot.forEach((entry, i) => {
+    seats[`s${i + 1}`] = {
+      emoji: entry.emoji,
+      name: entry.name,
+      model: entry.model,
+      ...(entry.image ? {image: entry.image} : {}),
+    };
+  });
+  changed();
+  void savePreferences();
+  rendered = []; timeline.replaceChildren();
+  seatFields();
+  render();
+  if (ready) restartRecovery();
+}
 function seatFields() {
+  let dragFrom = -1;
   $('seat-list').replaceChildren(...defaults.map((_, index) => {
     const row = element('div', undefined, 'seat');
+    row.draggable = true;
+    row.dataset.seatIndex = String(index);
+    row.ondragstart = ev => {
+      dragFrom = index;
+      row.classList.add('is-dragging');
+      ev.dataTransfer?.setData('text/plain', String(index));
+    };
+    row.ondragend = () => { dragFrom = -1; row.classList.remove('is-dragging'); };
+    row.ondragover = ev => { ev.preventDefault(); row.classList.add('is-drag-over'); };
+    row.ondragleave = () => row.classList.remove('is-drag-over');
+    row.ondrop = ev => {
+      ev.preventDefault();
+      row.classList.remove('is-drag-over');
+      const src = dragFrom >= 0 ? dragFrom : Number(ev.dataTransfer?.getData('text/plain'));
+      if (Number.isInteger(src) && src >= 0) swapSeats(src, index);
+    };
+
     const label = text('app.route.seat', {number:index + 1});
-    row.append(element('strong', label));
     const values = profile(index);
-    for (const [key, title] of [['emoji','avatar'],['name','nickname'],['model','model']]) {
-      const field = element(key === 'model' ? 'select' : 'input');
-      if (key === 'model') fillRouteOptions(field, values.model);
-      else { field.maxLength = key === 'emoji' ? 24 : 40; field.placeholder = defaults[index][key === 'emoji' ? 0 : 1]; }
+
+    const setSeatModel = nextModel => {
+      const seats = preferences.seats ||= {};
+      defaults.forEach((_, i) => {
+        const seat = seats[`s${i + 1}`] ||= {};
+        seat.model ??= profile(i).model;
+      });
+      (seats[`s${index + 1}`] ||= {}).model = nextModel;
+      changed();
+      void savePreferences();
+      seatFields();
+      render();
+      if (ready) restartRecovery();
+    };
+
+    const mainRow = element('div', undefined, 'seat-row-main');
+    const handle = element('span', '⠿', 'seat-drag-handle');
+    handle.setAttribute('aria-hidden', 'true');
+    const av = avatarNode(values, 40);
+    const info = element('div', undefined, 'seat-row-info');
+    info.append(
+      element('strong', `${label} · ${values.name}`),
+      element('small', values.model ? routeLabel(values.model) : text('app.route.skipSeat')),
+    );
+
+    const controls = element('div', undefined, 'seat-row-controls');
+    const pickerBtn = element('button', undefined, 'mp-trigger');
+    pickerBtn.type = 'button';
+    pickerBtn.dataset.seatPicker = String(index);
+    pickerBtn.append(element('span', values.model ? routeLabel(values.model) : text('app.route.skipSeat'), 'mp-trigger-text'));
+    pickerBtn.onclick = () => {
+      if (!window.weaverModelPicker) return;
+      window.weaverModelPicker.open({
+        anchor: pickerBtn,
+        routes: models,
+        selected: values.model,
+        allowEmpty: true,
+        onSelect: next => setSeatModel(next),
+        onRetry: () => { if (ready) restartRecovery({immediate: true}); },
+      });
+    };
+
+    const toggle = element('button', values.model ? '开' : '关', 'seat-order-btn');
+    toggle.type = 'button';
+    toggle.setAttribute('role', 'switch');
+    toggle.setAttribute('aria-checked', String(Boolean(values.model)));
+    toggle.setAttribute('aria-label', `启用 ${label}`);
+    toggle.onclick = () => {
+      if (values.model) {
+        row.dataset.lastModel = values.model;
+        setSeatModel('');
+      } else {
+        setSeatModel(row.dataset.lastModel || models[0] || defaultModel(index));
+      }
+    };
+
+    const upBtn = element('button', '↑', 'seat-order-btn');
+    upBtn.type = 'button';
+    upBtn.title = '上移';
+    upBtn.setAttribute('aria-label', `上移 ${label}`);
+    upBtn.disabled = index === 0;
+    upBtn.onclick = () => swapSeats(index, index - 1);
+
+    const downBtn = element('button', '↓', 'seat-order-btn');
+    downBtn.type = 'button';
+    downBtn.title = '下移';
+    downBtn.setAttribute('aria-label', `下移 ${label}`);
+    downBtn.disabled = index === defaults.length - 1;
+    downBtn.onclick = () => swapSeats(index, index + 1);
+
+    controls.append(pickerBtn, toggle, upBtn, downBtn);
+    mainRow.append(handle, av, info, controls);
+    row.append(mainRow);
+
+    // Keep native <select> synced for accessibility & compatibility
+    const modelSelect = element('select', undefined, 'mp-sr-select');
+    fillRouteOptions(modelSelect, values.model);
+    modelSelect.setAttribute('aria-label', text('app.route.seatField', {seat:label, field:text('app.route.model')}));
+    modelSelect.oninput = modelSelect.onchange = () => setSeatModel(modelSelect.value.trim());
+    row.append(modelSelect);
+
+    const details = element('details', undefined, 'seat-edit-details');
+    details.append(element('summary', '自定义昵称与头像'));
+    const grid = element('div', undefined, 'seat-edit-grid');
+    for (const [key, title] of [['emoji','avatar'],['name','nickname']]) {
+      const field = element('input');
+      field.maxLength = key === 'emoji' ? 24 : 40;
+      field.placeholder = defaults[index][key === 'emoji' ? 0 : 1];
       field.setAttribute('aria-label', text('app.route.seatField', {seat:label, field:text(`app.route.${title}`)}));
       field.value = values[key];
       field.oninput = () => {
         const seats = preferences.seats ||= {};
-        if (key === 'model') defaults.forEach((_, i) => {
-          const seat = seats[`s${i + 1}`] ||= {};
-          seat.model ??= profile(i).model;
-        });
         const entry = seats[`s${index + 1}`] ||= {};
         entry[key] = field.value.trim();
         changed();
-        if (key !== 'model') { rendered = []; timeline.replaceChildren(); }
+        rendered = []; timeline.replaceChildren();
         render();
-        if (key === 'model' && ready) restartRecovery();
       };
-      row.append(field);
+      grid.append(field);
     }
     const picker = element('input');
     picker.type = 'file'; picker.accept = 'image/*';
@@ -392,15 +509,18 @@ function seatFields() {
         changed(); rendered = []; timeline.replaceChildren(); render(); seatFields();
       } catch (error) { preferenceStatus = undefined; $('save-state').textContent = error.message; }
     };
-    row.append(picker);
+    grid.append(picker);
     if (isImage(values.image)) {
       const remove = element('button', text('app.route.restoreAvatar'));
+      remove.type = 'button';
       remove.onclick = () => {
         delete preferences.seats[`s${index + 1}`].image;
         changed(); rendered = []; timeline.replaceChildren(); render(); seatFields();
       };
-      row.append(remove);
+      grid.append(remove);
     }
+    details.append(grid);
+    row.append(details);
     return row;
   }));
 }
