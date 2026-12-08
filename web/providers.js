@@ -555,7 +555,7 @@ const providerSettings = (() => {
       titleRow.append(element('strong', 'ChatGPT'), element('span', layoutText('plan'), 'supplier-billing'));
       main.append(titleRow, element('small', `chatgpt.com · ${layoutText('modelsCount', {count: accountModels.length})}`, 'provider-address'));
       const right = element('div', undefined, 'provider-right');
-      const acctLabel = maskAccount(window.chatgptPlan?.currentLabel?.() || '');
+      const acctLabel = window.chatgptPlan?.currentDisplayLabel?.() || maskAccount(window.chatgptPlan?.currentLabel?.() || '');
       if (acctLabel) {
         const meta = element('span', undefined, 'provider-key-meta');
         const dot = element('span', undefined, 'provider-dot is-on');

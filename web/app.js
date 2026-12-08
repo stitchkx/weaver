@@ -134,7 +134,13 @@ function routesReady() {
 let providerNames = new Map();
 function routeLabel(route) {
   if (!route) return text('app.route.unselected');
-  if (route.startsWith('direct/chatgpt/')) return text('app.route.chatgpt', {model:route.split('/').slice(3).join('/')});
+  if (route.startsWith('direct/chatgpt/')) {
+    const parts = route.split('/');
+    const profileId = parts[2] || '';
+    const model = parts.slice(3).join('/');
+    const alias = window.chatgptPlan?.getAlias?.(profileId);
+    return alias ? `ChatGPT（${alias}） / ${model}` : text('app.route.chatgpt', {model});
+  }
   if (!route.startsWith('direct/')) return `Magpie / ${route}`;
   const [, id, ...model] = route.split('/');
   return `${providerNames.get(id) || id} / ${model.join('/')}`;

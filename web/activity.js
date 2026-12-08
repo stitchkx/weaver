@@ -10,7 +10,11 @@
     if (!route) return ['尚未配置', '未选择模型'];
     if (!route.startsWith('direct/')) return ['Magpie', route];
     const [, id, ...rest] = route.split('/');
-    return id === 'chatgpt' ? ['ChatGPT 套餐', rest.slice(1).join('/')] : [provider('direct', id), rest.join('/')];
+    if (id === 'chatgpt') {
+      const alias = window.chatgptPlan?.getAlias?.(rest[0] || '');
+      return [alias ? `ChatGPT · ${alias}` : 'ChatGPT 套餐', rest.slice(1).join('/')];
+    }
+    return [provider('direct', id), rest.join('/')];
   }
   function selector(label, choices) {
     const field = node('select'); field.setAttribute('aria-label', label);

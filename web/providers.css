@@ -80,6 +80,7 @@ dialog.provider-dialog::backdrop { background: rgba(15, 23, 42, 0.45); }
 .chatgpt-account-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--quiet); flex-wrap: wrap; }
 .chatgpt-account-main { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 180px; flex-wrap: wrap; }
 .chatgpt-account-main strong { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.chatgpt-alias-input { width: 130px; max-width: 100%; padding: 3px 7px; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); }
 .chatgpt-account-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 .chatgpt-account-actions button { padding: 4px 9px; font-size: 12px; }
 

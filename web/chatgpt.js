@@ -5,15 +5,53 @@
   const buttons = [...panel.querySelectorAll('[data-action]')];
   let busy = false;
   let lastData = null;
-  function maskLabel(label) {
+  function maskLabel(label, {unmask = false} = {}) {
     const mask = document.getElementById('provider-mask-accounts');
-    if (mask && !mask.checked) return label;
-    return String(label).replace(/([a-zA-Z0-9._%+-])([a-zA-Z0-9._%+-]*)@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g, '$1***@$3');
+    if (unmask || (mask && !mask.checked)) return String(label || '');
+    return String(label || '').replace(/([a-zA-Z0-9._%+-])([a-zA-Z0-9._%+-]*)@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/g, '$1***@$3');
+  }
+  function getAlias(profileId) {
+    if (!profileId || typeof preferences === 'undefined') return '';
+    const map = preferences.chatgptAliases;
+    if (!map || typeof map !== 'object') return '';
+    return String(map[profileId] || '').trim().slice(0, 20);
+  }
+  function setAlias(profileId, value) {
+    if (!profileId || typeof preferences === 'undefined') return;
+    const clean = String(value || '').trim().slice(0, 20);
+    const next = Object.assign({}, (preferences.chatgptAliases && typeof preferences.chatgptAliases === 'object') ? preferences.chatgptAliases : {});
+    if (clean) next[profileId] = clean;
+    else delete next[profileId];
+    preferences.chatgptAliases = next;
+    if (typeof changed === 'function') changed();
+    if (typeof savePreferences === 'function') void savePreferences();
+    if (lastData) showProfiles(lastData);
+    window.providerSettings?.refresh?.().catch(() => {});
+  }
+  function formatLabel(profileId, rawLabel, opts = {}) {
+    const masked = maskLabel(rawLabel, opts);
+    const alias = getAlias(profileId);
+    if (alias && masked) return `${alias} · ${masked}`;
+    return alias || masked;
+  }
+  function getProfile(profileId) {
+    if (!lastData?.profiles) return null;
+    if (profileId) {
+      const exact = lastData.profiles.find(p => p.id === profileId);
+      if (exact) return exact;
+    }
+    return lastData.profiles.find(p => p.id === lastData.active) || lastData.profiles[0] || null;
+  }
+  function formatRouteAccount(profileId, opts = {}) {
+    const prof = getProfile(profileId);
+    if (prof) return formatLabel(prof.id, prof.label, opts);
+    const alias = getAlias(profileId);
+    return alias || '';
   }
   function showProfiles(data) {
     lastData = data;
     picker.replaceChildren(...data.profiles.map(profile => {
-      const option = new Option(maskLabel(profile.label) + (profile.pending ? ' · 等待登录' : ''), profile.id);
+      const option = new Option(formatLabel(profile.id, profile.label) + (profile.pending ? ' · 等待登录' : ''), profile.id);
       option.dataset.pending = String(profile.pending);
       return option;
     }));
@@ -27,7 +65,7 @@
         const main = document.createElement('div');
         main.className = 'chatgpt-account-main';
         const title = document.createElement('strong');
-        title.textContent = maskLabel(profile.label) + (profile.pending ? ' · 等待登录' : '');
+        title.textContent = formatLabel(profile.id, profile.label) + (profile.pending ? ' · 等待登录' : '');
         main.append(title);
         if (profile.plan) {
           const planBadge = document.createElement('span');
@@ -35,6 +73,18 @@
           planBadge.textContent = profile.plan;
           main.append(planBadge);
         }
+        const aliasInput = document.createElement('input');
+        aliasInput.type = 'text';
+        aliasInput.className = 'chatgpt-alias-input';
+        aliasInput.maxLength = 20;
+        aliasInput.value = getAlias(profile.id);
+        aliasInput.placeholder = '别名（如：工作号）';
+        aliasInput.setAttribute('aria-label', `账户别名 ${profile.id}`);
+        aliasInput.onchange = () => setAlias(profile.id, aliasInput.value);
+        aliasInput.onkeydown = e => {
+          if (e.key === 'Enter') { e.preventDefault(); setAlias(profile.id, aliasInput.value); }
+        };
+        main.append(aliasInput);
         const actions = document.createElement('div');
         actions.className = 'chatgpt-account-actions';
         if (profile.id === data.active) {
@@ -98,5 +148,13 @@
       buttons.filter(b => ['disconnect', 'models'].includes(b.dataset.action)).forEach(b => { b.hidden = true; });
     } else run('select');
   };
-  window.chatgptPlan = { load: () => run('status'), currentLabel: () => lastData?.profiles?.find(p => p.id === lastData.active)?.label || '' };
+  window.chatgptPlan = {
+    load: () => run('status'),
+    currentLabel: () => lastData?.profiles?.find(p => p.id === lastData.active)?.label || '',
+    currentDisplayLabel: (opts = {}) => formatRouteAccount(lastData?.active, opts),
+    formatRouteAccount,
+    formatLabel,
+    getAlias,
+    setAlias,
+  };
 })();

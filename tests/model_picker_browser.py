@@ -121,7 +121,66 @@ async def main():
                 await pop_narrow.locator('.mp-search').press('Escape')
                 await expect(pop_narrow).to_have_count(0)
 
-                print('PASS: model picker search, group jump, favorites persistence, keyboard select, seat reorder, and 380px bounds')
+                # Req 6: temporary unmask toggle in picker + account alias keyed by profile id
+                await page.set_viewport_size({'width': 1280, 'height': 860})
+                await page.evaluate("""() => {
+                  const orig = window.chatgptPlan;
+                  window.chatgptPlan = {
+                    ...orig,
+                    currentLabel: () => 'lian@gmail.com',
+                    formatRouteAccount: (pid, opts = {}) => orig.formatLabel(pid, 'lian@gmail.com', opts),
+                  };
+                  window.weaverModelPicker.open({
+                    anchor: document.querySelector('[data-seat-picker="0"]'),
+                    routes: ['direct/chatgpt/prof1/gpt-5', 'deepseek/deepseek-chat'],
+                    selected: 'direct/chatgpt/prof1/gpt-5',
+                    onSelect: () => {},
+                  });
+                }""")
+                pop_mask = page.locator('.mp-popover')
+                await expect(pop_mask).to_be_visible()
+                eye_btn = pop_mask.locator('.mp-unmask-btn')
+                await expect(eye_btn).to_have_attribute('aria-pressed', 'false')
+                await expect(pop_mask.locator('.mp-item[data-route="direct/chatgpt/prof1/gpt-5"] .mp-item-sub')).to_have_text('l***@gmail.com')
+                # Click eye button -> unmasks for this open session without changing global #provider-mask-accounts
+                await eye_btn.click()
+                await expect(eye_btn).to_have_attribute('aria-pressed', 'true')
+                await expect(pop_mask.locator('.mp-item[data-route="direct/chatgpt/prof1/gpt-5"] .mp-item-sub')).to_have_text('lian@gmail.com')
+                assert await page.locator('#provider-mask-accounts').is_checked(), 'global mask setting must remain checked'
+                # Close and reopen -> returns to masked state
+                await pop_mask.locator('.mp-search').press('Escape')
+                await expect(pop_mask).to_have_count(0)
+                await page.evaluate("""() => {
+                  window.weaverModelPicker.open({
+                    anchor: document.querySelector('[data-seat-picker="0"]'),
+                    routes: ['direct/chatgpt/prof1/gpt-5'],
+                    selected: 'direct/chatgpt/prof1/gpt-5',
+                    onSelect: () => {},
+                  });
+                }""")
+                pop_mask2 = page.locator('.mp-popover')
+                await expect(pop_mask2.locator('.mp-unmask-btn')).to_have_attribute('aria-pressed', 'false')
+                await expect(pop_mask2.locator('.mp-item[data-route="direct/chatgpt/prof1/gpt-5"] .mp-item-sub')).to_have_text('l***@gmail.com')
+                # Set account alias keyed by profile id 'prof1' -> visible even while masked
+                async with page.expect_response(lambda r: r.url.endswith('/api/preferences') and r.request.method == 'PATCH' and r.status == 200):
+                    await page.evaluate("() => window.chatgptPlan.setAlias('prof1', '工作号')")
+                await pop_mask2.locator('.mp-search').press('Escape')
+                await page.evaluate("""() => {
+                  window.weaverModelPicker.open({
+                    anchor: document.querySelector('[data-seat-picker="0"]'),
+                    routes: ['direct/chatgpt/prof1/gpt-5'],
+                    selected: 'direct/chatgpt/prof1/gpt-5',
+                    onSelect: () => {},
+                  });
+                }""")
+                pop_alias = page.locator('.mp-popover')
+                await expect(pop_alias.locator('.mp-item[data-route="direct/chatgpt/prof1/gpt-5"] .mp-item-sub')).to_have_text('工作号 · l***@gmail.com')
+                prefs = await page.evaluate("() => fetch('/api/preferences').then(r => r.json())")
+                assert prefs.get('chatgptAliases') == {'prof1': '工作号'}, f'unexpected chatgptAliases: {prefs.get("chatgptAliases")}'
+                assert 'lian@gmail.com' not in json.dumps(prefs.get('chatgptAliases', {})), 'alias must never be keyed by email'
+                await pop_alias.locator('.mp-search').press('Escape')
+
+                print('PASS: model picker search, group jump, favorites persistence, keyboard select, seat reorder, unmask toggle, aliases, and 380px bounds')
                 await browser.close()
         finally:
             await runner.cleanup()

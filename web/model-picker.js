@@ -8,10 +8,10 @@
   }
   function t(zh, en) { return isEn() ? en : zh; }
 
-  function maskAccount(raw) {
+  function maskAccount(raw, unmask = false) {
     const text = String(raw || '').trim();
     if (!text) return '';
-    const maskOn = document.getElementById('provider-mask-accounts')?.checked !== false;
+    const maskOn = !unmask && document.getElementById('provider-mask-accounts')?.checked !== false;
     if (!maskOn) return text;
     if (text.includes('@')) {
       const [local, domain] = text.split('@');
@@ -20,17 +20,21 @@
     return text;
   }
 
-  function classifyRoute(route, providerMap) {
+  function classifyRoute(route, providerMap, unmask = false) {
     if (!route) return {groupId: 'other', groupName: t('其他', 'Other'), badge: '', name: '', sub: ''};
     if (route.startsWith('direct/chatgpt/')) {
-      const model = route.split('/').slice(3).join('/');
-      const acct = maskAccount(window.chatgptPlan?.currentLabel?.() || '');
+      const parts = route.split('/');
+      const profileId = parts[2] || '';
+      const model = parts.slice(3).join('/');
+      const formatted = window.chatgptPlan?.formatRouteAccount?.(profileId, {unmask}) || '';
+      const acct = formatted || maskAccount(window.chatgptPlan?.currentLabel?.() || '', unmask);
       return {
         groupId: 'chatgpt',
         groupName: 'ChatGPT',
         badge: t('套餐', 'Plan'),
         name: model,
         sub: acct || 'chatgpt.com',
+        profileId,
       };
     }
     if (route.startsWith('direct/')) {
@@ -102,7 +106,27 @@
     search.className = 'mp-search';
     search.placeholder = t('筛选，或输入模型 id…', 'Filter or type model id…');
     search.setAttribute('aria-label', search.placeholder);
-    searchWrap.append(search);
+    let tempUnmask = false;
+    const unmaskBtn = document.createElement('button');
+    unmaskBtn.type = 'button';
+    unmaskBtn.className = 'mp-unmask-btn';
+    unmaskBtn.textContent = '👁';
+    function syncUnmaskBtn() {
+      const lbl = tempUnmask ? t('隐藏账户', 'Hide account') : t('显示账户', 'Show account');
+      unmaskBtn.setAttribute('aria-pressed', String(tempUnmask));
+      unmaskBtn.setAttribute('aria-label', lbl);
+      unmaskBtn.title = lbl;
+    }
+    syncUnmaskBtn();
+    unmaskBtn.onclick = () => {
+      tempUnmask = !tempUnmask;
+      syncUnmaskBtn();
+      const scrollTop = list.scrollTop;
+      rebuildItems();
+      render();
+      list.scrollTop = scrollTop;
+    };
+    searchWrap.append(search, unmaskBtn);
 
     const body = document.createElement('div');
     body.className = 'mp-body';
@@ -144,7 +168,11 @@
     }
     position();
 
-    const items = routes.map(route => ({route, ...classifyRoute(route, providerMap)}));
+    let items = [];
+    function rebuildItems() {
+      items = routes.map(route => ({route, ...classifyRoute(route, providerMap, tempUnmask)}));
+    }
+    rebuildItems();
     const currentSel = multi ? new Set(selectedSet || []) : new Set(selected ? [selected] : []);
     let activeGroup = 'all';
     let focusIndex = 0;
