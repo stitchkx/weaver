@@ -797,12 +797,12 @@
   });
   const dirCache = new Map();
   let activeCtxMenu = null;
-  const SCRIPT_TEXT_EXTS = new Set(['.js', '.mjs', '.cjs', '.ps1', '.sh']);
-  const OPEN_SAFE_EXTS = new Set([
+  const DEFAULT_APP_OPEN_EXTS = new Set(['.docx', '.xlsx', '.pptx', '.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp']);
+  const TEXT_OPEN_EXTS = new Set([
     '.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml', '.toml', '.ini',
-    '.xml', '.html', '.css', '.jsx', '.ts', '.tsx', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.h',
-    '.hpp', '.cs', '.rb', '.php', '.sql', '.swift', '.kt', '.r', '.vue', '.svelte',
-    '.docx', '.xlsx', '.pptx', '.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp',
+    '.xml', '.html', '.css', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.py', '.go', '.rs', '.java',
+    '.c', '.cpp', '.h', '.hpp', '.cs', '.rb', '.php', '.sql', '.sh', '.ps1', '.swift', '.kt', '.r',
+    '.vue', '.svelte',
   ]);
   function closeCtxMenu() {
     if (activeCtxMenu) { activeCtxMenu.remove(); activeCtxMenu = null; }
@@ -908,12 +908,12 @@
       if (!entry.is_dir) {
         const dot = entry.name.lastIndexOf('.');
         const ext = dot >= 0 ? entry.name.slice(dot).toLowerCase() : '';
-        if (SCRIPT_TEXT_EXTS.has(ext)) {
-          addItem(uiText('用记事本打开'), () => action(async () => {
+        if (DEFAULT_APP_OPEN_EXTS.has(ext)) {
+          addItem(uiText('用默认程序打开'), () => action(async () => {
             await work('reveal', {workspace_id: workspace.id, path: entry.path, action: 'open'});
           }));
-        } else if (OPEN_SAFE_EXTS.has(ext)) {
-          addItem(uiText('用默认程序打开'), () => action(async () => {
+        } else if (TEXT_OPEN_EXTS.has(ext)) {
+          addItem(uiText('用记事本打开'), () => action(async () => {
             await work('reveal', {workspace_id: workspace.id, path: entry.path, action: 'open'});
           }));
         }

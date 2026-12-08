@@ -93,16 +93,25 @@ class WorkLargeTreeAndRevealTests(unittest.IsolatedAsyncioTestCase):
             (root / 'doc.txt').write_text('hello', encoding='utf-8')
             (root / 'script.ps1').write_text('Write-Host hi', encoding='utf-8')
             (root / 'app.js').write_text('console.log(1)', encoding='utf-8')
+            (root / 'run.py').write_text('print(1)', encoding='utf-8')
+            (root / 'tool.rb').write_text('puts 1', encoding='utf-8')
+            (root / 'page.php').write_text('<?php echo 1;', encoding='utf-8')
+            (root / 'index.html').write_text('<script>alert(1)</script>', encoding='utf-8')
+            (root / 'report.docx').write_bytes(b'PK\x03\x04')
+            (root / 'manual.pdf').write_bytes(b'%PDF-1.4')
+            (root / 'pic.png').write_bytes(b'\x89PNG\r\n\x1a\n')
             (root / 'evil.exe').write_bytes(b'MZ')
             (root / 'run.bat').write_text('@echo off', encoding='utf-8')
+            (root / 'shortcut.lnk').write_bytes(b'L\x00\x00\x00')
+            (root / 'macro.vbs').write_text('MsgBox 1', encoding='utf-8')
 
             mode = WorkMode(lambda: None, None, lambda: [], Problem)
             mode.files = WorkspaceFiles(root)
             mode.workspace = {'id': 'w1', 'project_id': 'p1', 'name': 'ws'}
 
             with patch('server.work_mode.subprocess.Popen') as mock_popen:
-                # Executable / batch rejected with 403
-                for bad in ('evil.exe', 'run.bat'):
+                # Executable / batch / shortcut / vbs rejected with 403 and Popen never called
+                for bad in ('evil.exe', 'run.bat', 'shortcut.lnk', 'macro.vbs'):
                     with self.assertRaises(Problem) as ctx:
                         mode.reveal_or_open({'workspace_id': 'w1', 'path': bad, 'action': 'open'})
                     self.assertEqual(ctx.exception.status, 403)
@@ -113,9 +122,11 @@ class WorkLargeTreeAndRevealTests(unittest.IsolatedAsyncioTestCase):
                     mode.reveal_or_open({'workspace_id': 'w1', 'path': '../escape.txt', 'action': 'open'})
                 self.assertEqual(ctx.exception.status, 400)
 
-                # .ps1 and .js MUST open in notepad.exe on Windows, never shell=True
-                mode.reveal_or_open({'workspace_id': 'w1', 'path': 'script.ps1', 'action': 'open'})
-                mode.reveal_or_open({'workspace_id': 'w1', 'path': 'app.js', 'action': 'open'})
+                # All TEXT files (.py, .rb, .php, .html, .js, .ps1, .txt) MUST open in notepad.exe on Windows, never shell=True
+                text_files = ('run.py', 'tool.rb', 'page.php', 'index.html', 'app.js', 'script.ps1', 'doc.txt')
+                for name in text_files:
+                    mode.reveal_or_open({'workspace_id': 'w1', 'path': name, 'action': 'open'})
+                self.assertEqual(mock_popen.call_count, len(text_files))
                 for call_args in mock_popen.call_args_list:
                     cmd = call_args.args[0]
                     self.assertIsInstance(cmd, list)
@@ -123,11 +134,18 @@ class WorkLargeTreeAndRevealTests(unittest.IsolatedAsyncioTestCase):
                     if os.name == 'nt':
                         self.assertEqual(cmd[0], 'notepad.exe')
 
-                # .txt opens via explorer (Windows) without shell=True
+                # Only Office / PDF / image files open via explorer (default app) on Windows
                 mock_popen.reset_mock()
-                mode.reveal_or_open({'workspace_id': 'w1', 'path': 'doc.txt', 'action': 'open'})
-                self.assertEqual(mock_popen.call_count, 1)
-                self.assertFalse(mock_popen.call_args.kwargs.get('shell', False))
+                default_app_files = ('report.docx', 'manual.pdf', 'pic.png')
+                for name in default_app_files:
+                    mode.reveal_or_open({'workspace_id': 'w1', 'path': name, 'action': 'open'})
+                self.assertEqual(mock_popen.call_count, len(default_app_files))
+                for call_args in mock_popen.call_args_list:
+                    cmd = call_args.args[0]
+                    self.assertIsInstance(cmd, list)
+                    self.assertFalse(call_args.kwargs.get('shell', False))
+                    if os.name == 'nt':
+                        self.assertEqual(cmd[0], 'explorer')
 
                 # reveal uses /select on Windows without shell=True
                 mock_popen.reset_mock()

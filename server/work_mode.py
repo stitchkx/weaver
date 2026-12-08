@@ -71,8 +71,8 @@ MAX_INPUT = 64000
 MAX_INPUT_CEILING = 128000
 VALID_CONTEXT_LIMITS = {16000, 32000, 64000, 128000}
 MAX_OUTPUT = 4096
-SCRIPT_TEXT_EXTS = frozenset({'.js', '.mjs', '.cjs', '.ps1', '.sh'})
 OPEN_IMAGE_EXTS = frozenset({'.png', '.jpg', '.jpeg', '.gif', '.webp'})
+DEFAULT_APP_OPEN_EXTS = frozenset(work_files.OFFICE | {'.pdf'} | OPEN_IMAGE_EXTS)
 DEFAULT_SKIP_DIRS = ('node_modules', '.git', '.venv', 'venv', '__pycache__', 'dist', 'build', '.next', 'target')
 
 
@@ -1111,19 +1111,18 @@ class WorkMode:
                     if not stat.S_ISREG(st.st_mode):
                         raise self.problem(400, '只能打开常规文件。')
                     ext = Path(parts[-1]).suffix.lower()
-                    allowed_open = (work_files.TEXT - SCRIPT_TEXT_EXTS) | work_files.OFFICE | {'.pdf'} | OPEN_IMAGE_EXTS
-                    if ext in SCRIPT_TEXT_EXTS:
-                        if os.name == 'nt':
-                            cmd = ['notepad.exe', str(full_target)]
-                        elif sys.platform == 'darwin':
-                            cmd = ['open', '-a', 'TextEdit', str(full_target)]
-                        else:
-                            cmd = ['xdg-open', str(full_target)]
-                    elif ext in allowed_open:
+                    if ext in DEFAULT_APP_OPEN_EXTS:
                         if os.name == 'nt':
                             cmd = ['explorer', str(full_target)]
                         elif sys.platform == 'darwin':
                             cmd = ['open', str(full_target)]
+                        else:
+                            cmd = ['xdg-open', str(full_target)]
+                    elif ext in work_files.TEXT:
+                        if os.name == 'nt':
+                            cmd = ['notepad.exe', str(full_target)]
+                        elif sys.platform == 'darwin':
+                            cmd = ['open', '-a', 'TextEdit', str(full_target)]
                         else:
                             cmd = ['xdg-open', str(full_target)]
                     else:
