@@ -56,8 +56,24 @@
     if (job.conclusion) {
       const conclusion = node('section'); conclusion.id = 'work-conclusion';
       const model = routeLabel(job.conclusion.model);
-      conclusion.append(node('h3',t(single ? '任务结果' : '共同结论')),
+      const head = node('div');
+      head.className = 'work-conclusion-head';
+      if (window.weaverAvatars) {
+        const style = (typeof preferences !== 'undefined' && preferences.avatarStyle === 'minimal') ? 'minimal' : 'ai-girls';
+        const av = window.weaverAvatars.createAvatarElement(document, {
+          model: job.conclusion.model || '',
+          label: model,
+          familyImages: typeof preferences !== 'undefined' ? preferences.familyAvatars : null,
+          style,
+          sizePx: 32,
+        });
+        head.append(av);
+      }
+      const titles = node('div');
+      titles.append(node('h3',t(single ? '任务结果' : '共同结论')),
         node('small',single ? model : t('{model} 汇总成员意见',{model})));
+      head.append(titles);
+      conclusion.append(head);
       if (job.conclusion.fallback_from) {
         const note = node('p',t('指定汇总模型 {from} 未完成，已回退由 {model} 汇总。',{from:routeLabel(job.conclusion.fallback_from),model}));
         note.className = 'work-fallback-note';

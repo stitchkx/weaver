@@ -99,7 +99,8 @@ body.work-mode .topbar { position:absolute; inset:0 0 auto auto; padding:0 14px;
 .work-user { width:fit-content; max-width:85%; margin:12px 0 22px auto; padding:10px 15px; border-radius:18px 18px 5px 18px; background:var(--quiet); white-space:pre-wrap; }
 .work-call { margin:0 0 24px; }
 .work-byline { display:flex; gap:8px; align-items:center; flex-wrap:wrap; font-size:14px; overflow-wrap:anywhere; }
-.work-byline::before { content:''; width:20px; height:20px; background:center/contain no-repeat url('/weaver.svg'); }
+.work-conclusion-head { display:flex; gap:10px; align-items:center; }
+.work-conclusion-head h3 { margin:0; }
 .work-meta, #work-progress, .work-file-status { font-size:12px; color:var(--muted); }
 .work-answer { line-height:1.72; overflow-wrap:anywhere; }
 .work-answer p { margin:6px 0 10px; }

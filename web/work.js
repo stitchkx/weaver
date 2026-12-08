@@ -647,10 +647,49 @@
     if (set === files) draftChanged('files');
     controls();
   }
+  function workAvatar(model, sizePx, badgeInfo = null) {
+    if (!window.weaverAvatars) return null;
+    const style = (typeof preferences !== 'undefined' && preferences.avatarStyle === 'minimal') ? 'minimal' : 'ai-girls';
+    const seatMatch = (typeof preferences !== 'undefined' && preferences.seats)
+      ? Object.values(preferences.seats).find(s => s && s.model === model && s.image)
+      : null;
+    const seatImage = seatMatch && window.roundtableAvatar?.isImage?.(seatMatch.image) ? seatMatch.image : '';
+    return window.weaverAvatars.createAvatarElement(document, {
+      model: model || '',
+      label: routeLabel(model || ''),
+      seatImage,
+      familyImages: typeof preferences !== 'undefined' ? preferences.familyAvatars : null,
+      style,
+      sizePx,
+      badgeText: seatImage ? '' : (badgeInfo?.badgeText || ''),
+      badgeColor: badgeInfo?.badgeColor || '',
+    });
+  }
+  function jobFamilyBadges(record) {
+    if (!window.weaverAvatars?.computeFamilyBadges) return new Map();
+    const list = [];
+    const seen = new Set();
+    for (const c of record?.calls || []) {
+      if (c.phase === 'proposal' && !seen.has(c.seat || c.model)) {
+        seen.add(c.seat || c.model);
+        const seatMatch = (typeof preferences !== 'undefined' && preferences.seats)
+          ? Object.values(preferences.seats).find(s => s && s.model === c.model && s.image)
+          : null;
+        list.push({id: c.seat || c.model, model: c.model, hasSeatImage: Boolean(seatMatch)});
+      }
+    }
+    return window.weaverAvatars.computeFamilyBadges(list);
+  }
   function showRoutes() {
+    const selectedArr = [...participants];
+    const badges = window.weaverAvatars?.computeFamilyBadges
+      ? window.weaverAvatars.computeFamilyBadges(selectedArr.map((m, i) => ({id: m, model: m, idx: i})))
+      : new Map();
     $('work-routes').replaceChildren(...routes.map(route => {
       const label = checkbox(routeLabel(route), participants.has(route), on => toggleSet(participants,route,on));
       label.querySelector('input').value = route;
+      const av = workAvatar(route, 40, participants.has(route) ? badges.get(route) : null);
+      if (av) label.insertBefore(av, label.querySelector('span'));
       return label;
     }));
     if (!routes.length) {
@@ -944,12 +983,15 @@
         group.append(element('p', `${uiText('需人工检查')}：${reason}`, 'work-fallback-note'));
       } else if (choices.some(c => c.conflict)) group.append(element('p',uiText('内容冲突，请核对差异并选择一个版本。')));
       const options = [];
+      const changeBadges = jobFamilyBadges(job);
       for (const c of choices) {
         const label = checkbox([phaseLabel(c.phase),routeLabel(c.model),...(c.applied ? [uiText('已写入')] : [])].join(' · '),picks.get(path) === c.id,on => {
           if (on) picks.set(path,c.id); else picks.delete(path);
           for (const [input,id] of options) input.checked = picks.get(path) === id;
           controls();
         });
+        const av = workAvatar(c.model, 28, changeBadges.get(c.seat) || changeBadges.get(c.model));
+        if (av) label.insertBefore(av, label.querySelector('span'));
         const input = label.querySelector('input'); input.value = c.id; input.disabled = !!written || active() || busy; options.push([input,c.id]);
         const details = element('details'); details.append(element('summary',uiText('查看文件改动')));
         details.dataset.changeId = c.id;
@@ -991,12 +1033,14 @@
     if (call.retry_after_s > 0) parts.push(uiText('建议等待 {seconds} 秒。',{seconds:call.retry_after_s}));
     return parts.join(' ');
   }
-  function agentReply(call, retryable = false) {
+  function agentReply(call, retryable = false, badgeInfo = null) {
     const reply = element('article',undefined,'work-call');
     const author = element('div',undefined,'work-byline');
     const phase = [phaseLabel(call.phase)];
     if (call.phase === 'discussion' && call.round) phase.push(uiText('第 {round} 轮',{round:call.round}));
     phase.push(statusLabel(call.status));
+    const av = workAvatar(call.model, 32, badgeInfo);
+    if (av) author.append(av);
     author.append(element('strong',routeLabel(call.model)),element('span',phase.join(' · '),'work-meta'));
     reply.append(author);
     if (call.error || call.summary) {
@@ -1024,6 +1068,7 @@
       const direction = uiText(single ? '回答并继续' : decision.rounds ? '再讨论 {rounds} 轮' : '现在汇总',decision);
       return element('p',`${uiText('用户')} · ${direction}${decision.text ? `\n${decision.text}` : ''}`,'work-user');
     };
+    const badges = jobFamilyBadges(turn);
     let previousRound;
     for (const call of turn.calls || []) {
       const next = directions[0];
@@ -1031,7 +1076,8 @@
       if (next && ((beginsRound && call.round > next.after_round) || call.phase === 'synthesis')) round.append(directionBubble(directions.shift()));
       if (call.phase === 'discussion') previousRound = call.round;
       if (call.phase !== 'synthesis' || call.status !== 'completed' || !turn.conclusion) {
-        round.append(agentReply(call,call.phase === 'proposal' && call.status === 'failed' && retryableSeats.includes(call.seat)));
+        const badgeInfo = badges.get(call.seat) || badges.get(call.model) || null;
+        round.append(agentReply(call,call.phase === 'proposal' && call.status === 'failed' && retryableSeats.includes(call.seat), badgeInfo));
       }
       if (call.question && !turn.decision?.questions.some(q => q.model === call.model && q.text === call.question)) {
         round.append(element('p',call.question,'work-answer'));

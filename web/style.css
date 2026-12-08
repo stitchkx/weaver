@@ -123,6 +123,8 @@ main { background: color-mix(in srgb, var(--paper) var(--glass), transparent); }
 #members:hover { background: var(--tint); }
 .avatar { display: inline-grid; place-items: center; width: 32px; height: 32px; flex: none; object-fit: cover; border-radius: var(--radius); background: var(--quiet); font-size: 16px; line-height: 1; }
 .ai-avatar { object-fit: cover; border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent); background: transparent; }
+.ai-avatar-wrap { position: relative; display: inline-flex; flex: none; width: var(--avatar-size, 32px); height: var(--avatar-size, 32px); vertical-align: middle; }
+.ai-avatar-badge { position: absolute; right: -3px; bottom: -3px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 999px; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; color: #fff; background: var(--accent); border: 1.5px solid var(--surface); box-sizing: border-box; pointer-events: none; }
 #members .avatar { width: 24px; height: 24px; margin-right: -3px; background: var(--surface); box-shadow: 0 0 0 1px var(--quiet); }
 #members span:last-child { margin-left: 9px; }
 /* A compact byline sits above the reply, leaving its full width available to prose. */

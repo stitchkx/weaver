@@ -99,3 +99,22 @@ test('ai-girls directory matches CREDITS.md 1-to-1, meets size/dimension rules, 
     }
   }
 });
+
+test('computeFamilyBadges assigns 2 and 3 to duplicate family members without custom seat avatars', () => {
+  const badges = avatars.computeFamilyBadges([
+    {id: 's1', model: 'codex/gpt-5-a', hasSeatImage: false},
+    {id: 's2', model: 'codex/gpt-5-b', hasSeatImage: false},
+    {id: 's3', model: 'codex/gpt-5-c', hasSeatImage: false},
+  ]);
+  assert.equal(badges.has('s1'), false);
+  assert.equal(badges.get('s2')?.badgeText, '2');
+  assert.equal(badges.get('s3')?.badgeText, '3');
+
+  const withCustom = avatars.computeFamilyBadges([
+    {id: 's1', model: 'codex/gpt-5-a', hasSeatImage: false},
+    {id: 's2', model: 'codex/gpt-5-b', hasSeatImage: true},
+    {id: 's3', model: 'codex/gpt-5-c', hasSeatImage: false},
+  ]);
+  assert.equal(withCustom.has('s2'), false);
+  assert.equal(withCustom.get('s3')?.badgeText, '2');
+});

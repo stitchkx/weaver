@@ -108,10 +108,40 @@
     img.dataset.avatarKind = resolved.kind;
     img.dataset.avatarFamily = resolved.family;
     if (resolved.credit) img.title = resolved.credit;
+    if (opts && opts.badgeText) {
+      const wrap = doc.createElement('span');
+      wrap.className = 'ai-avatar-wrap';
+      wrap.style.setProperty('--avatar-size', `${resolved.sizePx}px`);
+      const badge = doc.createElement('span');
+      badge.className = 'ai-avatar-badge';
+      badge.textContent = String(opts.badgeText);
+      if (opts.badgeColor) badge.style.backgroundColor = opts.badgeColor;
+      wrap.append(img, badge);
+      return wrap;
+    }
     return img;
   }
 
-  const api = {AI_GIRL_FAMILIES, FAMILY_META, detectFamily, minimalSvgDataUrl, resolveAvatar, createAvatarElement};
+  const SEAT_COLORS = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#e11d48', '#0891b2', '#4f46e5', '#65a30d'];
+
+  function computeFamilyBadges(members = []) {
+    const counts = new Map();
+    const result = new Map();
+    members.forEach((m, idx) => {
+      if (!m || m.hasSeatImage) return;
+      const fam = detectFamily(m.model || m.label || '');
+      const ord = (counts.get(fam) || 0) + 1;
+      counts.set(fam, ord);
+      if (ord >= 2) {
+        const info = {badgeText: String(ord), badgeColor: SEAT_COLORS[idx % SEAT_COLORS.length]};
+        if (m.id !== undefined) result.set(m.id, info);
+        if (m.model !== undefined && !result.has(m.model)) result.set(m.model, info);
+      }
+    });
+    return result;
+  }
+
+  const api = {AI_GIRL_FAMILIES, FAMILY_META, SEAT_COLORS, detectFamily, minimalSvgDataUrl, resolveAvatar, createAvatarElement, computeFamilyBadges};
   globalScope.weaverAvatars = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

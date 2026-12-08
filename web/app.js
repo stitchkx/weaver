@@ -765,6 +765,15 @@ function identity(author, seatId) {
 function isImage(value) { return typeof value === 'string' && window.roundtableAvatar?.isImage(value); }
 function avatarNode(speaker, sizePx = 32) {
   if (window.weaverAvatars) {
+    let badgeInfo = null;
+    if (window.weaverAvatars.computeFamilyBadges && typeof room !== 'undefined' && room?.seats?.length) {
+      const roomBadges = window.weaverAvatars.computeFamilyBadges(room.seats.map(s => ({
+        id: s.id,
+        model: s.model || s.label,
+        hasSeatImage: isImage(preferences?.seats?.[s.id]?.image),
+      })));
+      badgeInfo = roomBadges.get(speaker.id) || null;
+    }
     return window.weaverAvatars.createAvatarElement(document, {
       model: speaker.model || speaker.name,
       label: speaker.name,
@@ -772,6 +781,8 @@ function avatarNode(speaker, sizePx = 32) {
       familyImages: preferences.familyAvatars,
       style: preferences.avatarStyle === 'minimal' ? 'minimal' : 'ai-girls',
       sizePx,
+      badgeText: isImage(speaker.image) ? '' : (badgeInfo?.badgeText || ''),
+      badgeColor: badgeInfo?.badgeColor || '',
     });
   }
   if (!isImage(speaker.image)) return element('span', speaker.emoji, 'avatar');
