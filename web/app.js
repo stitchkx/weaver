@@ -179,7 +179,38 @@ function appearance() {
   $('opacity').value = opacity;
   $('opacity-value').textContent = `${opacity}%`;
   if ($('ui-scale')) $('ui-scale').value = String(scale);
+  const avatarStyle = preferences.avatarStyle === 'minimal' ? 'minimal' : 'ai-girls';
+  if ($('avatar-style')) $('avatar-style').value = avatarStyle;
+  renderAvatarPreview(avatarStyle);
 }
+function renderAvatarPreview(style) {
+  const host = $('avatar-preview-strip');
+  if (!host || !window.weaverAvatars) return;
+  host.replaceChildren(...['claude', 'deepseek', 'gpt', 'gemini', 'qwen', 'mimo'].map(fam =>
+    window.weaverAvatars.createAvatarElement(document, {model: fam, label: fam, style, sizePx: 64})
+  ));
+}
+$('avatar-style')?.addEventListener('change', () => {
+  preferences.avatarStyle = $('avatar-style').value === 'minimal' ? 'minimal' : 'ai-girls';
+  appearance();
+  changed();
+  void savePreferences();
+  rendered = []; timeline.replaceChildren(); render();
+});
+$('avatar-credits-btn')?.addEventListener('click', async () => {
+  const body = $('avatar-credits-body');
+  const dlg = $('avatar-credits-dialog');
+  if (!body || !dlg) return;
+  body.textContent = '...';
+  dlg.showModal();
+  try {
+    const res = await fetch('/avatars/ai-girls/CREDITS.md');
+    body.textContent = res.ok ? await res.text() : `HTTP ${res.status}`;
+  } catch (err) {
+    body.textContent = String(err);
+  }
+});
+$('avatar-credits-close')?.addEventListener('click', () => $('avatar-credits-dialog')?.close());
 function setUiScale(next) {
   const value = UI_SCALES.includes(Number(next)) ? Number(next) : 100;
   preferences.uiScale = value;
@@ -430,7 +461,17 @@ function identity(author, seatId) {
   return {...profile(index), name: nickname ? `${modelName}（${nickname}）` : modelName};
 }
 function isImage(value) { return typeof value === 'string' && window.roundtableAvatar?.isImage(value); }
-function avatarNode(speaker) {
+function avatarNode(speaker, sizePx = 32) {
+  if (window.weaverAvatars) {
+    return window.weaverAvatars.createAvatarElement(document, {
+      model: speaker.model || speaker.name,
+      label: speaker.name,
+      seatImage: isImage(speaker.image) ? speaker.image : '',
+      familyImages: preferences.familyAvatars,
+      style: preferences.avatarStyle === 'minimal' ? 'minimal' : 'ai-girls',
+      sizePx,
+    });
+  }
   if (!isImage(speaker.image)) return element('span', speaker.emoji, 'avatar');
   const image = element('img', undefined, 'avatar'); image.alt = ''; image.src = speaker.image;
   return image;

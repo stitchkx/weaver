@@ -73,7 +73,7 @@ ASSETS = {'/': ('index.html', 'text/html'), '/index.html': ('index.html', 'text/
           '/codex-preview.mjs': ('codex-preview.mjs', 'text/javascript'),
           '/providers.css': ('providers.css', 'text/css'),
           '/smol-toml.mjs': ('smol-toml.mjs', 'text/javascript'),
-          '/providers.js': ('providers.js', 'text/javascript'), '/themes.js': ('themes.js', 'text/javascript'), '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
+          '/providers.js': ('providers.js', 'text/javascript'), '/themes.js': ('themes.js', 'text/javascript'), '/ai-avatars.js': ('ai-avatars.js', 'text/javascript'), '/app.js': ('app.js', 'text/javascript'), '/style.css': ('style.css', 'text/css')}
 RANGES = {'room_tokens': (1, MAX_ROOM), 'reply_tokens': (1, 8192),
           'context_tokens': (1, 65536), 'max_rounds': (1, 100)}
 FIELDS = set(RANGES) | {'topic', 'models', 'converge_at', 'blind'}
@@ -689,7 +689,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
             if request.method not in ('GET', 'HEAD', 'OPTIONS') or request.path == '/ws':
                 if request.headers.getall('Origin', []) != [origin]:
                     raise Problem(403, '请求来源无效。')
-            if request.path not in ASSETS and (request.method, request.path) != ('POST', '/api/session'):
+            if request.path not in ASSETS and not request.path.startswith('/avatars/ai-girls/') and (request.method, request.path) != ('POST', '/api/session'):
                 if not key_matches(request.cookies.get(cookie_name), session):
                     raise Problem(401, '请通过启动链接建立本机会话。')
                 request[SESSION_USER] = OWNER
@@ -778,6 +778,18 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
     async def static(request):
         name, mime = ASSETS[request.path]
         return web.Response(body=asset(name), content_type=mime, charset='utf-8')
+
+    async def avatar_asset(request):
+        name = request.match_info.get('name', '')
+        if not re.fullmatch(r'(?:[a-z0-9-]+-(?:128|256)\.webp|CREDITS\.md)', name):
+            raise Problem(404, '未找到头像资源。')
+        try:
+            raw = asset(f'avatars/ai-girls/{name}')
+        except FileNotFoundError:
+            raise Problem(404, '未找到头像资源。') from None
+        if name.endswith('.webp'):
+            return web.Response(body=raw, content_type='image/webp')
+        return web.Response(body=raw, content_type='text/markdown', charset='utf-8')
 
     async def authenticate(request):
         nonlocal bootstrap, session
@@ -1008,6 +1020,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
     register_artifacts(app, lambda: service.store, object_body, Problem)
     for path in ASSETS:
         app.router.add_get(path, static)
+    app.router.add_get('/avatars/ai-girls/{name}', avatar_asset)
     app.router.add_routes([
         web.post('/api/imports', import_archive),
         web.post('/api/rooms/{id}/archive', archive_chat),

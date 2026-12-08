@@ -121,8 +121,9 @@ main { background: color-mix(in srgb, var(--paper) var(--glass), transparent); }
 .table-mark i:nth-child(3) { top: 14px; right: -6px; }
 #members { display: inline-flex; align-items: center; border-radius: 30px; padding: 6px 12px 6px 7px; background: var(--quiet); font-size: 13px; }
 #members:hover { background: var(--tint); }
-.avatar { display: inline-grid; place-items: center; width: 26px; height: 26px; flex: none; object-fit: cover; border-radius: 50%; background: var(--quiet); font-size: 16px; line-height: 1; }
-#members .avatar { width: 23px; height: 23px; margin-right: -3px; background: var(--surface); box-shadow: 0 0 0 1px var(--quiet); }
+.avatar { display: inline-grid; place-items: center; width: 32px; height: 32px; flex: none; object-fit: cover; border-radius: var(--radius); background: var(--quiet); font-size: 16px; line-height: 1; }
+.ai-avatar { object-fit: cover; border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent); background: transparent; }
+#members .avatar { width: 24px; height: 24px; margin-right: -3px; background: var(--surface); box-shadow: 0 0 0 1px var(--quiet); }
 #members span:last-child { margin-left: 9px; }
 /* A compact byline sits above the reply, leaving its full width available to prose. */
 #timeline { list-style: none; margin: 0; padding: 0; }
@@ -130,7 +131,7 @@ main { background: color-mix(in srgb, var(--paper) var(--glass), transparent); }
 .message { position: relative; margin-bottom: clamp(25px, 3.8vh, 40px); }
 .message > .avatar { position: absolute; inset: 0 auto auto 0; }
 .copy { min-width: 0; }
-.author { display: flex; align-items: center; min-height: 26px; padding-left: 35px; margin-bottom: 9px; color: var(--muted); font-size: .833rem; font-weight: 600; overflow-wrap: anywhere; }
+.author { display: flex; align-items: center; min-height: 32px; padding-left: 42px; margin-bottom: 9px; color: var(--muted); font-size: .833rem; font-weight: 600; overflow-wrap: anywhere; }
 .bubble { margin: 0; font-size: clamp(1.02rem, 1.12vw, 1.15rem); line-height: 1.83; overflow-wrap: anywhere; white-space: pre-wrap; }
 .bubble:has(> :is(p, h1, h2, h3, h4, ul, ol, pre, blockquote, table)) { white-space: normal; }
 .bubble :is(h1,h2,h3,h4,h5,h6) { margin: 1.25em 0 .38em; font-family: var(--serif); font-weight: 650; line-height: 1.45; text-wrap: pretty; }
@@ -364,6 +365,11 @@ button.filled:hover { background: var(--accent); color: var(--surface); }
 .appearance-density-lines i { display: block; height: 2px; border-radius: 2px; background: var(--muted); }
 .appearance-footer { display: flex; justify-content: flex-end; padding-top: 8px; border-top: 1px solid var(--line); }
 #appearance-reset-all { padding: 7px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); font-size: 13px; }
+.avatar-preview-strip { display: flex; flex-wrap: wrap; gap: 10px; margin: 8px 0; }
+.avatar-preview-strip .ai-avatar { width: 64px; height: 64px; }
+#avatar-credits-btn { justify-self: start; padding: 5px 8px; color: var(--accent); text-decoration: underline; font-size: 13px; }
+#avatar-credits-dialog { width: min(760px, 94vw); }
+#avatar-credits-body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 68dvh; overflow: auto; font: 12px/1.6 var(--mono); background: var(--paper); padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); }
 @media (max-width: 560px) {
   .appearance-cards-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .appearance-cards-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }

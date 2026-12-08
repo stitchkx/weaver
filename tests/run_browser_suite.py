@@ -36,6 +36,7 @@ CASES = (
     ('chatgpt_browser.py', (), False),
     ('ui_scale_browser.py', (), False),
     ('theme_settings_browser.py', (), False),
+    ('avatars_browser.py', (), False),
 )
 
 
