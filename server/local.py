@@ -726,7 +726,33 @@ class Service:
             self.quarantined.discard(room_id)
         self.loop.call_soon_threadsafe(self.invalidate, room_id)
 
-    def post(self, room_id: str, user: str, text: str, client_id: str | None = None) -> dict:
+    def prepare_web_research(self, room_id: str, text: str, client_id: str | None = None) -> dict:
+        if room_id in self.intent_busy:
+            raise Problem(409, '正在识别草稿，请稍后发送。')
+        room = self.rooms.get(room_id)
+        if room is None:
+            return {'action': 'skip'}
+        if client_id is not None:
+            accepted = self.accepted_posts.get(room_id, {})
+            if client_id in accepted:
+                if accepted[client_id] != text:
+                    raise Problem(409, 'client_id 已用于另一条消息。')
+                return {'action': 'duplicate', 'state': snapshot(room)}
+        if not isinstance(room, ChatRoom) or not room.seats or text.lstrip().startswith('/'):
+            return {'action': 'skip'}
+        planner = room.by_id.get(room.lead_writer) if room.lead_writer else None
+        planner = planner or room.seats[0]
+        est_in = estimate_messages([
+            {'role': 'system', 'content': web_research.RESEARCH_SYSTEM_PROMPT},
+            {'role': 'user', 'content': str(text or '')[:2000]},
+        ])
+        if room.budget.spent + est_in + 400 > room.budget.limit:
+            return {'action': 'budget_exhausted'}
+        return {'action': 'run', 'planner': planner}
+
+    def post(self, room_id: str, user: str, text: str, client_id: str | None = None,
+             web_context: str = '', web_hint: str = '',
+             web_charge: tuple[str, int, int, bool] | None = None) -> dict:
         if room_id in self.intent_busy:
             raise Problem(409, '正在识别草稿，请稍后发送。')
         room = self.rooms.get(room_id)
@@ -742,7 +768,15 @@ class Service:
                 return snapshot(room)
         validate_command_input(room, text)
         try:
+            if web_charge is not None and isinstance(room, ChatRoom):
+                seat_id, tin, tout, est = web_charge
+                room.budget.charge(seat_id, tin, tout, est)
             room.post(user, text)
+            if isinstance(room, ChatRoom):
+                if web_context:
+                    room._web_context = web_context
+                if web_hint:
+                    room._emit('hint', text=web_hint)
             if client_id is not None:
                 accepted[client_id] = text
             return self.advance_chat(room) if isinstance(room, ChatRoom) else snapshot(room)
@@ -1127,17 +1161,26 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
         if 'web_search' in data and type(data['web_search']) is not bool:
             raise Problem(400, 'web_search 必须为布尔值。')
         text = validated_text(data['text'], '发言', 8000)
-        research_res = None
+        web_context = ''
+        web_hint = ''
+        web_charge = None
         if want_web:
-            room_obj = service.rooms.get(rid)
-            if isinstance(room_obj, ChatRoom) and room_obj.seats:
-                planner = room_obj.by_id.get(room_obj.lead_writer) if room_obj.lead_writer else None
-                planner = planner or room_obj.seats[0]
+            prep = await service.command(service.prepare_web_research, rid, text, client_id)
+            if prep['action'] == 'duplicate':
+                return web.json_response(present(prep['state']))
+            if prep['action'] == 'budget_exhausted':
+                web_hint = '额度不足，未联网'
+            elif prep['action'] == 'run':
+                planner = prep['planner']
                 prov, api_key = service.web_search.resolve_default()
+                recorded_charge: list[tuple[str, int, int, bool]] = []
 
                 def _plan_once(msgs):
                     r = planner.reply(msgs, 400)
-                    return r.text if r is not None else ''
+                    if r is not None:
+                        recorded_charge.append((planner.id, r.tokens_in, r.tokens_out, r.estimated))
+                        return r.text
+                    return ''
 
                 try:
                     research_res = await asyncio.to_thread(
@@ -1150,20 +1193,20 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
                     )
                 except Exception:
                     research_res = None
-        state = await service.command(service.post, rid, request[SESSION_USER], text, client_id)
-        if research_res:
-            room_obj = service.rooms.get(rid)
-            if isinstance(room_obj, ChatRoom):
-                if research_res.get('context_block'):
-                    room_obj._web_context = research_res['context_block']
-                q_cnt = len(research_res.get('queries') or [])
-                s_cnt = len(research_res.get('sources') or [])
-                if q_cnt or research_res.get('notice'):
-                    summary_line = f"已联网查询：搜索词 ×{q_cnt}、网页 ×{s_cnt}" if q_cnt else research_res.get('notice', '')
-                    room_obj._emit('hint', text=summary_line)
-                    state = snapshot(room_obj)
-                    service.save_room(room_obj, state)
-                    invalidate(rid)
+                if recorded_charge:
+                    web_charge = recorded_charge[0]
+                if research_res:
+                    web_context = research_res.get('context_block') or ''
+                    q_cnt = len(research_res.get('queries') or [])
+                    s_cnt = len(research_res.get('sources') or [])
+                    if q_cnt:
+                        web_hint = f"已联网查询：搜索词 ×{q_cnt}、网页 ×{s_cnt}"
+                    elif research_res.get('notice'):
+                        web_hint = research_res['notice']
+        state = await service.command(
+            service.post, rid, request[SESSION_USER], text, client_id,
+            web_context, web_hint, web_charge,
+        )
         return web.json_response(present(state))
 
     async def export(request):

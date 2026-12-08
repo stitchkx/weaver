@@ -1372,6 +1372,7 @@ $('composer').onsubmit = async event => {
   if (!message || $('send').disabled || room?.archived) return;
   if (room && /^\/(续|renew)\s+\d+$/.test(message) && !window.confirm(text('app.chat.confirmCommand', {command:message}))) return;
   const originalDraftKey = chatDraftKey();
+  const wantWeb = isChatWebOn();
   const draftWarning = () => ui.language === 'en'
     ? 'Could not save the draft locally. After restarting, a repeated send may not be detected.'
     : '草稿未能保存到本机，重启后可能无法识别重复发送。';
@@ -1393,6 +1394,7 @@ $('composer').onsubmit = async event => {
         room_tokens:roomTokens, ...savedLimits(), converge_at:0.8, max_rounds:4, blind:false,
         discussion_rounds:discussionRounds, lead_writer:leadWriter});
       selected = String(created.id);
+      if (wantWeb) chatWebEnabled.set(selected, true);
       clearTimeout(chatDraftTimer);
       draftDirty = false;
       draftDeadline = performance.now() + 1500;
@@ -1416,7 +1418,7 @@ $('composer').onsubmit = async event => {
         pendingPost = {id:selected, draft, key:savedId || crypto.randomUUID().replaceAll('-', '')};
       }
       payload.client_id = pendingPost.key;
-      if (isChatWebOn()) payload.web_search = true;
+      if (wantWeb || isChatWebOn()) payload.web_search = true;
       draftDeadline ??= performance.now() + 1500;
       // Only bound the wait. Late saves and the eventual clear must stay in order.
       if (await waitForDraftWrite(saveChatDraft(chatDraftKey(), draft, payload.client_id), draftDeadline)) {

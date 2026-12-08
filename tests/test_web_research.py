@@ -218,5 +218,190 @@ class WebResearchTests(unittest.TestCase):
             self.assertEqual(key, 'BSA-secret-token-9876')
 
 
+class ChatWebResearchIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def _run_with_mock_gateway(self, body_fn):
+        from unittest.mock import patch
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+        from server.local import create_app
+
+        recorded_member_prompts: list[tuple[str, str]] = []
+        plan_calls = {'n': 0}
+        fetch_calls = {'n': 0}
+
+        def fake_fetch(url, **_kw):
+            fetch_calls['n'] += 1
+            if 'geocoding-api.open-meteo.com' in url:
+                return {
+                    'url': url, 'status': 200, 'content_type': 'application/json',
+                    'raw_text': json.dumps({'results': [{'name': '北京', 'latitude': 39.904, 'longitude': 116.407}]}),
+                    'text': '', 'truncated': False, 'fetched_at': '2026-12-08T00:00:00+00:00',
+                }
+            return {
+                'url': url, 'status': 200, 'content_type': 'application/json',
+                'raw_text': json.dumps({'daily': {
+                    'time': ['2026-12-05', '2026-12-06'],
+                    'weather_code': [0, 1],
+                    'temperature_2m_min': [-4.0, -3.5],
+                    'temperature_2m_max': [5.0, 6.2],
+                    'precipitation_sum': [0.0, 0.0],
+                }}),
+                'text': '', 'truncated': False, 'fetched_at': '2026-12-08T00:00:00+00:00',
+            }
+
+        async def fake_models(_req):
+            return web.json_response({'data': [
+                {'id': 'deepseek/deepseek-chat'},
+                {'id': 'codex/gpt-5'},
+                {'id': 'google/gemini-2.5-flash'},
+            ]})
+
+        async def fake_chat(req):
+            body = await req.json()
+            model = body.get('model', '')
+            sys_msg = body['messages'][0]['content']
+            if 'web and weather lookup queries' in sys_msg:
+                plan_calls['n'] += 1
+                return web.json_response({
+                    'choices': [{'message': {'content': json.dumps({
+                        'weather': [{'place': '北京', 'start': '2026-12-05', 'end': '2026-12-06'}],
+                        'queries': [],
+                    })}}],
+                    'usage': {'prompt_tokens': 30, 'completion_tokens': 20},
+                })
+            recorded_member_prompts.append((model, sys_msg))
+            return web.json_response({
+                'choices': [{'message': {'content': f'[{model}] 已参考北京天气 6.2°C。'}}],
+                'usage': {'prompt_tokens': 40, 'completion_tokens': 15},
+            })
+
+        gw_app = web.Application()
+        gw_app.router.add_get('/v1/models', fake_models)
+        gw_app.router.add_post('/v1/chat/completions', fake_chat)
+        gw_runner = web.AppRunner(gw_app)
+        await gw_runner.setup()
+        gw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        gw_sock.bind(('127.0.0.1', 0))
+        gw_sock.listen(16)
+        gw_port = gw_sock.getsockname()[1]
+        await web.SockSite(gw_runner, gw_sock).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch('server.local.GATEWAY', ('127.0.0.1', gw_port)), \
+                    patch('server.web_research.safe_fetch', side_effect=fake_fetch):
+                import aiohttp
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.bind(('127.0.0.1', 0))
+                sock.listen(16)
+                port = sock.getsockname()[1]
+                authority = f'127.0.0.1:{port}'
+                app = create_app(authority, 'fixture', Path(tmp) / 'data')
+                runner = web.AppRunner(app)
+                await runner.setup()
+                await web.SockSite(runner, sock).start()
+                try:
+                    origin = f'http://{authority}'
+                    async with aiohttp.ClientSession(base_url=origin, cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+                        res = await client.post('/api/session', json={'token': 'fixture'}, headers={'Origin': origin})
+                        self.assertEqual(res.status, 200)
+                        await body_fn(client, origin, recorded_member_prompts, plan_calls, fetch_calls)
+                finally:
+                    await runner.cleanup()
+        finally:
+            await gw_runner.cleanup()
+
+    async def test_chat_web_research_all_three_members_receive_data_and_dedup_and_budget(self):
+        async def check(client, origin, recorded_member_prompts, plan_calls, fetch_calls):
+            hdrs = {'Origin': origin}
+            # 1) Create a 3-member chat room with discussion_rounds=1
+            r = await client.post('/api/rooms', json={
+                'mode': 'chat',
+                'topic': '天气讨论',
+                'models': ['deepseek/deepseek-chat', 'codex/gpt-5', 'google/gemini-2.5-flash'],
+                'room_tokens': 20000,
+                'context_tokens': 3000,
+                'reply_tokens': 400,
+                'converge_at': 0.8,
+                'max_rounds': 6,
+                'blind': False,
+                'discussion_rounds': 1,
+            }, headers=hdrs)
+            self.assertEqual(r.status, 200)
+            rid = (await r.json())['id']
+            # Set pace=3 so all 3 members speak automatically
+            await client.post(f'/api/rooms/{rid}/post', json={'text': '/pace 3'}, headers=hdrs)
+
+            cid = 'a' * 32
+            p1 = await client.post(f'/api/rooms/{rid}/post', json={
+                'text': '查一下北京 12 月 5-6 日天气',
+                'client_id': cid,
+                'web_search': True,
+            }, headers=hdrs)
+            self.assertEqual(p1.status, 200)
+            state1 = await p1.json()
+            # Hint emitted before/with first response
+            self.assertTrue(any('已联网查询' in m.get('text', '') for m in state1.get('messages', [])))
+
+            # Wait until all 3 members finish replying
+            for _ in range(80):
+                d = await (await client.get(f'/api/rooms/{rid}', headers=hdrs)).json()
+                if not d.get('thinking') and len(recorded_member_prompts) >= 3:
+                    break
+                await asyncio.sleep(0.05)
+
+            self.assertGreaterEqual(len(recorded_member_prompts), 3)
+            # ALL 3 members (including the 1st member!) received title & content in system prompt
+            for idx, (_model, sys_prompt) in enumerate(recorded_member_prompts[:3]):
+                self.assertIn('北京 天气', sys_prompt, f'member #{idx + 1} missing research title')
+                self.assertIn('6.2', sys_prompt, f'member #{idx + 1} missing research content')
+
+            # Planner model call was charged to room budget (50 tokens + 3*55 = 215)
+            d_after = await (await client.get(f'/api/rooms/{rid}', headers=hdrs)).json()
+            self.assertGreaterEqual(d_after['spent'], 50 + 3 * 55)
+
+            # 2) Same client_id sent again MUST NOT call planner or search service again
+            prev_plan = plan_calls['n']
+            prev_fetch = fetch_calls['n']
+            p2 = await client.post(f'/api/rooms/{rid}/post', json={
+                'text': '查一下北京 12 月 5-6 日天气',
+                'client_id': cid,
+                'web_search': True,
+            }, headers=hdrs)
+            self.assertEqual(p2.status, 200)
+            self.assertEqual(plan_calls['n'], prev_plan)
+            self.assertEqual(fetch_calls['n'], prev_fetch)
+
+            # 3) Budget exhausted: room_tokens=450 (< est_in + 400 for planner) skips web research, still posts message
+            r_low = await client.post('/api/rooms', json={
+                'mode': 'chat',
+                'topic': '低额度测试',
+                'models': ['deepseek/deepseek-chat'],
+                'room_tokens': 450,
+                'context_tokens': 200,
+                'reply_tokens': 200,
+                'converge_at': 0.8,
+                'max_rounds': 6,
+                'blind': False,
+                'discussion_rounds': 1,
+            }, headers=hdrs)
+            self.assertEqual(r_low.status, 200)
+            rid_low = (await r_low.json())['id']
+
+            plan_before_low = plan_calls['n']
+            fetch_before_low = fetch_calls['n']
+            p_low = await client.post(f'/api/rooms/{rid_low}/post', json={
+                'text': '额度不够还想联网',
+                'web_search': True,
+            }, headers=hdrs)
+            self.assertEqual(p_low.status, 200)
+            low_state = await p_low.json()
+            self.assertEqual(plan_calls['n'], plan_before_low)
+            self.assertEqual(fetch_calls['n'], fetch_before_low)
+            self.assertTrue(any('额度不够还想联网' in m.get('text', '') for m in low_state.get('messages', [])))
+            self.assertTrue(any('额度不足，未联网' in m.get('text', '') for m in low_state.get('messages', [])))
+
+        await self._run_with_mock_gateway(check)
+
+
 if __name__ == '__main__':
     unittest.main()

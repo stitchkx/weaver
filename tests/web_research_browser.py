@@ -38,7 +38,13 @@ async def main():
         }
 
     async def fake_models(_req):
-        return web.json_response({'data': [{'id': 'deepseek/deepseek-chat'}]})
+        return web.json_response({'data': [
+            {'id': 'deepseek/deepseek-chat'},
+            {'id': 'google/gemini-2.5-pro'},
+            {'id': 'qwen-cn/qwen-max'},
+        ]})
+
+    chat_member_prompts = []
 
     async def fake_chat(req):
         body = await req.json()
@@ -57,13 +63,20 @@ async def main():
                 'choices': [{'message': {'content': json.dumps({'paths': []})}}],
                 'usage': {'prompt_tokens': 10, 'completion_tokens': 5},
             })
-        assert '2026-12-05' in user_msg and '6.2' in user_msg, f'weather data missing in prompt: {user_msg[:400]}'
+        # Work mode JSON reply vs Chat mode plain reply
+        if 'Return one JSON object' in sys_msg or '"task":' in user_msg:
+            assert '2026-12-05' in user_msg and '6.2' in user_msg, f'weather data missing in prompt: {user_msg[:400]}'
+            return web.json_response({
+                'choices': [{'message': {'content': json.dumps({
+                    'summary': '已根据北京 12 月 5–8 日天气（最高 6.2°C）生成 Excel 表格。',
+                    'changes': [{'path': 'beijing-weather.xlsx', 'text': 'Date,Low,High\n2026-12-05,-4.0,5.0\n2026-12-06,-3.5,6.2\n'}],
+                })}}],
+                'usage': {'prompt_tokens': 25, 'completion_tokens': 20},
+            })
+        chat_member_prompts.append(sys_msg)
         return web.json_response({
-            'choices': [{'message': {'content': json.dumps({
-                'summary': '已根据北京 12 月 5–8 日天气（最高 6.2°C）生成 Excel 表格。',
-                'changes': [{'path': 'beijing-weather.xlsx', 'text': 'Date,Low,High\n2026-12-05,-4.0,5.0\n2026-12-06,-3.5,6.2\n'}],
-            })}}],
-            'usage': {'prompt_tokens': 25, 'completion_tokens': 20},
+            'choices': [{'message': {'content': '对话成员已收到北京天气 6.2°C 资料。'}}],
+            'usage': {'prompt_tokens': 20, 'completion_tokens': 12},
         })
 
     gw_app = web.Application()
@@ -83,12 +96,22 @@ async def main():
         ws_dir = Path(tmp) / 'ws'
         ws_dir.mkdir()
         (ws_dir / 'readme.txt').write_text('weather workspace\n', encoding='utf-8')
+        data_dir = Path(tmp) / 'data'
+        data_dir.mkdir()
+        (data_dir / 'appearance.json').write_text(json.dumps({
+            'seats': {
+                's1': {'model': 'deepseek/deepseek-chat'},
+                's2': {'model': 'google/gemini-2.5-pro'},
+                's3': {'model': 'qwen-cn/qwen-max'},
+            },
+            'chatDiscussionRounds': 1,
+        }), encoding='utf-8')
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.bind(('127.0.0.1', 0))
         sock.listen(16)
         port = sock.getsockname()[1]
         authority = f'127.0.0.1:{port}'
-        app = create_app(authority, 'fixture', Path(tmp) / 'data', startup_workspace=WorkspaceFiles(ws_dir))
+        app = create_app(authority, 'fixture', data_dir, startup_workspace=WorkspaceFiles(ws_dir))
         runner = web.AppRunner(app)
         await runner.setup()
         await web.SockSite(runner, sock).start()
@@ -128,8 +151,24 @@ async def main():
                 await expect(page.locator('#work-web-research')).to_contain_text('已联网查询：搜索词 ×1、网页 ×1')
                 await expect(page.locator('#work-agents')).to_contain_text('6.2°C', timeout=10000)
 
+                # Switch to chat mode and verify chat web research gives the VERY FIRST member the weather data
+                await page.locator('#mode-chat').click()
+                chat_web_btn = page.locator('#chat-web-search')
+                await expect(chat_web_btn).to_be_visible()
+                await chat_web_btn.click()
+                await expect(chat_web_btn).to_have_attribute('aria-pressed', 'true')
+                await page.locator('#message').fill('帮我看看北京 12 月 5-8 日天气')
+                await expect(page.locator('#send')).to_be_enabled(timeout=5000)
+                await page.locator('#send').click()
+                await expect(page.locator('#timeline')).to_contain_text('对话成员已收到北京天气 6.2°C 资料', timeout=10000)
+                await expect(page.locator('#timeline')).to_contain_text('已联网查询')
+                assert len(chat_member_prompts) >= 1, 'expected at least 1 chat member call'
+                assert '北京 天气' in chat_member_prompts[0] and '6.2' in chat_member_prompts[0], (
+                    f'first chat member missing web research data: {chat_member_prompts[0][:300]}'
+                )
+
                 await browser.close()
-            print('PASS: web research toggle, mocked Open-Meteo weather lookup, proposal data, and query record UI')
+            print('PASS: web research toggle, mocked Open-Meteo weather lookup (work + chat first member), and query record UI')
         finally:
             await runner.cleanup()
             await gw_runner.cleanup()
