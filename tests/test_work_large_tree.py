@@ -147,13 +147,16 @@ class WorkLargeTreeAndRevealTests(unittest.IsolatedAsyncioTestCase):
                     if os.name == 'nt':
                         self.assertEqual(cmd[0], 'explorer')
 
-                # reveal uses /select on Windows without shell=True
+                # reveal uses separate ['/select,', path] args on Windows so paths with commas work safely
+                (root / 'a, b.txt').write_text('comma', encoding='utf-8')
                 mock_popen.reset_mock()
                 mode.reveal_or_open({'workspace_id': 'w1', 'path': 'doc.txt', 'action': 'reveal'})
-                self.assertEqual(mock_popen.call_count, 1)
+                mode.reveal_or_open({'workspace_id': 'w1', 'path': 'a, b.txt', 'action': 'reveal'})
+                self.assertEqual(mock_popen.call_count, 2)
                 if os.name == 'nt':
-                    self.assertEqual(mock_popen.call_args.args[0][0], 'explorer')
-                    self.assertTrue(mock_popen.call_args.args[0][1].startswith('/select,'))
+                    self.assertEqual(mock_popen.call_args_list[0].args[0], ['explorer', '/select,', str(root / 'doc.txt')])
+                    self.assertEqual(mock_popen.call_args_list[1].args[0], ['explorer', '/select,', str(root / 'a, b.txt')])
+                    self.assertFalse(mock_popen.call_args_list[1].kwargs.get('shell', False))
 
                 # Browser preview returns 403
                 mode.browser_preview = True

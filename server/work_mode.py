@@ -1129,7 +1129,7 @@ class WorkMode:
                         raise self.problem(403, '为保障安全，不支持用默认程序打开此类型文件。')
                 else:
                     if os.name == 'nt':
-                        cmd = ['explorer', f'/select,{full_target}']
+                        cmd = ['explorer', '/select,', str(full_target)]
                     elif sys.platform == 'darwin':
                         cmd = ['open', '-R', str(full_target)]
                     else:
