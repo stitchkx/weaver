@@ -120,7 +120,7 @@ async def main():
                 await page.locator('#provider-edit-actions').get_by_text('更换密钥').click()
                 await expect(page.locator('#provider-key')).to_have_value('')
                 await page.locator('#provider-key').fill('fixture-rotated')
-                await page.locator('#provider-form [type=submit]').click()
+                await page.locator('#provider-save').click()
                 await expect(status).to_contain_text('已保存 Relay A')
                 await row.locator('.provider-chevron').click()
                 await page.locator('#provider-edit-actions').get_by_role('button', name='测试回复', exact=False).click()
@@ -135,7 +135,7 @@ async def main():
                 await expect(page.locator('#provider-key')).to_have_value('')
                 await expect(page.locator('#provider-url')).to_have_value(endpoint)
                 await page.locator('#provider-key').fill('second-fixture')
-                await page.locator('#provider-form [type=submit]').click()
+                await page.locator('#provider-save').click()
                 await expect(status).to_contain_text('已保存')
                 records = await rows()
                 assert not records[0]['enabled'] and records[-1]['enabled'] and records[-1]['has_key']
@@ -188,6 +188,8 @@ async def main():
                 await expect(nous_help).to_contain_text('按用量扣除 API 额度')
                 await expect(nous_help).to_contain_text('Hermes')
 
+                page.once('dialog', lambda d: asyncio.create_task(d.accept()))
+                await page.locator('#provider-back').click()
                 await page.locator('[data-category="appearance"]').click()
                 await page.locator('#ui-language').select_option('en')
                 await page.locator('[data-category="providers"]').click()
@@ -212,6 +214,7 @@ async def main():
                 await expect(gemini_help).to_be_hidden()
                 await expect(page.locator('#provider-url')).to_have_value('')
 
+                await page.locator('#provider-back').click()
                 await page.locator('[data-category="appearance"]').click()
                 await page.locator('#ui-language').select_option('zh-CN')
                 await page.locator('[data-category="providers"]').click()
@@ -257,7 +260,7 @@ async def main():
 
                 await model_field.fill('manual-fixture-model')
                 await page.locator('#provider-name').fill('Manual Responses')
-                await page.locator('#provider-form [type=submit]').click()
+                await page.locator('#provider-save').click()
                 await expect(status).to_contain_text('已保存 Manual Responses')
                 manual = (await rows())[-1]
                 assert (manual['base_url'], manual['protocol'], manual['models'], manual['has_key']) == (
@@ -278,6 +281,7 @@ async def main():
                 await key_field.fill('fixture-edit-credential')
                 await discover.click()
                 await expect(model_choice).to_be_checked()
+                page.once('dialog', lambda d: asyncio.create_task(d.accept()))
                 await page.locator('#provider-cancel').click()
                 assert (await rows())[-1] == manual
 

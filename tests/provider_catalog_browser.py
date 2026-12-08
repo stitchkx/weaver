@@ -106,18 +106,56 @@ async def run():
                     }""")
                     assert not overflow, f'overflow at {width}px @ {scale}%: {overflow}'
 
-                # 4. Already-configured OpenAI card shows "已添加" and opens edit view on click
+                # 4. Already-configured OpenAI card shows "已添加" and opens modal dialog on click
                 await page.set_viewport_size({'width': 1280, 'height': 860})
                 await page.evaluate("() => { document.documentElement.style.fontSize = '100%'; }")
                 openai_card = page.locator('#provider-catalog .provider-catalog-card[data-catalog-key="OpenAI"]')
                 badge_text = await openai_card.locator('.provider-added-badge').inner_text()
                 assert badge_text == '已添加', f'expected 已添加 badge, got {badge_text}'
                 await openai_card.click()
-                await page.locator('#provider-form').wait_for(state='visible', timeout=5000)
+                dlg = page.locator('dialog#provider-detail[open]')
+                await dlg.wait_for(state='visible', timeout=5000)
                 assert await page.locator('#provider-name').input_value() == 'OpenAI'
+                assert await page.locator('#provider-delete').is_visible()
+
+                # 5. Unsaved change confirm prompt: dismiss keeps modal open, accept closes and restores focus
+                await page.locator('#provider-name').fill('OpenAI Edited')
+                dismissed = []
+                page.once('dialog', lambda d: (dismissed.append(d.message), asyncio.create_task(d.dismiss())))
+                await page.keyboard.press('Escape')
+                await page.wait_for_timeout(120)
+                assert dismissed and '放弃修改' in dismissed[0], f'expected discard prompt, got {dismissed}'
+                assert await dlg.is_visible(), 'modal should remain open after dismissing discard prompt'
+
+                accepted = []
+                page.once('dialog', lambda d: (accepted.append(d.message), asyncio.create_task(d.accept())))
+                await page.keyboard.press('Escape')
+                await dlg.wait_for(state='hidden', timeout=5000)
+                assert accepted and '放弃修改' in accepted[0]
+
+                # 6. Unified Magpie row in #provider-list opens modal detail and Esc restores focus
+                assert await page.locator('#provider-list details').count() == 0, 'Magpie should not be a <details> block in list'
+                magpie_chevron = page.locator('#provider-list .provider-row[data-provider-type="magpie"] .provider-chevron')
+                await magpie_chevron.click()
+                await dlg.wait_for(state='visible', timeout=5000)
+                await page.locator('#magpie-detail').wait_for(state='visible', timeout=5000)
+                await page.keyboard.press('Escape')
+                await dlg.wait_for(state='hidden', timeout=5000)
+                focused_aria = await page.evaluate("() => document.activeElement?.getAttribute('aria-label') || ''")
+                assert 'Magpie' in focused_aria, f'expected focus restored to Magpie chevron, got {focused_aria!r}'
+
+                # 7. ChatGPT catalog card opens ChatGPT modal without any fabricated quota percentage
+                chatgpt_card = page.locator('#provider-catalog .provider-catalog-card[data-catalog-key="chatgpt"]')
+                await chatgpt_card.click()
+                await dlg.wait_for(state='visible', timeout=5000)
+                await page.locator('#chatgpt-plan').wait_for(state='visible', timeout=5000)
+                chatgpt_text = await page.locator('#chatgpt-plan').inner_text()
+                assert '%' not in chatgpt_text, f'ChatGPT modal must not fabricate quota percentages: {chatgpt_text}'
+                await page.keyboard.press('Escape')
+                await dlg.wait_for(state='hidden', timeout=5000)
 
                 await browser.close()
-            print('PASS: provider catalog layout, brand icons, overflow at 380/1280/1920 & 125%/150%, and added badge')
+            print('PASS: provider catalog layout, brand icons, overflow, unified rows, and modal detail dialog')
         finally:
             await runner.cleanup()
 

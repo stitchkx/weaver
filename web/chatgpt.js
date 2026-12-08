@@ -18,6 +18,48 @@
       return option;
     }));
     if (data.active) picker.value = data.active;
+    const listEl = document.getElementById('chatgpt-account-list');
+    if (listEl) {
+      listEl.replaceChildren(...data.profiles.map(profile => {
+        const row = document.createElement('div');
+        row.className = 'chatgpt-account-row';
+        row.dataset.profileId = profile.id;
+        const main = document.createElement('div');
+        main.className = 'chatgpt-account-main';
+        const title = document.createElement('strong');
+        title.textContent = maskLabel(profile.label) + (profile.pending ? ' · 等待登录' : '');
+        main.append(title);
+        if (profile.plan) {
+          const planBadge = document.createElement('span');
+          planBadge.className = 'supplier-billing';
+          planBadge.textContent = profile.plan;
+          main.append(planBadge);
+        }
+        const actions = document.createElement('div');
+        actions.className = 'chatgpt-account-actions';
+        if (profile.id === data.active) {
+          const activeBadge = document.createElement('span');
+          activeBadge.className = 'supplier-billing';
+          activeBadge.textContent = '当前首选';
+          actions.append(activeBadge);
+        } else if (!profile.pending) {
+          const preferBtn = document.createElement('button');
+          preferBtn.type = 'button';
+          preferBtn.textContent = '设为首选';
+          preferBtn.onclick = () => { picker.value = profile.id; run('select'); };
+          actions.append(preferBtn);
+        }
+        if (!profile.pending && data.status === 'connected') {
+          const discBtn = document.createElement('button');
+          discBtn.type = 'button';
+          discBtn.textContent = '断开';
+          discBtn.onclick = () => { picker.value = profile.id; run('disconnect'); };
+          actions.append(discBtn);
+        }
+        row.append(main, actions);
+        return row;
+      }));
+    }
     buttons.find(b => b.dataset.action === 'disconnect').hidden = data.status !== 'connected';
     buttons.find(b => b.dataset.action === 'models').hidden = !data.sharing;
   }

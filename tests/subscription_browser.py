@@ -114,6 +114,7 @@ async def main():
                         for row in db.listing()['providers']:
                             expected_key = 'sk-cp-' + key if row['name'].startswith('MiniMax') else key
                             assert db.resolve(row['id'], probe=True)[3] == expected_key
+                    await page.locator('#provider-back').click()
                     await page.locator('[data-category="appearance"]').click()
                     await page.locator('#ui-language').select_option('en')
                     await page.locator('[data-category="providers"]').click()

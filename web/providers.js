@@ -91,6 +91,19 @@ const providerSettings = (() => {
     responses: ['OpenAI Responses', '/responses'],
     anthropic: ['Anthropic Messages', '/messages'],
   };
+  const siteUrls = {
+    OpenAI: 'https://platform.openai.com',
+    Anthropic: 'https://console.anthropic.com',
+    DeepSeek: 'https://platform.deepseek.com',
+    Qwen: 'https://dashscope.console.aliyun.com',
+    Gemini: 'https://aistudio.google.com',
+    OpenRouter: 'https://openrouter.ai',
+    'Nous Portal API': 'https://portal.nousresearch.com',
+    'xAI Grok': 'https://console.x.ai',
+    'Kimi API': 'https://platform.moonshot.ai',
+    'Z.AI GLM API': 'https://open.bigmodel.cn',
+    chatgpt: 'https://chatgpt.com',
+  };
   let savedRows = [];
   let magpieSettings;
   let editing = null;
@@ -99,6 +112,8 @@ const providerSettings = (() => {
   let refreshId = 0;
   let busy = false;
   let category = '';
+  let lastTrigger = null;
+  let formSnapshot = null;
 
   function resetDiscovery() {
     discoveryVersion++;
@@ -152,7 +167,20 @@ const providerSettings = (() => {
     return el;
   }
   window.weaverBrands = {resolveBrandSlug, brandAvatar: avatarCircle};
-  function closeEditor() {
+  function currentFormSnapshot() {
+    return JSON.stringify({
+      name: $('provider-name').value || '',
+      protocol: $('provider-protocol').value || '',
+      url: $('provider-url').value || '',
+      key: $('provider-key').value || '',
+      models: $('provider-models').value || '',
+      enabled: Boolean($('provider-enabled').checked),
+    });
+  }
+  function isFormDirty() {
+    return !form.hidden && formSnapshot !== null && currentFormSnapshot() !== formSnapshot;
+  }
+  function closeEditor({restoreFocus = false} = {}) {
     resetImport();
     $('codex-import').open = false;
     $('codex-entries').replaceChildren();
@@ -164,35 +192,108 @@ const providerSettings = (() => {
     $('provider-key').value = '';
     resetDiscovery();
     editing = null;
+    formSnapshot = null;
     form.hidden = true;
     $('provider-edit-actions').hidden = true;
     $('provider-edit-actions').replaceChildren();
     $('chatgpt-plan').hidden = true;
     $('subscription-plans').hidden = true;
-    $('provider-detail').hidden = true;
-    $('provider-browser').hidden = false;
+    $('magpie-detail').hidden = true;
+    $('provider-save').hidden = true;
+    $('provider-delete').hidden = true;
+    $('provider-dialog-enabled-wrap').hidden = true;
+    $('provider-dialog-site').hidden = true;
+    const dlg = $('provider-detail');
+    if (dlg.open && typeof dlg.close === 'function') dlg.close();
+    else dlg.open = false;
+    dlg.hidden = true;
+    if (restoreFocus && lastTrigger && typeof lastTrigger.focus === 'function') {
+      const target = lastTrigger;
+      lastTrigger = null;
+      target.focus();
+    }
   }
-  function openDetailShell(title) {
-    closeEditor();
+  function requestClose() {
+    if (isFormDirty() && !confirm('有未保存的修改，确定放弃修改？')) return false;
+    closeEditor({restoreFocus: true});
+    status.textContent = '';
+    return true;
+  }
+  function openDetailShell(title, opts = {}) {
+    const trigger = opts.trigger ?? (typeof document !== 'undefined' ? document.activeElement : null);
+    closeEditor({restoreFocus: false});
+    lastTrigger = trigger;
     status.textContent = '';
     $('provider-editor-title').textContent = title;
-    $('provider-browser').hidden = true;
-    $('provider-detail').hidden = false;
+    const iconHost = $('provider-dialog-icon');
+    iconHost.replaceChildren();
+    if (opts.iconName || opts.iconKey) {
+      iconHost.append(avatarCircle(opts.iconName || title, opts.iconUrl || '', opts.iconKey || ''));
+    }
+    const siteLink = $('provider-dialog-site');
+    if (opts.siteUrl) {
+      siteLink.href = opts.siteUrl;
+      siteLink.hidden = false;
+    } else {
+      siteLink.hidden = true;
+    }
+    $('provider-save').hidden = !opts.showSave;
+    $('provider-dialog-enabled-wrap').hidden = !opts.showEnabled;
+    const dlg = $('provider-detail');
+    dlg.hidden = false;
+    if (!dlg.open) {
+      if (typeof dlg.showModal === 'function') dlg.showModal();
+      else dlg.open = true;
+    }
   }
   function openChatGPT() {
-    openDetailShell('ChatGPT Plus / Pro');
+    openDetailShell('ChatGPT Plus / Pro', {
+      iconName: 'ChatGPT', iconUrl: 'chatgpt.com', iconKey: 'chatgpt', siteUrl: siteUrls.chatgpt,
+    });
     $('chatgpt-plan').hidden = false;
     window.chatgptPlan?.load();
     $('provider-back').focus();
   }
   function openSubscriptions() {
-    openDetailShell(layoutText('plansTitle'));
+    openDetailShell(layoutText('plansTitle'), {iconName: layoutText('plansTitle'), iconKey: 'plans'});
     $('subscription-plans').hidden = false;
     window.subscriptionPlans?.open();
     $('provider-back').focus();
   }
+  function openMagpie() {
+    openDetailShell(magpieText('title'), {iconName: magpieText('title'), iconKey: 'magpie'});
+    renderMagpieDetail();
+    $('magpie-detail').hidden = false;
+    ($('magpie-port') || $('magpie-retry') || $('provider-back')).focus();
+  }
+  function resolveSiteUrl(row, presetKey) {
+    if (presetKey && siteUrls[presetKey]) return siteUrls[presetKey];
+    if (row) {
+      for (const [k, url] of Object.entries(siteUrls)) {
+        if (row.name.toLowerCase().includes(k.toLowerCase())) return url;
+      }
+      const slug = resolveBrandSlug(row.name, row.base_url);
+      if (slug === 'openai') return siteUrls.OpenAI;
+      if (slug === 'anthropic') return siteUrls.Anthropic;
+      if (slug === 'deepseek') return siteUrls.DeepSeek;
+      if (slug === 'qwen') return siteUrls.Qwen;
+      if (slug === 'gemini') return siteUrls.Gemini;
+      if (slug === 'openrouter') return siteUrls.OpenRouter;
+      if (slug === 'xai') return siteUrls['xAI Grok'];
+      if (slug === 'moonshot') return siteUrls['Kimi API'];
+      if (slug === 'zhipu') return siteUrls['Z.AI GLM API'];
+    }
+    return '';
+  }
   function openEditor(row, presetKey) {
-    openDetailShell(row ? `编辑 ${row.name}` : '添加供应商');
+    openDetailShell(row ? `编辑 ${row.name}` : '添加供应商', {
+      iconName: row ? row.name : (presetKey || '添加供应商'),
+      iconUrl: row ? row.base_url : (presets[presetKey]?.[1] || ''),
+      iconKey: presetKey || '',
+      siteUrl: resolveSiteUrl(row, presetKey),
+      showSave: true,
+      showEnabled: true,
+    });
     editing = row || null;
     $('codex-import').hidden = !!row;
     $('provider-key').placeholder = row?.has_key ? '留空以保留已保存的密钥' : '输入供应商密钥';
@@ -200,7 +301,9 @@ const providerSettings = (() => {
     $('provider-protocol').value = row?.protocol || 'openai';
     $('provider-url').value = row?.base_url || '';
     $('provider-models').value = row?.models.join('\n') || '';
-    $('provider-enabled').checked = row?.enabled ?? true;
+    const isEnabled = row?.enabled ?? true;
+    $('provider-enabled').checked = isEnabled;
+    $('provider-dialog-enabled').checked = isEnabled;
     $('provider-delete').hidden = !row;
     $('provider-preset').parentElement.hidden = !!row;
     $('provider-preset-search').parentElement.hidden = !!row;
@@ -226,6 +329,7 @@ const providerSettings = (() => {
           $('provider-url').value = row.base_url;
           $('provider-models').value = row.models.join('\n');
           updateUrlHint();
+          formSnapshot = currentFormSnapshot();
           $('provider-key').focus();
         }));
       }
@@ -242,8 +346,15 @@ const providerSettings = (() => {
       updateUrlHint();
     }
     form.hidden = false;
+    formSnapshot = currentFormSnapshot();
     (row ? $('provider-name') : presetKey ? $('provider-key') : $('provider-preset')).focus();
   }
+  $('provider-enabled').onchange = () => { $('provider-dialog-enabled').checked = $('provider-enabled').checked; };
+  $('provider-dialog-enabled').onchange = () => { $('provider-enabled').checked = $('provider-dialog-enabled').checked; };
+  $('provider-detail').addEventListener?.('cancel', event => {
+    event.preventDefault();
+    requestClose();
+  });
   function filterPresets() {
     const query = $('provider-preset-search').value.trim().toLowerCase();
     for (const option of $('provider-preset').options) {
@@ -300,18 +411,16 @@ const providerSettings = (() => {
     return button;
   }
   function path(row) { return `${root}/${encodeURIComponent(row.id)}`; }
-  function gatewayCard(previousOpen) {
+  function renderMagpieDetail() {
+    const host = $('magpie-detail');
+    if (!host) return;
     const {port, portSource, defaultPort, gateway} = magpieSettings || {};
     const state = gateway?.catalogStatus;
-    const summary = element('summary', undefined, 'supplier-summary');
-    const title = element('span', undefined, 'supplier-title');
-    title.append(element('strong', magpieText('title')), element('span', layoutText('gateway'), 'supplier-billing'));
+    const box = element('div', undefined, 'magpie-detail-box');
+    box.id = 'magpie-gateway';
+    box.open = state !== 'ready';
     const connection = magpieText(state || 'unknown', {count: gateway?.models.length});
-    summary.append(title, element('small', gateway ? `${connection} · ${gateway.address}` : connection));
-    const details = element('details', undefined, 'provider-details');
-    details.id = 'magpie-gateway';
-    details.open = previousOpen ?? (state !== 'ready');
-    details.append(summary);
+    box.append(element('p', gateway ? `${connection} · ${gateway.address}` : connection, 'supplier-detail'));
 
     const setup = element('form');
     setup.autocomplete = 'off';
@@ -359,9 +468,31 @@ const providerSettings = (() => {
       };
     }
     setup.append(buttons);
-    details.append(setup);
-    const card = element('article', undefined, 'provider-row provider-gateway-card');
-    card.append(details);
+    box.append(setup);
+    host.replaceChildren(box);
+  }
+  function gatewayRow() {
+    const {gateway} = magpieSettings || {};
+    const state = gateway?.catalogStatus;
+    const card = element('article', undefined, 'provider-row');
+    card.setAttribute('data-provider-type', 'magpie');
+    const main = element('div', undefined, 'provider-main');
+    const titleRow = element('div', undefined, 'provider-title-row');
+    titleRow.append(element('strong', magpieText('title')), element('span', layoutText('gateway'), 'supplier-billing'));
+    const connection = magpieText(state || 'unknown', {count: gateway?.models.length});
+    const sub = element('small', gateway ? `${connection} · ${gateway.address}` : connection, 'provider-address');
+    sub.title = gateway ? `${connection} · ${gateway.address}` : connection;
+    main.append(titleRow, sub);
+    const right = element('div', undefined, 'provider-right');
+    const meta = element('span', undefined, 'provider-key-meta');
+    const dot = element('span', undefined, state === 'ready' ? 'provider-dot is-on' : 'provider-dot');
+    dot.setAttribute('aria-hidden', 'true');
+    meta.append(dot, element('span', state === 'ready' ? `${gateway?.models?.length || 0}` : (gateway?.address || '127.0.0.1')));
+    const detailBtn = action('›', openMagpie);
+    detailBtn.className = 'provider-chevron';
+    detailBtn.setAttribute('aria-label', `管理 ${magpieText('title')}`);
+    right.append(meta, detailBtn);
+    card.append(avatarCircle(magpieText('title'), '', 'magpie'), main, right);
     return card;
   }
   async function checkGateway(changes) {
@@ -379,7 +510,6 @@ const providerSettings = (() => {
     const filter = $('provider-filter').value;
     const matches = parts => parts.some(part => part.toLowerCase().includes(query));
     const results = $('provider-list');
-    const magpieOpen = $('magpie-gateway')?.open;
     results.replaceChildren();
     for (const row of savedRows) {
       const protocol = protocols[row.protocol]?.[0] || row.protocol;
@@ -442,8 +572,9 @@ const providerSettings = (() => {
     }
     const gateway = magpieSettings?.gateway;
     if ((!filter || filter === 'gateway') && matches([magpieText('title'), gateway?.address || '', ...(gateway?.models || [])])) {
-      results.append(gatewayCard(magpieOpen));
+      results.append(gatewayRow());
     }
+    renderMagpieDetail();
     if (!results.childElementCount) results.append(element('p', '没有符合条件的供应商。', 'hint'));
     renderCatalog();
   }
@@ -499,10 +630,7 @@ const providerSettings = (() => {
     const groups = [
       {title: layoutText('groupSub'), items: [
         {key: 'chatgpt', name: 'ChatGPT Plus / Pro', sub: layoutText('chatgptSub'), added: hasChatGPT, onClick: openChatGPT},
-        {key: 'magpie', name: magpieText('title'), sub: layoutText('magpieSub'), added: hasMagpie, onClick: () => {
-          const mg = $('magpie-gateway');
-          if (mg) { mg.open = true; mg.scrollIntoView?.({block: 'nearest'}); }
-        }},
+        {key: 'magpie', name: magpieText('title'), sub: layoutText('magpieSub'), added: hasMagpie, onClick: openMagpie},
         {key: 'plans', name: layoutText('plansTitle'), sub: layoutText('plansSub'), added: hasSubPlan, onClick: openSubscriptions},
       ]},
       {title: layoutText('groupApi'), subgroups: [
@@ -579,7 +707,7 @@ const providerSettings = (() => {
     panel.hidden = !panel.hidden;
     $('provider-import-toggle').setAttribute('aria-expanded', String(!panel.hidden));
   };
-  $('provider-back').onclick = () => { closeEditor(); status.textContent = ''; };
+  $('provider-back').onclick = () => { requestClose(); };
   window.addEventListener('weaver:languagechange', () => {
     discoverButton.textContent = discoveryText('action');
     if (!magpieSettings) return;
@@ -830,7 +958,7 @@ const providerSettings = (() => {
       else status.textContent = '请选择要填写的接口。';
     } catch (error) { if (version === generation) status.textContent = error.message; }
   };
-  $('provider-cancel').onclick = () => { closeEditor(); status.textContent = ''; $('provider-add').focus(); };
+  $('provider-cancel').onclick = () => { requestClose(); };
   prefsDialog.addEventListener('close', () => { closeEditor(); status.textContent = ''; category = ''; });
   function show(next) {
     if (next !== 'providers') closeEditor();
@@ -846,6 +974,6 @@ const providerSettings = (() => {
     if ((next === 'providers' || next === 'routes') && previous !== next) refresh().catch(error => { status.textContent = error.message; });
   }
   for (const tab of prefsDialog.querySelectorAll('[data-category]')) tab.onclick = () => show(tab.dataset.category);
-  return {show, refresh, openChatGPT, openSubscriptions, closeEditor};
+  return {show, refresh, openChatGPT, openSubscriptions, openMagpie, openEditor, closeEditor, getSavedRows: () => savedRows};
 })();
 function showCategory(category) { providerSettings.show(category); }

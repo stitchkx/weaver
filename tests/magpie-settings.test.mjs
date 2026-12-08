@@ -38,7 +38,9 @@ function settingsApi(environmentPort) {
   let manualPort = null;
   let connected = Boolean(environmentPort);
   const $ = id => {
-    if (id.startsWith('magpie-')) return $('provider-list').find(node => node.id === id);
+    if (id.startsWith('magpie-') && id !== 'magpie-detail') {
+      return $('magpie-detail').find(node => node.id === id) || $('provider-list').find(node => node.id === id);
+    }
     if (!staticNodes.has(id)) staticNodes.set(id, new Element('div'));
     return staticNodes.get(id);
   };
