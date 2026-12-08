@@ -5,6 +5,7 @@
 这些图片按各自的授权提供，不适用织雀的 PolyForm 许可证。
 
 - 上游整理仓库：`https://github.com/shuaizenge/ai-girls`（提交哈希：`0e4d101171fa1ee6034288748343346131cff62c`）
+- 授权依据：ZipZipPipe 的分享与再创作声明见 https://www.bilibili.com/video/BV1bARXBYEZz/
 - 处理说明：以下所有 `.webp` 头像均从原图手动以脸部为中心裁剪为正方形，并使用 Lanczos 重采样缩小为 128×128 与 256×256 两个尺寸（未放大）。
 - 删除方式：如果作者或权利人要求删除任一形象，在织雀仓库提交 Issue 即可，我们会尽快移除。
 
