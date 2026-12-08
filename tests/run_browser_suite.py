@@ -37,6 +37,7 @@ CASES = (
     ('ui_scale_browser.py', (), False),
     ('theme_settings_browser.py', (), False),
     ('avatars_browser.py', (), False),
+    ('route_topology_browser.py', (), False),
 )
 
 

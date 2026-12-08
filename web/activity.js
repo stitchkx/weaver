@@ -36,28 +36,83 @@
   let activity = null, ledger = null, routeError = '', usageError = '';
   let tab = '', sequence = 0, timer, recentKey, graphKey, usageKey, controlsKey;
   const controls = new Map();
+  const prevActive = new Map();
+  const flashState = new Map();
+  const failedSeats = new Set();
 
   function graphSeats() {
     if (room) return room.seats.map(s => ({...s, name:identity(s.label, s.id).name}));
     return defaults.map((_, i) => ({...profile(i), id:`s${i+1}`}));
   }
-  function routeNode(label, text, cls) {
-    const box = node('div', undefined, `route-node ${cls}`); box.append(node('small', label), node('strong', text)); return box;
+  function routeNode(label, text, cls, extra) {
+    const box = node('div', undefined, `route-node ${cls}`);
+    const head = node('div', undefined, 'route-node-head');
+    if (extra) head.append(extra);
+    const meta = node('div', undefined, 'route-node-meta');
+    meta.append(node('small', label), node('strong', text));
+    head.append(meta);
+    box.append(head);
+    return box;
+  }
+  function routeConnector(active, flash) {
+    const wrap = node('span', undefined, `route-line${active ? ' is-active' : ''}${flash ? ` is-done-${flash}` : ''}`);
+    wrap.setAttribute('aria-hidden', 'true');
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('class', 'route-line-svg');
+    svg.setAttribute('viewBox', '0 0 40 12');
+    svg.setAttribute('preserveAspectRatio', 'none');
+    const line = document.createElementNS(ns, 'line');
+    line.setAttribute('x1', '0'); line.setAttribute('y1', '6');
+    line.setAttribute('x2', '34'); line.setAttribute('y2', '6');
+    const arrow = document.createElementNS(ns, 'polyline');
+    arrow.setAttribute('points', '30,2 36,6 30,10');
+    svg.append(line, arrow);
+    wrap.append(svg);
+    return wrap;
   }
   function drawRoutes() {
     const seats = graphSeats();
     scope.textContent = room ? `当前对话 · ${room.topic}` : '新对话默认配置';
     const rows = seats.map(s => {
-      const active = room && (room.thinking === s.label || activity?.activeCalls.some(c => c.roomId === room.id && c.seatId === s.id));
-      return [s.name, s.id, ...parts(s.model), active ? '调用中' : s.model ? '已配置' : '未启用'];
+      const active = Boolean(room && (room.thinking === s.label || activity?.activeCalls.some(c => c.roomId === room.id && c.seatId === s.id)));
+      const wasActive = Boolean(prevActive.get(s.id));
+      if (active) {
+        failedSeats.delete(s.id);
+      } else if (wasActive) {
+        const last = (activity?.recentCalls || []).find(c => c.seatId === s.id && (!room || c.roomId === room.id));
+        const outcome = last && last.success === false ? 'fail' : 'ok';
+        if (outcome === 'fail') failedSeats.add(s.id);
+        flashState.set(s.id, outcome);
+        setTimeout(() => {
+          if (flashState.get(s.id) === outcome) { flashState.delete(s.id); graphKey = ''; drawRoutes(); }
+        }, 1050);
+      }
+      prevActive.set(s.id, active);
+      const flash = flashState.get(s.id) || '';
+      const hasFail = failedSeats.has(s.id);
+      return [s.name, s.id, ...parts(s.model), active ? '调用中' : s.model ? '已配置' : '未启用', s.model || '', flash, hasFail];
     });
     const key = JSON.stringify(rows);
     if (key !== graphKey) {
       graphKey = key;
-      graph.replaceChildren(...rows.map(([name,id,source,model,state]) => {
-        const row = node('div', undefined, 'route-lane'); row.dataset.active = String(state === '调用中');
-        row.append(routeNode(`席位 ${id}`, name, 'seat-node'),node('i', undefined,'route-line'),routeNode('来源', source, 'source-node'),
-          node('i', undefined,'route-line'),routeNode(state, model, 'model-node')); return row;
+      graph.replaceChildren(...rows.map(([name,id,source,model,state,rawModel,flash,hasFail]) => {
+        const isActive = state === '调用中';
+        const row = node('div', undefined, `route-lane${isActive ? ' is-active' : ''}${flash ? ` is-done-${flash}` : ''}${hasFail ? ' has-fail-dot' : ''}`);
+        row.dataset.active = String(isActive);
+        row.dataset.seatId = id;
+        const av = window.weaverAvatars
+          ? window.weaverAvatars.createAvatarElement(document, {model: rawModel || name, label: name, style: preferences?.avatarStyle === 'minimal' ? 'minimal' : 'ai-girls', sizePx: 28})
+          : null;
+        const seatLabel = isActive ? `席位 ${id} · 正在回复…` : `席位 ${id}`;
+        row.append(
+          routeNode(seatLabel, name, 'seat-node', av),
+          routeConnector(isActive, flash),
+          routeNode('来源', source, 'source-node'),
+          routeConnector(isActive, flash),
+          routeNode(state, model, 'model-node'),
+        );
+        return row;
       }));
       if (!rows.length) graph.append(node('p','当前对话没有模型席位。','hint'));
     }
