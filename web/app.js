@@ -9,7 +9,17 @@ const ui = window.weaverI18n;
 const text = ui.t;
 const systemDark = matchMedia('(prefers-color-scheme: dark)');
 const mobile = matchMedia('(max-width: 720px)');
-const defaults = [ ['🦊', '小狐'], ['🦉', '阿鸮'], ['🐋', '蓝鲸'] ];
+const defaults = [
+  ['🦊', '小狐'], ['🦉', '阿鸮'], ['🐋', '蓝鲸'], ['🐈', '墨猫'],
+  ['🦌', '白鹿'], ['🐢', '玄龟'], ['🦢', '雪鹤'], ['🐇', '玉兔'],
+];
+function seatCount() {
+  const n = Number(preferences?.chatSeatCount);
+  return Number.isInteger(n) && n >= 1 && n <= 8 ? n : 3;
+}
+function activeDefaults() {
+  return defaults.slice(0, seatCount());
+}
 let preferences = {};
 let prefsReady = false;
 let models = [];
@@ -579,7 +589,8 @@ function swapSeats(fromIdx, toIdx) {
 }
 function seatFields() {
   let dragFrom = -1;
-  $('seat-list').replaceChildren(...defaults.map((_, index) => {
+  const count = seatCount();
+  const seatNodes = activeDefaults().map((_, index) => {
     const row = element('div', undefined, 'seat');
     row.draggable = true;
     row.dataset.seatIndex = String(index);
@@ -667,10 +678,28 @@ function seatFields() {
     downBtn.type = 'button';
     downBtn.title = '下移';
     downBtn.setAttribute('aria-label', `下移 ${label}`);
-    downBtn.disabled = index === defaults.length - 1;
+    downBtn.disabled = index === count - 1;
     downBtn.onclick = () => swapSeats(index, index + 1);
 
     controls.append(pickerBtn, toggle, upBtn, downBtn);
+    if (count > 1) {
+      const delBtn = element('button', '×', 'seat-order-btn');
+      delBtn.type = 'button';
+      delBtn.title = '移除成员';
+      delBtn.setAttribute('aria-label', `移除 ${label}`);
+      delBtn.onclick = () => {
+        const seats = preferences.seats ||= {};
+        for (let i = index; i < count - 1; i++) {
+          const next = seats[`s${i + 2}`];
+          if (next) seats[`s${i + 1}`] = {...next};
+          else delete seats[`s${i + 1}`];
+        }
+        delete seats[`s${count}`];
+        preferences.chatSeatCount = Math.max(1, count - 1);
+        changed(); seatFields(); render();
+      };
+      controls.append(delBtn);
+    }
     mainRow.append(handle, av, info, controls);
     row.append(mainRow);
 
@@ -726,7 +755,30 @@ function seatFields() {
     details.append(grid);
     row.append(details);
     return row;
-  }));
+  });
+  const listEl = $('seat-list');
+  listEl.replaceChildren(...seatNodes);
+  const foot = element('div', undefined, 'settings-buttons seat-list-foot');
+  if (count < 8) {
+    const addBtn = element('button', '＋ 添加成员', 'seat-add-btn');
+    addBtn.type = 'button';
+    addBtn.id = 'seat-add-member';
+    addBtn.onclick = () => {
+      preferences.chatSeatCount = Math.min(8, count + 1);
+      const nextId = `s${preferences.chatSeatCount}`;
+      const seats = preferences.seats ||= {};
+      if (!seats[nextId]?.model && models.length) {
+        seats[nextId] = {...(seats[nextId] || {}), model: models[(preferences.chatSeatCount - 1) % models.length]};
+      }
+      changed(); seatFields(); render();
+    };
+    foot.append(addBtn);
+  }
+  const enabledCount = activeDefaults().filter((_, i) => Boolean(profile(i).model)).length;
+  if (enabledCount >= 4) {
+    foot.append(element('small', '成员越多，消耗越大', 'hint'));
+  }
+  if (foot.childElementCount) listEl.append(foot);
 }
 async function openSettings(category = 'providers', browse = false) {
   drawer(false);
@@ -1054,7 +1106,7 @@ function render() {
   $('active-routes').textContent = room?.seats?.length ? text('app.route.current', {
     models:room.seats.map(seat => routeLabel(seat.model)).join(ui.language === 'zh-CN' ? '、' : ', '),
   }) : '';
-  $('members').replaceChildren(...defaults.map((_, i) => profile(i)).filter(seat => seat.model).map(avatarNode), element('span', text('app.chat.members')));
+  $('members').replaceChildren(...activeDefaults().map((_, i) => profile(i)).filter(seat => seat.model).map(avatarNode), element('span', text('app.chat.members')));
   $('export').hidden = !room;
   $('archived-state').hidden = !room?.archived;
 
@@ -1163,7 +1215,7 @@ $('composer').onsubmit = async event => {
     let draftDeadline;
     if (!selected) {
       const topic = Array.from(message).slice(0, 4000).join('');
-      const seats = defaults.map((_, index) => ({index, model: profile(index).model})).filter(seat => seat.model);
+      const seats = activeDefaults().map((_, index) => ({index, model: profile(index).model})).filter(seat => seat.model);
       const discussionRounds = Math.min(5, Math.max(1, Number(preferences.chatDiscussionRounds) || 3));
       const created = await json('/api/rooms', {mode:'chat', topic, models:seats.map(seat => seat.model),
         room_tokens:roomTokens, ...savedLimits(), converge_at:0.8, max_rounds:4, blind:false,

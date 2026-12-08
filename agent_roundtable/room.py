@@ -56,6 +56,7 @@ class Message:
     segment: int = 1
     novelty: float | None = None
     tag: str = ""              # topic | blind | final | pass | ""
+    raw_text: str = ""         # 原文折叠保存（例如高度重复被转为 PASS 时）
 
 
 @dataclass

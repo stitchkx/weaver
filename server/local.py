@@ -266,8 +266,8 @@ def prepare_room(data: dict, room_id: str, providers: Providers | None = None,
         raise Problem(400, 'discussion_rounds 必须为 1 至 5 的整数。')
     topic = validated_text(data['topic'], '话题', 4000)
     models = data['models']
-    if not isinstance(models, list) or not 1 <= len(models) <= 3:
-        raise Problem(400, '请选择 1 至 3 个模型席位。')
+    if not isinstance(models, list) or not 1 <= len(models) <= 8:
+        raise Problem(400, '请选择 1 至 8 个模型席位。')
     direct = set(providers.routes()) if providers else set()
     for model in models:
         if not isinstance(model, str) or model not in direct and MODEL.fullmatch(model) is None:
@@ -1075,8 +1075,8 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
         if not set(data).issubset({'models', 'client_id'}) or 'models' not in data:
             raise Problem(400, '接续参数无效。')
         models_list = data.get('models')
-        if not isinstance(models_list, list) or not models_list or not all(isinstance(m, str) for m in models_list):
-            raise Problem(400, '请至少选择一个有效模型。')
+        if not isinstance(models_list, list) or not 1 <= len(models_list) <= 8 or not all(isinstance(m, str) for m in models_list):
+            raise Problem(400, '请选择 1 至 8 个有效模型。')
         client_id = data.get('client_id')
         if client_id is not None and (not isinstance(client_id, str) or not client_id.strip() or len(client_id) > 120):
             raise Problem(400, '请求标识无效。')
