@@ -42,6 +42,7 @@ CASES = (
     ('fork_continue_browser.py', (), False),
     ('usage_breakdown_browser.py', (), False),
     ('redaction_browser.py', (), False),
+    ('extensions_browser.py', (), False),
 )
 
 

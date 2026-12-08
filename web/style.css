@@ -378,6 +378,15 @@ button.filled:hover { background: var(--accent); color: var(--surface); }
 .redaction-bar-row { display: grid; grid-template-columns: 72px minmax(0, 1fr) 44px; align-items: center; gap: 8px; font-size: 13px; }
 .redaction-bar-track { height: 8px; border-radius: 999px; background: var(--quiet); overflow: hidden; }
 .redaction-bar-fill { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.extensions-list { display: grid; gap: 10px; margin-top: 12px; }
+.extension-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.extension-info { min-width: 0; flex: 1; }
+.extension-info strong { display: block; font-size: 14px; }
+.extension-info small { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.extension-actions { display: flex; align-items: center; gap: 8px; flex: none; }
+.extension-link { padding: 4px 10px; font-size: 12px; color: var(--accent); border: 1px solid var(--line); border-radius: var(--radius); }
+.extension-switch { padding: 4px 10px; font-size: 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--quiet); color: var(--muted); }
+.extension-switch[aria-checked="true"] { background: var(--tint); color: var(--accent); border-color: var(--accent); font-weight: 600; }
 @media (max-width: 560px) {
   .appearance-cards-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .appearance-cards-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }

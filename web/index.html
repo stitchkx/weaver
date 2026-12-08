@@ -100,6 +100,7 @@
         <button data-category="archive" data-keywords="恢复 历史" aria-controls="settings-archive">已归档的聊天</button>
       </section>
       <section class="settings-group" aria-label="系统"><h3>系统</h3>
+        <button data-category="extensions" data-keywords="扩展 内置 功能 开关 隐藏" aria-controls="settings-extensions">扩展</button>
         <button data-category="advanced" data-keywords="token 上下文 默认值" aria-controls="settings-advanced">高级</button>
         <button data-category="diagnostics" data-keywords="连接 网关" aria-controls="settings-diagnostics">诊断</button>
       </section>
@@ -198,6 +199,12 @@
         <section id="subscription-plans" class="provider-subview" hidden></section>
       </section>
       <p id="provider-status" role="status"></p><small id="key-storage"></small>
+    </section>
+    <section id="settings-extensions" data-page hidden>
+      <h3>内置功能</h3>
+      <p class="hint">关掉后，它会从侧栏和设置中隐去；已有数据不受影响。</p>
+      <p id="extensions-status" class="hint" role="status"></p>
+      <div id="extensions-list" class="extensions-list"></div>
     </section>
     <section id="settings-diagnostics" data-page hidden></section>
     <section id="settings-chat" data-page hidden>

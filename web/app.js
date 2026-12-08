@@ -183,6 +183,98 @@ function appearance() {
   if ($('avatar-style')) $('avatar-style').value = avatarStyle;
   renderAvatarPreview(avatarStyle);
   syncRedactionControls();
+  applyExtensions();
+}
+const EXTENSION_ITEMS = [
+  {id: 'usage', zh: '用量统计', en: 'Usage statistics', descZh: '按供应商和模型汇总本机调用次数与耗时。', descEn: 'Summarize local calls and latency by provider and model.', link: 'usage', defaultOn: true},
+  {id: 'redaction', zh: '脱敏', en: 'Pre-send redaction', descZh: '请求发往模型前在本机替换为占位符，收到回复后还原。', descEn: 'Replace sensitive text locally before sending and restore on reply.', link: 'privacy', defaultOn: false},
+  {id: 'topology', zh: '路由拓扑', en: 'Routing topology', descZh: '在成员与路由页展示席位、来源与模型的实时连线。', descEn: 'Visualize live seat, provider, and model connections.', link: 'routes', defaultOn: true},
+  {id: 'highlights', zh: '分类高亮', en: 'Structured highlights', descZh: '为总结、赞同、反驳、结论与提问显示带标签的高亮块。', descEn: 'Render labeled highlight blocks for key discussion roles.', link: 'chat', defaultOn: true},
+  {id: 'animations', zh: '界面动画', en: 'Interface animations', descZh: '启用路由连线、浮层展开和成员排序等过渡动效。', descEn: 'Enable transitions for routing lines, popovers, and sorting.', link: 'appearance', defaultOn: true},
+  {id: 'artifacts', zh: '作品库', en: 'Artifacts shelf', descZh: '在侧栏显示作品架，保存和预览生成的代码或文档。', descEn: 'Show the Artifacts shelf in the sidebar.', link: 'artifacts', defaultOn: true},
+  {id: 'workMode', zh: '工作模式', en: 'Work mode', descZh: '针对本机文件夹的多模型提案、讨论与文件写入工作台。', descEn: 'Multi-model workspace for local project folders.', link: 'work', defaultOn: true},
+];
+function extensionEnabled(id) {
+  if (id === 'redaction') return redactionPrefs().enabled === true;
+  if (id === 'highlights') return preferences.chatHighlights !== false;
+  const ext = preferences.extensions || {};
+  if (typeof ext[id] === 'boolean') return ext[id];
+  const item = EXTENSION_ITEMS.find(x => x.id === id);
+  return item ? item.defaultOn : true;
+}
+function setExtensionEnabled(id, on) {
+  const statusEl = $('extensions-status');
+  if (statusEl) statusEl.textContent = '';
+  if (id === 'workMode' && !on) {
+    const workStop = $('work-stop');
+    if (workStop && !workStop.hidden) {
+      if (statusEl) statusEl.textContent = '工作模式有任务正在运行，请先停止任务后再关闭。';
+      applyExtensions();
+      return;
+    }
+  }
+  if (id === 'redaction') {
+    preferences.redaction = {...redactionPrefs(), enabled: Boolean(on)};
+    syncRedactionControls();
+  } else if (id === 'highlights') {
+    preferences.chatHighlights = Boolean(on);
+    if ($('chat-highlights')) $('chat-highlights').checked = Boolean(on);
+    rendered = []; timeline.replaceChildren(); render();
+  } else {
+    preferences.extensions = {...(preferences.extensions || {}), [id]: Boolean(on)};
+  }
+  applyExtensions();
+  changed();
+  void savePreferences();
+}
+function applyExtensions() {
+  const usageOn = extensionEnabled('usage');
+  const redactOn = extensionEnabled('redaction');
+  const topoOn = extensionEnabled('topology');
+  const animOn = extensionEnabled('animations');
+  const artOn = extensionEnabled('artifacts');
+  const workOn = extensionEnabled('workMode');
+
+  const navUsage = document.querySelector('.settings-nav [data-category="usage"]');
+  if (navUsage) navUsage.hidden = !usageOn;
+  const routeGraph = document.querySelector('#route-dashboard .route-graph');
+  if (routeGraph) routeGraph.hidden = !topoOn;
+  document.documentElement.dataset.uiAnimations = String(animOn);
+  if ($('artifact-shelf')) $('artifact-shelf').hidden = !artOn;
+  if ($('mode-work')) $('mode-work').hidden = !workOn;
+  if (!workOn && document.body.classList.contains('work-mode')) $('mode-chat')?.click();
+
+  renderExtensionsPanel();
+}
+function renderExtensionsPanel() {
+  const host = $('extensions-list');
+  if (!host) return;
+  const en = ui.language.startsWith('en');
+  host.replaceChildren(...EXTENSION_ITEMS.map(item => {
+    const on = extensionEnabled(item.id);
+    const card = element('div', undefined, 'extension-card');
+    card.dataset.extension = item.id;
+    const info = element('div', undefined, 'extension-info');
+    info.append(element('strong', en ? item.en : item.zh), element('small', en ? item.descEn : item.descZh));
+    const actions = element('div', undefined, 'extension-actions');
+    const linkBtn = element('button', en ? 'Open' : '前往', 'extension-link');
+    linkBtn.type = 'button';
+    linkBtn.disabled = !on;
+    linkBtn.onclick = () => {
+      if (item.link === 'artifacts') { prefsDialog.close(); $('artifact-shelf')?.click(); }
+      else if (item.link === 'work') { prefsDialog.close(); $('mode-work')?.click(); }
+      else showCategory(item.link);
+    };
+    const toggle = element('button', on ? (en ? 'On' : '已开启') : (en ? 'Off' : '已关闭'), 'extension-switch');
+    toggle.type = 'button';
+    toggle.setAttribute('role', 'switch');
+    toggle.setAttribute('aria-checked', String(on));
+    toggle.setAttribute('aria-label', en ? item.en : item.zh);
+    toggle.onclick = () => setExtensionEnabled(item.id, !on);
+    actions.append(linkBtn, toggle);
+    card.append(info, actions);
+    return card;
+  }));
 }
 const REDACTION_DEFAULTS = {enabled: false, email: true, cn_phone: true, cn_id: true, bank_card: true, secret: true, ip: false, custom: []};
 function redactionPrefs() {
