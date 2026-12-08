@@ -12,6 +12,8 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from dataclasses import asdict
+from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
@@ -19,7 +21,7 @@ from aiohttp import WSMsgType, web
 
 from agent_roundtable.budget import BudgetConfig
 from agent_roundtable.chat import ChatRoom, ChatTurn
-from agent_roundtable.room import OPEN, Room, RoomConfig
+from agent_roundtable.room import Message, OPEN, Room, RoomConfig
 from agent_roundtable.seats import GatewaySeat, SeatError, UpstreamError
 from agent_roundtable.tokens import estimate_messages
 from web import asset
@@ -383,6 +385,7 @@ class Service:
         self.quarantined: set[str] = set()
         self.rooms: dict[str, Room] = {}
         self.accepted_posts: dict[str, dict[str, str]] = {}
+        self.accepted_forks: dict[tuple[str, str], str] = {}
         self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix='roundtable')
         self.gateway_workers = ThreadPoolExecutor(max_workers=4, thread_name_prefix='chat-gateway')
         self.stopping = False
@@ -497,6 +500,83 @@ class Service:
             self.archive(room_id)
             raise
         self.rooms[room_id] = room
+        return room_id
+
+    def fork_room(self, source_id: str, models_list: list[str], client_id: str | None = None) -> str:
+        if client_id:
+            existing = self.accepted_forks.get((source_id, client_id))
+            if existing and (existing in self.rooms or self.store.get(existing) is not None):
+                return existing
+        active = self.rooms.get(source_id)
+        if active is not None and getattr(active, 'thinking', ''):
+            raise Problem(409, '原对话正在回复，请稍候再接续。')
+        source_state = snapshot(active) if active is not None else self.store.get(source_id)
+        if not source_state:
+            raise Problem(404, '未找到要接续的对话。')
+
+        orig_topic = str(source_state.get('topic') or '未命名对话').strip() or '未命名对话'
+        fork_topic = f'{orig_topic}（接续）'[:200]
+        prefs = Preferences(self.store.path.parent).read()
+        limits = prefs.get('newChatLimits') if isinstance(prefs.get('newChatLimits'), dict) else {}
+        ctx_tokens = limits.get('context_tokens') if isinstance(limits.get('context_tokens'), int) and 1 <= limits.get('context_tokens') <= 65536 else 12000
+        rep_tokens = limits.get('reply_tokens') if isinstance(limits.get('reply_tokens'), int) and 1 <= limits.get('reply_tokens') <= 8192 else 1200
+        if ctx_tokens + rep_tokens > 150000:
+            ctx_tokens, rep_tokens = 12000, 1200
+        discussion_rounds = prefs.get('chatDiscussionRounds')
+        if not isinstance(discussion_rounds, int) or not (1 <= discussion_rounds <= 5):
+            discussion_rounds = 3
+
+        data = {
+            'topic': fork_topic,
+            'mode': 'chat',
+            'models': models_list,
+            'context_tokens': ctx_tokens,
+            'reply_tokens': rep_tokens,
+            'room_tokens': 150000,
+            'max_rounds': 4,
+            'converge_at': 0.8,
+            'blind': False,
+            'discussion_rounds': discussion_rounds,
+        }
+        room_id = secrets.token_hex(16)
+        room = prepare_room(data, room_id, self.providers, self.calls, self.magpie)
+        gateway_models = {seat.model for seat in room.seats if isinstance(seat, LocalSeat)}
+        if gateway_models and not gateway_models.issubset(self.gateway_catalog()):
+            raise Problem(400, '所选模型不在本机模型目录中。')
+        if prefs.get('temporaryChats') is True:
+            self.store.mark_temporary(room_id)
+            room.temporary = True
+
+        room.start()
+        room.events.append({
+            'type': 'history_notice',
+            'entry': {'kind': 'system', 'author': '房间', 'text': f'接续自：{orig_topic}', 'tag': 'fork'},
+        })
+        now = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        for idx, item in enumerate(source_state.get('messages') or [], 1):
+            if not isinstance(item, dict):
+                continue
+            kind = item.get('kind')
+            text = str(item.get('text') or '').strip()
+            if kind not in ('human', 'ai') or not text:
+                continue
+            msg = Message(
+                id=f'fork-{idx}',
+                ts=now,
+                kind=kind,
+                author=str(item.get('author') or ('用户' if kind == 'human' else '成员')),
+                text=text,
+                seat_id=item.get('seat_id') if isinstance(item.get('seat_id'), str) else None,
+                tag=str(item.get('tag') or ''),
+            )
+            room.messages.append(msg)
+            room.events.append({'type': 'message', 'message': asdict(msg)})
+
+        self.save_room(room)
+        self.rooms[room_id] = room
+        if client_id:
+            self.accepted_forks[(source_id, client_id)] = room_id
+        self.loop.call_soon_threadsafe(self.invalidate, room_id)
         return room_id
 
     def advance_chat(self, room: ChatRoom) -> dict:
@@ -956,6 +1036,19 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
         state = await service.command(service.set_archive, room_id(request), request[SESSION_USER], data['archived'])
         return web.json_response(present(state))
 
+    async def fork_chat(request):
+        data = await object_body(request)
+        if not set(data).issubset({'models', 'client_id'}) or 'models' not in data:
+            raise Problem(400, '接续参数无效。')
+        models_list = data.get('models')
+        if not isinstance(models_list, list) or not models_list or not all(isinstance(m, str) for m in models_list):
+            raise Problem(400, '请至少选择一个有效模型。')
+        client_id = data.get('client_id')
+        if client_id is not None and (not isinstance(client_id, str) or not client_id.strip() or len(client_id) > 120):
+            raise Problem(400, '请求标识无效。')
+        new_id = await service.command(service.fork_room, room_id(request), models_list, client_id.strip() if client_id else None)
+        return web.json_response({'id': new_id}, status=201)
+
     async def post(request):
         rid = room_id(request)
         data = await object_body(request)
@@ -1026,6 +1119,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
     app.router.add_routes([
         web.post('/api/imports', import_archive),
         web.post('/api/rooms/{id}/archive', archive_chat),
+        web.post('/api/rooms/{id}/fork', fork_chat),
         web.delete('/api/rooms/{id}', remove_history), web.post('/api/rooms/{id}/pin', pin),
         web.put('/api/rooms/{id}/route', switch_route),
         web.get('/api/activity', activity, allow_head=False), web.get('/api/usage', usage, allow_head=False),

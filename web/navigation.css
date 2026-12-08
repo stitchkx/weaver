@@ -12,7 +12,9 @@
 #history .history-row > :first-child { min-width: 0; flex: 1; padding-block: 7px; }
 #history [aria-current="true"] { box-shadow: none; }
 #history .history-more { flex: none; width: 34px; padding: 4px; text-align: center; font: 19px/1 var(--sans); color: var(--muted); }
-@media (hover:hover) { .history-row:not(:hover,:focus-within,:has([aria-current="true"])) .history-more { opacity: 0; } }
+#history .history-inline-action { flex: none; width: auto; padding: 3px 6px; font-size: 11px; color: var(--muted); border-radius: 6px; }
+#history .history-inline-action:hover { color: var(--accent); background: var(--surface); }
+@media (hover:hover) { .history-row:not(:hover,:focus-within,:has([aria-current="true"])) :is(.history-more, .history-inline-action) { opacity: 0; } }
 .history-menu { position: fixed; inset: auto; margin: 0; min-width: 140px; padding: 5px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
 .history-menu button { width: 100%; padding: 9px 12px; text-align: start; }
 .side-tool { margin-top: 2px; }

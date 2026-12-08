@@ -39,6 +39,7 @@ CASES = (
     ('avatars_browser.py', (), False),
     ('route_topology_browser.py', (), False),
     ('model_picker_browser.py', (), False),
+    ('fork_continue_browser.py', (), False),
 )
 
 
