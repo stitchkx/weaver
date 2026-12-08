@@ -236,6 +236,103 @@ class WorkspaceFiles:
                     pass
         return result
 
+    def list_dir(self, relative_dir='', *, skip_dirs=None, limit=2000):
+        from collections.abc import Iterable
+        default_skip = frozenset({'node_modules', '.git', '.venv', 'venv', '__pycache__', 'dist', 'build', '.next', 'target'})
+        skip = default_skip if skip_dirs is None else frozenset(
+            s for s in skip_dirs if isinstance(s, str) and s
+        ) if isinstance(skip_dirs, Iterable) else default_skip
+        if relative_dir in ('', None):
+            parts = []
+        else:
+            if not isinstance(relative_dir, str) or len(relative_dir) > 1024:
+                raise ValueError('Invalid workspace path')
+            parts = relative_dir.split('/')
+            if len(parts) > MAX_DEPTH or not all(map(_name, parts)):
+                raise ValueError('Unsupported workspace path')
+        cap = max(1, min(int(limit), 2000))
+        entries = []
+        truncated = False
+        with self._parent(parts) as (parent, _):
+            with os.scandir(parent) as items:
+                for item in items:
+                    if not _name(item.name):
+                        continue
+                    rel = '/'.join(parts + [item.name])
+                    if len(rel) > 1024:
+                        continue
+                    try:
+                        st = item.stat(follow_symlinks=False)
+                        if not _safe(st):
+                            continue
+                        if stat.S_ISDIR(st.st_mode):
+                            if item.name in skip or len(parts) + 1 > MAX_DEPTH:
+                                continue
+                            if len(entries) >= cap:
+                                truncated = True
+                                break
+                            entries.append({'name': item.name, 'path': rel, 'is_dir': True, 'size': 0})
+                        elif stat.S_ISREG(st.st_mode) and Path(item.name).suffix.lower() in TEXT | OFFICE | {'.pdf'}:
+                            target, kwargs = _at(parent, item.name)
+                            info = os.stat(target, follow_symlinks=False, **kwargs)
+                            bound = MAX_FILE if Path(item.name).suffix.lower() in OFFICE | {'.pdf'} else MAX_TEXT
+                            if _safe(info) and info.st_nlink == 1 and info.st_size <= bound:
+                                if len(entries) >= cap:
+                                    truncated = True
+                                    break
+                                entries.append({'name': item.name, 'path': rel, 'is_dir': False, 'size': info.st_size})
+                    except (FileNotFoundError, PermissionError, NotADirectoryError):
+                        continue
+        entries.sort(key=lambda e: (not e['is_dir'], e['name'].casefold()))
+        return {'path': '/'.join(parts), 'entries': entries, 'truncated': truncated}
+
+    def list_files_bounded(self, limit=MAX_ENTRIES, *, skip_dirs=None):
+        from collections import deque
+        from collections.abc import Iterable
+        default_skip = frozenset({'node_modules', '.git', '.venv', 'venv', '__pycache__', 'dist', 'build', '.next', 'target'})
+        skip = default_skip if skip_dirs is None else frozenset(
+            s for s in skip_dirs if isinstance(s, str) and s
+        ) if isinstance(skip_dirs, Iterable) else default_skip
+        cap = max(1, min(int(limit), MAX_ENTRIES))
+        paths = []
+        visited = 0
+        truncated = False
+        queue = deque([[]])
+        while queue and not truncated:
+            prefix = queue.popleft()
+            try:
+                with self._parent(prefix) as (parent, _):
+                    with os.scandir(parent) as items:
+                        for item in items:
+                            visited += 1
+                            if visited > cap or len(paths) >= cap:
+                                truncated = True
+                                break
+                            if not _name(item.name):
+                                continue
+                            rel_parts = prefix + [item.name]
+                            relative = '/'.join(rel_parts)
+                            if len(relative) > 1024:
+                                continue
+                            try:
+                                st = item.stat(follow_symlinks=False)
+                                if not _safe(st):
+                                    continue
+                                if stat.S_ISDIR(st.st_mode):
+                                    if item.name not in skip and len(rel_parts) < MAX_DEPTH:
+                                        queue.append(rel_parts)
+                                elif stat.S_ISREG(st.st_mode) and Path(item.name).suffix.lower() in TEXT | OFFICE | {'.pdf'}:
+                                    target, kwargs = _at(parent, item.name)
+                                    info = os.stat(target, follow_symlinks=False, **kwargs)
+                                    bound = MAX_FILE if Path(item.name).suffix.lower() in OFFICE | {'.pdf'} else MAX_TEXT
+                                    if _safe(info) and info.st_nlink == 1 and info.st_size <= bound:
+                                        paths.append(relative)
+                            except (FileNotFoundError, PermissionError, NotADirectoryError):
+                                continue
+            except (FileNotFoundError, PermissionError, NotADirectoryError, ValueError):
+                continue
+        return {'files': sorted(paths), 'truncated': truncated}
+
     def remove_created(self, path, expected_sha256):
         parts = _parts(path)
         if not isinstance(expected_sha256, str) or not re.fullmatch('[0-9a-f]{64}', expected_sha256):

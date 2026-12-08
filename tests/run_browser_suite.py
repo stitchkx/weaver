@@ -45,6 +45,7 @@ CASES = (
     ('extensions_browser.py', (), False),
     ('work_review_tiers_browser.py', (), False),
     ('provider_catalog_browser.py', (), False),
+    ('work_tree_menu_browser.py', (), False),
 )
 
 

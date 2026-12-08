@@ -755,55 +755,233 @@
       });
     }
   });
+  const dirCache = new Map();
+  let activeCtxMenu = null;
+  const SCRIPT_TEXT_EXTS = new Set(['.js', '.mjs', '.cjs', '.ps1', '.sh']);
+  const OPEN_SAFE_EXTS = new Set([
+    '.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.jsonl', '.yaml', '.yml', '.toml', '.ini',
+    '.xml', '.html', '.css', '.jsx', '.ts', '.tsx', '.py', '.go', '.rs', '.java', '.c', '.cpp', '.h',
+    '.hpp', '.cs', '.rb', '.php', '.sql', '.swift', '.kt', '.r', '.vue', '.svelte',
+    '.docx', '.xlsx', '.pptx', '.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp',
+  ]);
+  function closeCtxMenu() {
+    if (activeCtxMenu) { activeCtxMenu.remove(); activeCtxMenu = null; }
+  }
+  function expandedDirsFor(projectId) {
+    if (!projectId || typeof preferences === 'undefined') return new Set();
+    const map = preferences.workExpandedDirs;
+    const arr = (map && typeof map === 'object' && Array.isArray(map[projectId])) ? map[projectId] : [];
+    return new Set(arr.filter(p => typeof p === 'string' && p));
+  }
+  function setDirExpanded(projectId, dirPath, isOpen) {
+    if (!projectId || !dirPath || typeof preferences === 'undefined') return;
+    const set = expandedDirsFor(projectId);
+    if (isOpen) set.add(dirPath); else set.delete(dirPath);
+    const trimmed = [...set].slice(0, 200);
+    const next = Object.assign({}, (preferences.workExpandedDirs && typeof preferences.workExpandedDirs === 'object') ? preferences.workExpandedDirs : {});
+    next[projectId] = trimmed;
+    preferences.workExpandedDirs = next;
+    if (typeof changed === 'function') changed();
+    if (typeof savePreferences === 'function') void savePreferences();
+  }
+  async function loadDir(relPath = '', {force = false} = {}) {
+    if (!workspace || !isTrusted(workspace.project_id)) return null;
+    if (!force && dirCache.has(relPath)) return dirCache.get(relPath);
+    const params = new URLSearchParams({workspace_id: workspace.id, path: relPath});
+    const data = await work(`dir?${params}`);
+    dirCache.set(relPath, data);
+    if (!filePaths) filePaths = new Set();
+    for (const entry of data.entries || []) {
+      if (!entry.is_dir) filePaths.add(entry.path);
+    }
+    return data;
+  }
   async function listFiles() {
+    closeCtxMenu();
     if (!workspace || !isTrusted(workspace.project_id)) {
+      dirCache.clear();
       filePaths = null;
       showFiles();
       return;
     }
-    const paths = (await work('files')).files;
-    filePaths = new Set(paths);
-    const selected = files.size;
-    for (const file of files) if (!filePaths.has(file)) files.delete(file);
-    if (files.size !== selected) draftChanged('files');
+    dirCache.clear();
+    filePaths = new Set();
+    await loadDir('', {force: true});
+    const treeDetails = $('work-tree-details');
+    if (treeDetails) treeDetails.open = true;
+    const savedOpen = expandedDirsFor(workspace.project_id);
+    for (const dirPath of savedOpen) {
+      await loadDir(dirPath).catch(() => {});
+    }
     showFiles();
   }
-  function buildFileTreeNodes(paths) {
-    const root = {dirs: new Map(), files: []};
-    for (const path of paths) {
-      const parts = path.split('/');
-      let node = root;
-      for (let i = 0; i < parts.length - 1; i++) {
-        if (!node.dirs.has(parts[i])) node.dirs.set(parts[i], {dirs: new Map(), files: []});
-        node = node.dirs.get(parts[i]);
-      }
-      node.files.push({name: parts.at(-1), path});
+  function openTreeContextMenu(entry, x, y, triggerEl) {
+    closeCtxMenu();
+    const menu = document.createElement('div');
+    menu.className = 'work-ctx-menu';
+    menu.setAttribute('role', 'menu');
+    const items = [];
+    const addItem = (label, fn) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'work-ctx-item';
+      btn.setAttribute('role', 'menuitem');
+      btn.textContent = label;
+      btn.onclick = () => { closeCtxMenu(); void fn(); triggerEl?.focus?.(); };
+      menu.append(btn);
+      items.push(btn);
+    };
+    if (!entry.is_dir) {
+      addItem(uiText('预览'), () => preview(entry.path, undefined, 'tree'));
+      const isPinned = files.has(entry.path);
+      addItem(isPinned ? uiText('取消必须参考') : uiText('📌 设为必须参考'), () => {
+        if (isPinned) {
+          files.delete(entry.path);
+          draftChanged('files');
+          controls();
+          showFiles();
+        } else if (files.size < 12) {
+          files.add(entry.path);
+          draftChanged('files');
+          controls();
+          showFiles();
+        } else {
+          message(uiText('最多选择 12 个参考文件。'));
+        }
+      });
     }
-    const renderNode = node => {
-      const items = [];
-      for (const name of [...node.dirs.keys()].sort((a,b) => a.localeCompare(b))) {
-        const details = element('details',undefined,'work-tree-folder');
-        details.open = true;
-        details.append(element('summary',name));
-        const children = element('div',undefined,'work-tree-children');
-        children.append(...renderNode(node.dirs.get(name)));
-        details.append(children);
-        items.push(details);
+    addItem(uiText('复制相对路径'), async () => {
+      try { await navigator.clipboard.writeText(entry.path); message(uiText('已复制相对路径。')); }
+      catch { message(entry.path); }
+    });
+    if (!browserPreview) {
+      if (workspace?.root) {
+        addItem(uiText('复制路径'), async () => {
+          const full = `${workspace.root.replace(/[\\/]+$/, '')}\\${entry.path.replaceAll('/', '\\')}`;
+          try { await navigator.clipboard.writeText(full); message(uiText('已复制完整路径。')); }
+          catch { message(full); }
+        });
       }
-      for (const entry of node.files.sort((a,b) => a.name.localeCompare(b.name))) {
-        const row = element('div',undefined,'work-tree-file');
+      addItem(uiText('在文件资源管理器中显示'), () => action(async () => {
+        await work('reveal', {workspace_id: workspace.id, path: entry.path, action: 'reveal'});
+      }));
+      if (!entry.is_dir) {
+        const dot = entry.name.lastIndexOf('.');
+        const ext = dot >= 0 ? entry.name.slice(dot).toLowerCase() : '';
+        if (SCRIPT_TEXT_EXTS.has(ext)) {
+          addItem(uiText('用记事本打开'), () => action(async () => {
+            await work('reveal', {workspace_id: workspace.id, path: entry.path, action: 'open'});
+          }));
+        } else if (OPEN_SAFE_EXTS.has(ext)) {
+          addItem(uiText('用默认程序打开'), () => action(async () => {
+            await work('reveal', {workspace_id: workspace.id, path: entry.path, action: 'open'});
+          }));
+        }
+      }
+    }
+    const parentDir = entry.is_dir ? entry.path : (entry.path.includes('/') ? entry.path.slice(0, entry.path.lastIndexOf('/')) : '');
+    addItem(uiText('刷新此目录'), () => action(async () => {
+      await loadDir(parentDir, {force: true});
+      showFiles();
+    }));
+
+    document.body.append(menu);
+    activeCtxMenu = menu;
+    const rect = menu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+    const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    let idx = 0;
+    items[0]?.focus();
+    const onKey = ev => {
+      if (ev.key === 'Escape') { ev.preventDefault(); closeCtxMenu(); triggerEl?.focus?.(); cleanup(); }
+      else if (ev.key === 'ArrowDown') { ev.preventDefault(); idx = (idx + 1) % items.length; items[idx]?.focus(); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); idx = (idx - 1 + items.length) % items.length; items[idx]?.focus(); }
+    };
+    const onDown = ev => { if (!menu.contains(ev.target)) { closeCtxMenu(); cleanup(); } };
+    const cleanup = () => {
+      document.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('pointerdown', onDown, true);
+    };
+    document.addEventListener('keydown', onKey, true);
+    document.addEventListener('pointerdown', onDown, true);
+  }
+  function attachContextTriggers(el, entry) {
+    el.addEventListener('contextmenu', ev => {
+      ev.preventDefault();
+      openTreeContextMenu(entry, ev.clientX, ev.clientY, el);
+    });
+    el.addEventListener('keydown', ev => {
+      if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10')) {
+        ev.preventDefault();
+        const r = el.getBoundingClientRect();
+        openTreeContextMenu(entry, r.left + 12, r.bottom + 4, el);
+      }
+    });
+    let pressTimer = null;
+    el.addEventListener('touchstart', ev => {
+      const touch = ev.touches?.[0];
+      if (!touch) return;
+      pressTimer = setTimeout(() => {
+        openTreeContextMenu(entry, touch.clientX, touch.clientY, el);
+      }, 500);
+    }, {passive: true});
+    const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+    el.addEventListener('touchend', cancelPress);
+    el.addEventListener('touchmove', cancelPress);
+  }
+  function buildLazyDirNodes(dirPath) {
+    const data = dirCache.get(dirPath);
+    if (!data) return [];
+    const savedOpen = expandedDirsFor(workspace?.project_id);
+    const items = [];
+    for (const entry of data.entries || []) {
+      if (entry.is_dir) {
+        const details = element('details', undefined, 'work-tree-folder');
+        details.dataset.dirPath = entry.path;
+        details.open = savedOpen.has(entry.path);
+        const summary = element('summary', entry.name);
+        summary.title = entry.path;
+        attachContextTriggers(summary, entry);
+        const children = element('div', undefined, 'work-tree-children');
+        if (details.open && dirCache.has(entry.path)) {
+          children.append(...buildLazyDirNodes(entry.path));
+        }
+        details.addEventListener('toggle', () => {
+          setDirExpanded(workspace?.project_id, entry.path, details.open);
+          if (details.open) {
+            if (!dirCache.has(entry.path)) {
+              children.replaceChildren(element('p', uiText('加载中…'), 'work-dir-truncated'));
+              void loadDir(entry.path).then(() => {
+                children.replaceChildren(...buildLazyDirNodes(entry.path));
+              }).catch(err => {
+                children.replaceChildren(element('p', err.message, 'work-dir-truncated'));
+              });
+            } else if (!children.childElementCount) {
+              children.replaceChildren(...buildLazyDirNodes(entry.path));
+            }
+          }
+        });
+        details.append(summary, children);
+        items.push(details);
+      } else {
+        const row = element('div', undefined, 'work-tree-file');
         const pinned = files.has(entry.path);
-        const nameBtn = element('button',pinned ? `📌 ${entry.name}` : entry.name,'work-tree-name');
+        const nameBtn = element('button', pinned ? `📌 ${entry.name}` : entry.name, 'work-tree-name');
         nameBtn.type = 'button'; nameBtn.title = entry.path;
         nameBtn.dataset.path = entry.path;
         if (pinned) nameBtn.dataset.pinned = 'true';
-        nameBtn.onclick = () => preview(entry.path,undefined,'tree');
+        nameBtn.onclick = () => preview(entry.path, undefined, 'tree');
+        attachContextTriggers(nameBtn, entry);
         row.append(nameBtn);
         items.push(row);
       }
-      return items;
-    };
-    return renderNode(root);
+    }
+    if (data.truncated) {
+      items.push(element('p', uiText('此目录条目过多，只显示前 2000 项'), 'work-dir-truncated'));
+    }
+    return items;
   }
   function showFiles() {
     const trusted = workspace && isTrusted(workspace.project_id);
@@ -832,11 +1010,12 @@
       button.onclick = () => preview(path);
       row.append(checkbox(path,files.has(path),on => toggleSet(files,path,on)),button); return row;
     }));
-    if (!filePaths?.size) {
+    const rootData = dirCache.get('');
+    if (!rootData?.entries?.length) {
       $('work-files').textContent = uiText('目录中没有支持的文件。');
       $('work-tree').replaceChildren(element('p',uiText('目录中没有支持的文件。'),'work-tree-untrusted'));
     } else {
-      $('work-tree').replaceChildren(...buildFileTreeNodes(filePaths));
+      $('work-tree').replaceChildren(...buildLazyDirNodes(''));
     }
   }
   async function refreshComposer({promptTrust = true} = {}) {
@@ -1130,6 +1309,7 @@
       if (autoNote) progress.push(autoNote);
       if (job.restored) progress.unshift(uiText('已恢复对话'));
       if (job.persisted === false) progress.push(uiText('仅本次可用'));
+      if (job.context_truncated) progress.push(uiText('参考资料已截断'));
       $('work-progress').textContent = progress.join(' · ');
       if (changed || localize || prior?.decision?.id !== job.decision?.id || Boolean(prior?.conclusion) !== Boolean(job.conclusion) ||
           JSON.stringify(prior?.calls) !== JSON.stringify(job.calls) || JSON.stringify(prior?.retryable_seats) !== JSON.stringify(job.retryable_seats)) {

@@ -699,6 +699,7 @@ async def work_trust_and_file_tree():
         await page.locator('#work-trust-confirm').click()
         await expect(dialog).not_to_be_visible()
         await expect(page.locator('#work-tree')).to_contain_text('note-00.md')
+        await page.locator('#work-tree summary', has_text='docs').click()
         await expect(page.locator('#work-tree')).to_contain_text('guide.md')
         prefs_raw = (root / 'data' / 'appearance.json').read_text(encoding='utf-8')
         prefs_data = json.loads(prefs_raw)

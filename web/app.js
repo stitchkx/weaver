@@ -159,6 +159,7 @@ function appearance() {
   const discussionRounds = Math.min(5, Math.max(1, Number(preferences.chatDiscussionRounds) || 3));
   if ($('chat-discussion-rounds')) $('chat-discussion-rounds').value = String(discussionRounds);
   if ($('chat-highlights')) $('chat-highlights').checked = preferences.chatHighlights !== false;
+  if (typeof syncWorkSettingsUI === 'function') syncWorkSettingsUI();
   const theme = ['dark','light'].includes(preferences.theme) ? preferences.theme : 'system';
   const opacity = Math.min(100, Math.max(40, Number(preferences.opacity) || 94));
   const scale = UI_SCALES.includes(Number(preferences.uiScale)) ? Number(preferences.uiScale) : 100;
@@ -425,6 +426,27 @@ $('chat-discussion-rounds')?.addEventListener('change', () => {
   preferences.chatDiscussionRounds = n;
   changed();
   if (activeChat()) void postAction(`/rounds ${n}`, `${n}`);
+});
+const DEFAULT_WORK_SKIP_DIRS = ['node_modules', '.git', '.venv', 'venv', '__pycache__', 'dist', 'build', '.next', 'target'];
+function syncWorkSettingsUI() {
+  const ctxSel = $('work-context-tokens');
+  if (ctxSel) {
+    const val = [16000, 32000, 64000, 128000].includes(preferences.workContextTokens) ? preferences.workContextTokens : 64000;
+    ctxSel.value = String(val);
+  }
+  const skipArea = $('work-skip-dirs');
+  if (skipArea) {
+    const list = Array.isArray(preferences.workSkipDirs) ? preferences.workSkipDirs : DEFAULT_WORK_SKIP_DIRS;
+    skipArea.value = list.join('\n');
+  }
+}
+$('work-context-tokens')?.addEventListener('change', () => {
+  preferences.workContextTokens = Number($('work-context-tokens').value) || 64000;
+  changed();
+});
+$('work-skip-dirs')?.addEventListener('change', () => {
+  preferences.workSkipDirs = $('work-skip-dirs').value.split(/[\r\n,]+/).map(s => s.trim()).filter(s => s && !s.includes('/') && !s.includes('\\'));
+  changed();
 });
 $('chat-highlights')?.addEventListener('change', () => {
   preferences.chatHighlights = $('chat-highlights').checked;
