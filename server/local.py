@@ -259,11 +259,14 @@ def prepare_room(data: dict, room_id: str, providers: Providers | None = None,
     mode = data.get('mode', 'round' if data.get('blind') is True else 'chat')
     if mode not in ('round', 'mention', 'chat'):
         raise Problem(400, '未知房间模式。')
-    if data.keys() - {'mode', 'discussion_rounds'} != FIELDS:
+    if data.keys() - {'mode', 'discussion_rounds', 'lead_writer'} != FIELDS:
         raise Problem(400, '房间设置字段缺失或包含未知字段。')
     discussion_rounds = data.get('discussion_rounds', 1)
     if type(discussion_rounds) is not int or not 1 <= discussion_rounds <= 5:
         raise Problem(400, 'discussion_rounds 必须为 1 至 5 的整数。')
+    lead_writer = data.get('lead_writer', None)
+    if lead_writer is not None and (not isinstance(lead_writer, str) or not re.fullmatch(r's[1-8]', lead_writer)):
+        raise Problem(400, 'lead_writer 必须为有效席位标识或为空。')
     topic = validated_text(data['topic'], '话题', 4000)
     models = data['models']
     if not isinstance(models, list) or not 1 <= len(models) <= 8:
@@ -304,7 +307,9 @@ def prepare_room(data: dict, room_id: str, providers: Providers | None = None,
     try:
         engine = ChatRoom if mode == 'chat' else LocalRoom
         room = engine(RoomConfig(room_id=room_id, topic=topic, budget=budget, owner=OWNER,
-                                 mode=mode, rounds_per_trigger=discussion_rounds, max_admins=0, task=task), seats)
+                                 mode=mode, rounds_per_trigger=discussion_rounds,
+                                 lead_writer=lead_writer if mode == 'chat' else None,
+                                 max_admins=0, task=task), seats)
     except ValueError as exc:
         raise Problem(400, str(exc)) from None
     if blind and any(estimate_messages(room._blind_messages(seat)) > budget.context_tokens for seat in seats):
@@ -351,7 +356,8 @@ def snapshot(room: Room) -> dict:
             **({'can_retry': room.failed_turn is not None, 'chat_roles': dict(room.chat_roles), 'chat_rule': room.chat_rule,
                 'failed_reply_model': (room.failed_turn.seat.model if room.failed_turn and not room.failed_turn.summary_sources else None),
                 'chat_paused': room.chat_paused, 'chat_mode': room.chat_mode, 'chat_style': room.chat_style,
-                'chat_pace': room.chat_pace, 'chat_rounds': room.chat_rounds} if isinstance(room, ChatRoom) else {}),
+                'chat_pace': room.chat_pace, 'chat_rounds': room.chat_rounds,
+                'lead_writer': room.lead_writer} if isinstance(room, ChatRoom) else {}),
             'spent': budget.spent, 'limit': budget.limit, 'converge_at': budget.cfg.converge_at,
             'seats': [{'id': seat.id, 'label': seat.label, 'model': seat.model, 'spent': budget.by_seat[seat.id],
                        'cap': budget.seat_limit[seat.id], 'muted': seat.id in room.muted} for seat in room.seats],
@@ -418,6 +424,18 @@ class Service:
         if engine:
             self.accepted_posts[state['id']] = engine.get('accepted', {})
         return room
+
+    def set_lead_writer(self, rid, lw):
+        room = self.rooms.get(rid)
+        if not isinstance(room, ChatRoom) or room.phase != 'open':
+            raise Problem(409, '只能修改进行中的群聊主笔。')
+        if lw is not None and lw not in room.by_id:
+            raise Problem(400, '该席位不在当前对话中。')
+        room.lead_writer = lw
+        state = snapshot(room)
+        self.save_room(room, state)
+        self.loop.call_soon_threadsafe(self.invalidate, rid)
+        return state
 
     def switch_route(self, rid, seat_id, previous, model):
         room = self.rooms.get(rid)
@@ -911,6 +929,16 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
         result.set_cookie(cookie_name, session, path='/', httponly=True, samesite='Strict')
         return result
 
+    async def switch_lead_writer(request):
+        data = await object_body(request)
+        if data.keys() != {'lead_writer'}:
+            raise Problem(400, '主笔参数无效。')
+        lw = data['lead_writer']
+        if lw is not None and (not isinstance(lw, str) or not re.fullmatch(r's[1-8]', lw)):
+            raise Problem(400, '主笔席位标识无效。')
+        result = await service.command(service.set_lead_writer, room_id(request), lw)
+        return web.json_response(present(result))
+
     async def switch_route(request):
         data = await object_body(request)
         if set(data) != {'seat', 'previous', 'model'} or not all(isinstance(v, str) for v in data.values()):
@@ -1157,6 +1185,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
         web.post('/api/rooms/{id}/fork', fork_chat),
         web.delete('/api/rooms/{id}', remove_history), web.post('/api/rooms/{id}/pin', pin),
         web.put('/api/rooms/{id}/route', switch_route),
+        web.put('/api/rooms/{id}/lead', switch_lead_writer),
         web.get('/api/activity', activity, allow_head=False), web.get('/api/usage', usage, allow_head=False),
         web.get('/api/redaction/stats', redaction_stats, allow_head=False),
         web.get('/api/updates', updates), web.get('/api/diagnostics', diagnostics, allow_head=False),

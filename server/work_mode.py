@@ -670,11 +670,13 @@ class WorkMode:
             return
         calls = job['calls']
         success = sum(c['status'] == 'completed' for c in calls)
-        job['status'] = 'completed' if success == len(calls) else 'partial' if success else 'failed'
+        final_status = 'completed' if success == len(calls) else 'partial' if success else 'failed'
 
         try:
             rows = calls if self.job['phase'] == 'proposal' else [row for _, row in pairs]
             await work_discussion.after_pass(self, rows)
+            if job['status'] == 'running' and not any(r['status'] in ('queued', 'running') for r in job['calls']):
+                job['status'] = final_status
         except (self.problem, ValueError) as exc:
             error_text = str(exc) if getattr(exc, 'code', None) == WORK_CAPACITY_CODE else '讨论上下文过长。请在下一条消息中缩小任务范围。'
             self.job.update(status='partial', discussion_error=error_text, decision=None)

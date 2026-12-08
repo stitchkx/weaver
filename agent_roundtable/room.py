@@ -65,7 +65,8 @@ class RoomConfig:
     topic: str
     budget: BudgetConfig = field(default_factory=BudgetConfig)
     mode: str = "round"                 # round：人发言后全体（或被 @ 的）轮流说；mention：只有被 @ 的说
-    rounds_per_trigger: int = 1         # 人每发一条，最多触发几轮 AI 发言
+    rounds_per_trigger: int = 1
+    lead_writer: str | None = None         # 人每发一条，最多触发几轮 AI 发言
     task: dict | None = None            # 任务：{task_id, question, schema_json, rubric?}；有则先盲答、终答按 schema
     blind_prompt: str | None = None     # 可选：外部工具渲染好的盲答 prompt（保证与外部工具的题面逐字一致）
     final_chars: int = 300

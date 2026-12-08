@@ -169,6 +169,7 @@ function appearance() {
   const discussionRounds = Math.min(5, Math.max(1, Number(preferences.chatDiscussionRounds) || 3));
   if ($('chat-discussion-rounds')) $('chat-discussion-rounds').value = String(discussionRounds);
   if ($('chat-highlights')) $('chat-highlights').checked = preferences.chatHighlights !== false;
+  if ($('chat-lead-writer')) $('chat-lead-writer').checked = preferences.chatLeadWriter !== false;
   if (typeof syncWorkSettingsUI === 'function') syncWorkSettingsUI();
   const theme = ['dark','light'].includes(preferences.theme) ? preferences.theme : 'system';
   const opacity = Math.min(100, Math.max(40, Number(preferences.opacity) || 94));
@@ -458,6 +459,11 @@ $('work-skip-dirs')?.addEventListener('change', () => {
   preferences.workSkipDirs = $('work-skip-dirs').value.split(/[\r\n,]+/).map(s => s.trim()).filter(s => s && !s.includes('/') && !s.includes('\\'));
   changed();
 });
+$('chat-lead-writer')?.addEventListener('change', () => {
+  preferences.chatLeadWriter = $('chat-lead-writer').checked;
+  changed();
+  seatFields();
+});
 $('chat-highlights')?.addEventListener('change', () => {
   preferences.chatHighlights = $('chat-highlights').checked;
   changed();
@@ -631,8 +637,18 @@ function seatFields() {
     handle.setAttribute('aria-hidden', 'true');
     const av = avatarNode(values, 40);
     const info = element('div', undefined, 'seat-row-info');
+    const titleEl = element('strong', `${label} · ${values.name}`);
+    const leadEnabled = preferences.chatLeadWriter !== false;
+    const currentLeadId = room?.lead_writer || preferences.chatDefaultLeadWriter || 's1';
+    const isLead = leadEnabled && `s${index + 1}` === currentLeadId;
+    if (leadEnabled) {
+      const roleText = isLead
+        ? (ui.language === 'en' ? 'Lead writer' : '主笔')
+        : (ui.language === 'en' ? 'Discussant' : '讨论成员');
+      titleEl.append(element('span', roleText, `seat-role-badge${isLead ? ' is-lead' : ''}`));
+    }
     info.append(
-      element('strong', `${label} · ${values.name}`),
+      titleEl,
       element('small', values.model ? routeLabel(values.model) : text('app.route.skipSeat')),
     );
 
@@ -682,6 +698,23 @@ function seatFields() {
     downBtn.onclick = () => swapSeats(index, index + 1);
 
     controls.append(pickerBtn, toggle, upBtn, downBtn);
+    if (leadEnabled && !isLead) {
+      const leadBtn = element('button', ui.language === 'en' ? 'Set lead' : '设为主笔', 'seat-order-btn seat-lead-btn');
+      leadBtn.type = 'button';
+      leadBtn.dataset.setLead = `s${index + 1}`;
+      leadBtn.onclick = async () => {
+        const sid = `s${index + 1}`;
+        preferences.chatDefaultLeadWriter = sid;
+        changed();
+        if (room && room.mode === 'chat' && !room.archived && room.seats?.some(s => s.id === sid)) {
+          try {
+            room = await json(`/api/rooms/${encodeURIComponent(room.id)}/lead`, {lead_writer: sid}, 'PUT');
+          } catch (err) { notice(err.message); }
+        }
+        seatFields(); render();
+      };
+      controls.append(leadBtn);
+    }
     if (count > 1) {
       const delBtn = element('button', '×', 'seat-order-btn');
       delBtn.type = 'button';
@@ -913,6 +946,25 @@ function messageNode(message, packet) {
   }
   const human = message.kind === 'human' || message.kind === 'user';
   const speaker = human ? {name:text('app.chat.user'),emoji:'👤'} : identity(message.author, message.seat_id);
+  const isLeadSummary = message.tag === 'lead_summary';
+  if (isLeadSummary) {
+    const card = element('li', undefined, 'lead-summary-card');
+    card.id = `packet-${packet}`;
+    card.dataset.packet = packet;
+    const head = element('div', undefined, 'lead-summary-head');
+    const av = avatarNode(speaker, 32);
+    av.setAttribute('aria-hidden', 'true');
+    const titles = element('div');
+    const heading = element('h4', ui.language === 'en' ? 'Lead writer summary' : '主笔总结');
+    const sub = element('small', ui.language === 'en' ? `Summarized by ${speaker.name}` : `由 ${speaker.name} 汇总`);
+    titles.append(heading, sub);
+    head.append(av, titles);
+    const body = window.roundtableMarkdown?.render(content, {highlights: preferences.chatHighlights !== false}) ?? element('div', content);
+    body.classList.add('bubble');
+    linkSources(body, packet - 1);
+    card.append(head, body);
+    return card;
+  }
   const node = element('li', undefined, human ? 'message human' : 'message');
   const avatar = avatarNode(speaker);
   avatar.setAttribute('aria-hidden','true');
@@ -1113,18 +1165,67 @@ function render() {
   $('composer').hidden = !!room?.archived;
   $('send').disabled = !ready || sending || (selected ? !room : !routesReady()) || !input.value.trim();
   const allMessages = room?.messages || [];
-  const messages = room?.mode === 'chat' ? allMessages.filter(m => !(m.kind === 'system' && m.tag === 'topic')) : allMessages;
-  const keys = messages.map(m => JSON.stringify([ui.language, activeChat(), m]));
+  const rawMessages = room?.mode === 'chat' ? allMessages.filter(m => !(m.kind === 'system' && m.tag === 'topic')) : allMessages;
+  const isPassMsg = m => m && m.kind === 'ai' && (m.tag === 'pass' || ['本轮没有补充。', '本轮没有补充'].includes(String(m.display_text ?? m.text ?? '').trim()));
+  const entries = [];
+  let sawAi = false;
+  for (let i = 0; i < rawMessages.length; ) {
+    const m = rawMessages[i];
+    if (m.kind === 'human' || m.kind === 'user') {
+      sawAi = false;
+      entries.push({type: 'msg', m});
+      i++;
+      continue;
+    }
+    if (isPassMsg(m)) {
+      const grp = [];
+      while (i < rawMessages.length && isPassMsg(rawMessages[i])) { grp.push(rawMessages[i]); i++; }
+      const next = rawMessages[i];
+      const hasLead = Boolean(room?.lead_writer);
+      const allConv = !sawAi && (Boolean(next && next.tag === 'lead_summary') || hasLead);
+      const names = [];
+      const seen = new Set();
+      for (const item of grp) {
+        const n = identity(item.author, item.seat_id).name;
+        if (n && !seen.has(n)) { seen.add(n); names.push(n); }
+      }
+      const rawItems = grp.filter(item => item.raw_text).map(item => ({author: identity(item.author, item.seat_id).name, text: item.raw_text}));
+      const textLine = allConv
+        ? (ui.language === 'en' ? 'Discussion converged; handing off to lead writer' : '讨论已收敛，交给主笔总结')
+        : (ui.language === 'en' ? `${names.join(', ')}: nothing to add this round` : `${names.join('、')}：本轮无补充`);
+      entries.push({type: 'pass_group', text: textLine, rawItems, ids: grp.map(g => g.id)});
+      continue;
+    }
+    if (m.kind === 'ai' && m.tag !== 'summary' && m.tag !== 'lead_summary') sawAi = true;
+    entries.push({type: 'msg', m});
+    i++;
+  }
+  const keys = entries.map(e => JSON.stringify([ui.language, activeChat(), e]));
   let common = 0;
   while (common < keys.length && keys[common] === rendered[common]) common++;
   while (timeline.childElementCount > common) timeline.lastElementChild.remove();
   let packet = 0;
-  for (const [index, message] of messages.entries()) {
-    if (['human', 'user', 'ai'].includes(message.kind) && message.tag !== 'summary') packet++;
+  for (const [index, entry] of entries.entries()) {
+    if (entry.type === 'msg' && ['human', 'user', 'ai'].includes(entry.m.kind) && entry.m.tag !== 'summary') packet++;
     if (index < common) continue;
-    const node = messageNode(message, packet);
-    node.dataset.searchText = message.display_text ?? message.text;
-    timeline.append(node);
+    if (entry.type === 'pass_group') {
+      const li = element('li', undefined, 'pass-summary-line');
+      li.append(element('span', entry.text));
+      if (entry.rawItems.length) {
+        const det = element('details', undefined, 'pass-raw-details');
+        det.append(element('summary', ui.language === 'en' ? 'Show collapsed duplicate text' : '查看被折叠的重复内容'));
+        for (const r of entry.rawItems) {
+          det.append(element('div', `${r.author}：${r.text}`, 'pass-raw-item'));
+        }
+        li.append(det);
+      }
+      li.dataset.searchText = entry.text;
+      timeline.append(li);
+    } else {
+      const node = messageNode(entry.m, packet);
+      node.dataset.searchText = entry.m.display_text ?? entry.m.text;
+      timeline.append(node);
+    }
   }
   if ($('conversation-search').open && (common !== keys.length || common !== rendered.length)) searchMessages();
   rendered = keys;
@@ -1217,9 +1318,14 @@ $('composer').onsubmit = async event => {
       const topic = Array.from(message).slice(0, 4000).join('');
       const seats = activeDefaults().map((_, index) => ({index, model: profile(index).model})).filter(seat => seat.model);
       const discussionRounds = Math.min(5, Math.max(1, Number(preferences.chatDiscussionRounds) || 3));
+      const leadEnabled = preferences.chatLeadWriter !== false;
+      const defaultLead = preferences.chatDefaultLeadWriter || 's1';
+      const leadWriter = (leadEnabled && seats.length >= 2)
+        ? (seats.some((_, idx) => `s${idx + 1}` === defaultLead) ? defaultLead : 's1')
+        : null;
       const created = await json('/api/rooms', {mode:'chat', topic, models:seats.map(seat => seat.model),
         room_tokens:roomTokens, ...savedLimits(), converge_at:0.8, max_rounds:4, blind:false,
-        discussion_rounds:discussionRounds});
+        discussion_rounds:discussionRounds, lead_writer:leadWriter});
       selected = String(created.id);
       clearTimeout(chatDraftTimer);
       draftDirty = false;
