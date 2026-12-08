@@ -68,3 +68,22 @@
 .usage-breakdown table { border-collapse:collapse; width:100%; font-size:.85rem; }
 .usage-breakdown :is(th,td) { padding:.45rem .3rem; border-bottom:1px solid var(--line); text-align:right; font-variant-numeric:tabular-nums; }
 .usage-breakdown :is(th,td):first-child { text-align:left; }
+.usage-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; }
+.usage-seg-bar { display:inline-flex; gap:2px; padding:2px; border-radius:var(--radius, 8px); background:var(--quiet); border:1px solid var(--line); }
+.usage-seg-btn { padding:4px 9px; font-size:12px; border-radius:calc(var(--radius, 8px) * .75); color:var(--muted); }
+.usage-seg-btn[aria-pressed="true"] { background:var(--surface); color:var(--accent); font-weight:600; box-shadow:0 1px 2px #0001; }
+.usage-cards-grid { display:grid; gap:.75rem; }
+.usage-provider-card { border:1px solid var(--line); border-radius:var(--radius, 10px); background:var(--surface); padding:.65rem .8rem; }
+.usage-card-head { display:flex; align-items:center; justify-content:space-between; gap:.75rem; cursor:pointer; list-style:none; }
+.usage-card-head::-webkit-details-marker { display:none; }
+.usage-card-title { display:flex; align-items:center; flex-wrap:wrap; gap:.45rem; min-width:0; }
+.usage-card-account { color:var(--muted); font-size:.75rem; }
+.usage-sparkline { width:100px; height:24px; flex:none; }
+.usage-sparkline polyline { fill:none; stroke:var(--accent); stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+.usage-card-body { margin-top:.65rem; padding-top:.6rem; border-top:1px solid var(--line); display:grid; gap:.6rem; }
+.usage-card-stats { display:grid; grid-template-columns:repeat(auto-fit, minmax(84px, 1fr)); gap:.45rem; }
+.usage-card-stats small { display:block; font-size:.72rem; color:var(--muted); }
+.usage-card-stats strong { font-size:.92rem; font-variant-numeric:tabular-nums; }
+.usage-card-foot { font-size:.78rem; }
+.usage-card-foot a { color:var(--accent); }
+.usage-quota-note { margin-top:.6rem; }

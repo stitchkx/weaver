@@ -893,9 +893,10 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
 
     async def usage(request):
         days = request.query.get('days', '7')
-        if days not in ('1', '7'):
-            raise Problem(400, '请选择今天或近七天。')
-        return web.json_response(await asyncio.to_thread(service.ledger.read, int(days)))
+        if days not in ('1', '24h', '7', '30', 'all'):
+            raise Problem(400, '请选择有效的时间范围。')
+        arg = days if days in ('24h', 'all') else int(days)
+        return web.json_response(await asyncio.to_thread(service.ledger.read, arg))
 
     async def activity(request):
         return web.json_response(service.calls.activity())

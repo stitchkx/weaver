@@ -40,6 +40,7 @@ CASES = (
     ('route_topology_browser.py', (), False),
     ('model_picker_browser.py', (), False),
     ('fork_continue_browser.py', (), False),
+    ('usage_breakdown_browser.py', (), False),
 )
 
 
