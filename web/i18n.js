@@ -243,6 +243,7 @@
     '浅色': 'Light',
     '深色': 'Dark',
     '界面不透明度': 'Interface opacity',
+    '界面大小': 'Interface size',
     '聊天记录保存在这台电脑。成员通过所选供应商读取对话；当前聊天不调用搜索或工具。': 'Chat history is stored on this computer. Members read the conversation through the selected providers. This chat uses neither search nor tools.',
     '新对话在退出软件后清除': 'Clear new chats when the app closes',
     '本对话置顶': 'Pinned in this chat',

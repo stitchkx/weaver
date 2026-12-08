@@ -34,6 +34,7 @@ CASES = (
     ('provider_import_browser.py', (), False),
     ('subscription_browser.py', (), False),
     ('chatgpt_browser.py', (), False),
+    ('ui_scale_browser.py', (), False),
 )
 
 

@@ -139,6 +139,7 @@ function routeLabel(route) {
   const [, id, ...model] = route.split('/');
   return `${providerNames.get(id) || id} / ${model.join('/')}`;
 }
+const UI_SCALES = [80, 90, 100, 110, 125, 150];
 function appearance() {
   const modified = preferences.sendShortcut === 'modifier';
   $('send-shortcut').value = modified ? 'modifier' : 'enter';
@@ -154,12 +155,39 @@ function appearance() {
   if ($('chat-highlights')) $('chat-highlights').checked = preferences.chatHighlights !== false;
   const theme = ['dark','light'].includes(preferences.theme) ? preferences.theme : 'system';
   const opacity = Math.min(100, Math.max(40, Number(preferences.opacity) || 94));
+  const scale = UI_SCALES.includes(Number(preferences.uiScale)) ? Number(preferences.uiScale) : 100;
   document.documentElement.dataset.dark = String(theme === 'dark' || (theme === 'system' && systemDark.matches));
   document.documentElement.style.setProperty('--glass', `${opacity}%`);
+  document.documentElement.style.setProperty('--ui-scale', String(scale / 100));
+  document.documentElement.dataset.uiScale = String(scale);
   $('theme').value = theme;
   $('opacity').value = opacity;
   $('opacity-value').textContent = `${opacity}%`;
+  if ($('ui-scale')) $('ui-scale').value = String(scale);
 }
+function setUiScale(next) {
+  const value = UI_SCALES.includes(Number(next)) ? Number(next) : 100;
+  preferences.uiScale = value;
+  appearance();
+  changed();
+  void savePreferences();
+}
+$('ui-scale')?.addEventListener('change', () => setUiScale($('ui-scale').value));
+document.addEventListener('keydown', event => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey) return;
+  const cur = UI_SCALES.includes(Number(preferences.uiScale)) ? Number(preferences.uiScale) : 100;
+  const idx = UI_SCALES.indexOf(cur);
+  if (event.key === '=' || event.key === '+' || event.code === 'NumpadAdd') {
+    event.preventDefault();
+    setUiScale(UI_SCALES[Math.min(UI_SCALES.length - 1, idx + 1)]);
+  } else if (event.key === '-' || event.key === '_' || event.code === 'NumpadSubtract') {
+    event.preventDefault();
+    setUiScale(UI_SCALES[Math.max(0, idx - 1)]);
+  } else if (event.key === '0' || event.code === 'Numpad0') {
+    event.preventDefault();
+    setUiScale(100);
+  }
+});
 systemDark.addEventListener('change', appearance);
 for (const [id, key] of [['send-shortcut','sendShortcut'], ['chat-font','chatFont'], ['chat-motion','chatMotion']]) {
   $(id).onchange = () => { preferences[key] = $(id).value; appearance(); changed(); };

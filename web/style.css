@@ -23,9 +23,10 @@
   --on-primary: #fffdf4;
   --shadow: 0 10px 32px #352f2110, 0 2px 5px #352f210a;
   --glass: 94%;
+  --ui-scale: 1;
   color: var(--ink);
   background: var(--wall);
-  font: 15px/1.55 var(--sans);
+  font: calc(15px * var(--ui-scale))/1.55 var(--sans);
 }
 :root[data-dark="true"] {
   color-scheme: dark;
@@ -50,7 +51,7 @@ body {
   height: 100vh;
   height: 100dvh;
   display: grid;
-  grid-template-columns: clamp(218px, 19vw, 280px) minmax(0, 1fr);
+  grid-template-columns: clamp(calc(210px * var(--ui-scale)), 19vw, calc(320px * var(--ui-scale))) minmax(0, 1fr);
   overflow: hidden;
 }
 button, input, select, textarea, summary { font: inherit; color: inherit; }
@@ -81,7 +82,7 @@ button:disabled { opacity: .46; cursor: default; }
 #new-chat b { font: 20px/1.1 var(--sans); }
 .section-label { margin: 30px 10px 8px; color: var(--muted); font-size: 12px; font-weight: 550; letter-spacing: .08em; }
 #history { min-height: 0; flex: 1; overflow: auto; }
-#history button, .history-empty, .side-tool, #settings { width: 100%; text-align: start; padding: 9px 11px; font-size: 14px; }
+#history button, .history-empty, .side-tool, #settings { width: 100%; text-align: start; padding: 9px 11px; font-size: .933rem; }
 #history button { display: block; margin-bottom: 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #history [aria-current="true"] { background: var(--quiet); box-shadow: inset 2px 0 var(--accent); font-weight: 600; }
 .history-empty { margin: 0; color: var(--muted); }
@@ -91,8 +92,8 @@ button:disabled { opacity: .46; cursor: default; }
 main { background: color-mix(in srgb, var(--paper) var(--glass), transparent); }
 .topbar, .actions, .dialog-head, .setting { display: flex; align-items: center; gap: 10px; }
 .topbar { flex: none; position: relative; z-index: 2; min-height: 62px; padding-inline: clamp(18px, 3vw, 48px); border-bottom: 1px solid var(--line); }
-#room-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 17px/1.45 var(--serif); }
-#connection, .hint, .waiting, #archived-state, #save-state { color: var(--muted); font-size: 12px; }
+#room-title { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 1.13rem/1.45 var(--serif); }
+#connection, .hint, .waiting, #archived-state, #save-state { color: var(--muted); font-size: .8rem; }
 #connection { white-space: nowrap; }
 #connection::before { content: ''; display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 7px; background: #aa7747; }
 #connection.online::before { background: #6c8e70; }
@@ -105,7 +106,7 @@ main { background: color-mix(in srgb, var(--paper) var(--glass), transparent); }
 .tools-menu { position: absolute; z-index: 4; inset-inline-end: 0; top: calc(100% + 5px); padding: 5px; min-width: 168px; max-width: calc(100vw - 24px); }
 .tools-menu button { display: block; width: 100%; padding: 8px 10px; text-align: start; font-size: 14px; }
 .scroll { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; }
-.column { width: min(760px, calc(100% - clamp(40px, 8vw, 120px))); margin-inline: auto; }
+.column { width: min(92%, calc(960px * var(--ui-scale))); margin-inline: auto; }
 #welcome { margin: auto; padding: 34px 18px; text-align: center; }
 #welcome h2 { margin: 23px 0 8px; font: 550 clamp(31px, 4vw, 54px)/1.34 var(--serif); letter-spacing: .015em; text-wrap: balance; }
 #welcome p { margin: 0 0 23px; color: var(--muted); }
@@ -125,8 +126,8 @@ main { background: color-mix(in srgb, var(--paper) var(--glass), transparent); }
 .message { position: relative; margin-bottom: clamp(25px, 3.8vh, 40px); }
 .message > .avatar { position: absolute; inset: 0 auto auto 0; }
 .copy { min-width: 0; }
-.author { display: flex; align-items: center; min-height: 26px; padding-left: 35px; margin-bottom: 9px; color: var(--muted); font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
-.bubble { margin: 0; font-size: clamp(15.5px, 1.15vw, 17px); line-height: 1.83; overflow-wrap: anywhere; white-space: pre-wrap; }
+.author { display: flex; align-items: center; min-height: 26px; padding-left: 35px; margin-bottom: 9px; color: var(--muted); font-size: .833rem; font-weight: 600; overflow-wrap: anywhere; }
+.bubble { margin: 0; font-size: clamp(1.02rem, 1.12vw, 1.15rem); line-height: 1.83; overflow-wrap: anywhere; white-space: pre-wrap; }
 .bubble:has(> :is(p, h1, h2, h3, h4, ul, ol, pre, blockquote, table)) { white-space: normal; }
 .bubble :is(h1,h2,h3,h4,h5,h6) { margin: 1.25em 0 .38em; font-family: var(--serif); font-weight: 650; line-height: 1.45; text-wrap: pretty; }
 .bubble h1 { font-size: 1.65em; }
@@ -168,7 +169,7 @@ main { background: color-mix(in srgb, var(--paper) var(--glass), transparent); }
 footer { flex: none; padding-block: 9px max(20px, env(safe-area-inset-bottom)); }
 #composer { position: relative; border: 1px solid var(--line); background: var(--surface); border-radius: 20px; padding: 12px 13px 9px; box-shadow: var(--shadow); }
 #composer:focus-within { border-color: color-mix(in srgb, var(--accent) 65%, var(--line)); }
-#message { display: block; width: 100%; border: 0; background: transparent; padding: 2px 4px; resize: vertical; min-height: 42px; max-height: 22dvh; font-size: 16px; }
+#message { display: block; width: 100%; border: 0; background: transparent; padding: 2px 4px; resize: vertical; min-height: 42px; max-height: 22dvh; font-size: 1.067rem; }
 #message:focus { outline: none; }
 #message::placeholder { color: var(--muted); }
 .actions { justify-content: space-between; }
@@ -279,8 +280,8 @@ button.filled:hover { background: var(--accent); color: var(--surface); }
   .settings-content { padding: 15px; }
 }
 @media (max-width: 720px) { #group-tools summary, .tool-row button { min-height: 44px; } #composer .hint { display: none; } #send { margin-left: auto; } }
-[data-chat-font="small"] :is(.bubble, #message) { font-size: 14px; }
-[data-chat-font="large"] :is(.bubble, #message) { font-size: 20px; }
+[data-chat-font="small"] :is(.bubble, #message) { font-size: .933rem; }
+[data-chat-font="large"] :is(.bubble, #message) { font-size: 1.333rem; }
 #subscription-plans { margin-block: 10px; border-block: 1px solid var(--line); }
 #subscription-plans summary, #codex-import summary { cursor: pointer; padding-block: 9px; }
 #subscription-plans form { display: grid; gap: 10px; padding-block: 8px; }
