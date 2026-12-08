@@ -16,14 +16,14 @@ from server.local import create_app
 
 
 async def main():
+    gw_models = [
+        {'id': 'deepseek/deepseek-chat'},
+        {'id': 'google/gemini-2.5-pro'},
+        {'id': 'qwen-cn/qwen-max'},
+    ]
+
     async def fake_models(_request):
-        return web.json_response({
-            'data': [
-                {'id': 'deepseek/deepseek-chat'},
-                {'id': 'google/gemini-2.5-pro'},
-                {'id': 'qwen-cn/qwen-max'},
-            ]
-        })
+        return web.json_response({'data': list(gw_models)})
 
     async def fake_chat(_request):
         return web.json_response({
@@ -180,7 +180,51 @@ async def main():
                 assert 'lian@gmail.com' not in json.dumps(prefs.get('chatgptAliases', {})), 'alias must never be keyed by email'
                 await pop_alias.locator('.mp-search').press('Escape')
 
-                print('PASS: model picker search, group jump, favorites persistence, keyboard select, seat reorder, unmask toggle, aliases, and 380px bounds')
+                # Req 4: fixed footer rows "刷新模型" & "编辑模型…", in-place refresh, per-group error, keyboard trigger
+                dead_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                dead_sock.bind(('127.0.0.1', 0))
+                dead_port = dead_sock.getsockname()[1]
+                dead_sock.close()
+                broken_id = await page.evaluate(f"""async () => {{
+                  const res = await fetch('/api/providers', {{
+                    method: 'POST',
+                    headers: {{'Content-Type': 'application/json'}},
+                    body: JSON.stringify({{
+                      name: 'BrokenProv',
+                      protocol: 'openai',
+                      base_url: 'http://127.0.0.1:{dead_port}/v1',
+                      models: ['broken-model-1'],
+                      enabled: true,
+                      api_key: 'sk-broken-test',
+                    }}),
+                  }});
+                  const data = await res.json();
+                  await providerSettings.refresh();
+                  return (data.provider && data.provider.id) || data.id;
+                }}""")
+                await page.locator('[data-seat-picker="0"]').click()
+                pop_r4 = page.locator('.mp-popover')
+                await expect(pop_r4).to_be_visible()
+                await expect(pop_r4.locator('[data-mp-action="refresh"]')).to_contain_text('刷新模型')
+                await expect(pop_r4.locator('[data-mp-action="edit"]')).to_contain_text('编辑模型')
+
+                # Gateway adds a new model; click "刷新模型" -> new model appears in-place, BrokenProv group shows error
+                gw_models.append({'id': 'codex/gpt-5-fresh'})
+                await pop_r4.locator('[data-mp-action="refresh"]').click()
+                await expect(pop_r4.locator('.mp-item[data-route="codex/gpt-5-fresh"]')).to_be_visible(timeout=8000)
+                broken_header = pop_r4.locator(f'.mp-group-title[data-group-id="provider:{broken_id}"] .mp-group-err')
+                await expect(broken_header).to_contain_text('刷新失败')
+                assert await pop_r4.locator('.mp-group-title[data-group-id="magpie"] .mp-group-err').count() == 0
+
+                # Keyboard: ArrowUp from first item wraps to "编辑模型…", Enter closes picker & opens Providers tab
+                await pop_r4.locator('.mp-search').focus()
+                await pop_r4.locator('.mp-search').press('ArrowUp')
+                await expect(pop_r4.locator('[data-mp-action="edit"]')).to_have_class('mp-footer-btn is-focused')
+                await pop_r4.locator('.mp-search').press('Enter')
+                await expect(pop_r4).to_have_count(0)
+                await expect(page.locator('#settings-providers')).to_be_visible()
+
+                print('PASS: model picker search, group jump, favorites, keyboard, unmask, aliases, refresh/edit footer, and 380px bounds')
                 await browser.close()
         finally:
             await runner.cleanup()

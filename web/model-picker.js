@@ -2,6 +2,7 @@
 (function () {
   let activePopover = null;
   let activeCleanup = null;
+  let lastRefreshAt = 0;
 
   function isEn() {
     return (window.weaverI18n?.language || document.documentElement.lang || '').startsWith('en');
@@ -136,8 +137,33 @@
     const list = document.createElement('div');
     list.className = 'mp-list';
     list.setAttribute('role', 'listbox');
+    const footer = document.createElement('div');
+    footer.className = 'mp-footer';
+    const refreshBtn = document.createElement('button');
+    refreshBtn.type = 'button';
+    refreshBtn.className = 'mp-footer-btn';
+    refreshBtn.dataset.mpAction = 'refresh';
+    const spinIcon = document.createElement('span');
+    spinIcon.className = 'mp-spin-icon';
+    spinIcon.textContent = '⟳';
+    const refreshLabel = document.createElement('span');
+    refreshLabel.textContent = t('刷新模型', 'Refresh models');
+    refreshBtn.append(spinIcon, refreshLabel);
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'mp-footer-btn';
+    editBtn.dataset.mpAction = 'edit';
+    const editIcon = document.createElement('span');
+    editIcon.className = 'mp-spin-icon';
+    editIcon.textContent = '⚙';
+    const editLabel = document.createElement('span');
+    editLabel.textContent = t('编辑模型…', 'Edit models…');
+    editBtn.append(editIcon, editLabel);
+    footer.append(refreshBtn, editBtn);
+
     body.append(nav, list);
-    pop.append(searchWrap, body);
+    pop.append(searchWrap, body, footer);
 
     const host = anchor?.closest('dialog[open]') || document.body;
     host.append(pop);
@@ -168,11 +194,115 @@
     }
     position();
 
+    let currentRoutes = [...routes];
+    let currentProviderMap = providerMap ? new Map(providerMap) : null;
+    let groupErrors = new Map();
+    let refreshing = false;
     let items = [];
     function rebuildItems() {
-      items = routes.map(route => ({route, ...classifyRoute(route, providerMap, tempUnmask)}));
+      items = currentRoutes.map(route => ({route, ...classifyRoute(route, currentProviderMap, tempUnmask)}));
     }
     rebuildItems();
+
+    async function doRefresh() {
+      if (refreshing) return;
+      const now = Date.now();
+      if (now - lastRefreshAt < 5000) return;
+      lastRefreshAt = now;
+      refreshing = true;
+      refreshBtn.disabled = true;
+      spinIcon.classList.add('is-spinning');
+      groupErrors = new Map();
+      const scrollTop = list.scrollTop;
+      const updatedSet = new Set();
+      let latestProviders = [];
+      try {
+        try {
+          const mg = await json('/api/magpie');
+          if (Array.isArray(mg?.models)) {
+            for (const m of mg.models) updatedSet.add(m);
+            if (typeof applyCatalog === 'function') applyCatalog(mg.models, {resetStable: true});
+            else if (typeof models !== 'undefined') models = mg.models;
+          }
+          if (mg?.gateway?.catalogStatus && mg.gateway.catalogStatus !== 'ready' && mg.gateway.catalogStatus !== 'offline') {
+            groupErrors.set('magpie', mg.gateway.catalogStatus);
+          }
+        } catch (err) {
+          groupErrors.set('magpie', err?.message || t('刷新失败', 'Refresh failed'));
+        }
+
+        try {
+          const provRes = await json('/api/providers');
+          latestProviders = Array.isArray(provRes?.providers) ? provRes.providers : [];
+          currentProviderMap = new Map(latestProviders.map(r => [r.id, r]));
+          for (const row of latestProviders) {
+            if (!row.enabled) continue;
+            for (const m of row.models || []) updatedSet.add(`direct/${row.id}/${m}`);
+            if (row.has_key) {
+              try {
+                const disc = await json(`/api/providers/${encodeURIComponent(row.id)}/discover`, {});
+                if (Array.isArray(disc?.models)) {
+                  for (const m of disc.models) updatedSet.add(`direct/${row.id}/${m}`);
+                }
+              } catch (err) {
+                groupErrors.set(`provider:${row.id}`, err?.message || t('刷新失败', 'Refresh failed'));
+              }
+            }
+          }
+        } catch (err) {
+          groupErrors.set('providers', err?.message || t('刷新失败', 'Refresh failed'));
+        }
+
+        const hasChatGPT = currentRoutes.some(r => r.startsWith('direct/chatgpt/')) || Boolean(window.chatgptPlan?.currentLabel?.());
+        if (hasChatGPT) {
+          try {
+            const cg = await json('/api/chatgpt/models', {});
+            if (cg?.error) {
+              groupErrors.set('chatgpt', cg.error);
+            } else if (Array.isArray(cg?.models)) {
+              const pid = cg.active || 'default';
+              for (const m of cg.models) updatedSet.add(`direct/chatgpt/${pid}/${m}`);
+            }
+          } catch (err) {
+            groupErrors.set('chatgpt', err?.message || t('刷新失败', 'Refresh failed'));
+          }
+        }
+
+        if (updatedSet.size) {
+          currentRoutes = [...updatedSet];
+        }
+        rebuildItems();
+        render();
+        list.scrollTop = scrollTop;
+      } finally {
+        refreshing = false;
+        refreshBtn.disabled = false;
+        spinIcon.classList.remove('is-spinning');
+      }
+    }
+
+    function doEditModels() {
+      const focused = visibleItems[focusIndex];
+      const route = (focused && !focused.isFooter && focused.route) ? focused.route : (selected || '');
+      close();
+      if (typeof prefsDialog !== 'undefined' && !prefsDialog.open && typeof prefsDialog.showModal === 'function') {
+        prefsDialog.showModal();
+      }
+      if (typeof showCategory === 'function') showCategory('providers');
+      if (route.startsWith('direct/chatgpt/')) {
+        window.providerSettings?.openChatGPT?.();
+      } else if (route.startsWith('direct/')) {
+        const provId = route.split('/')[1];
+        const rows = window.providerSettings?.getSavedRows?.() || [];
+        const match = rows.find(r => r.id === provId) || currentProviderMap?.get(provId);
+        if (match) window.providerSettings?.openEditor?.(match);
+      } else if (route) {
+        window.providerSettings?.openMagpie?.();
+      }
+    }
+
+    refreshBtn.onclick = () => { void doRefresh(); };
+    editBtn.onclick = () => { doEditModels(); };
     const currentSel = multi ? new Set(selectedSet || []) : new Set(selected ? [selected] : []);
     let activeGroup = 'all';
     let focusIndex = 0;
@@ -259,25 +389,33 @@
           ? t('还没有收藏的模型。点击星标即可收藏。', 'No favorite models yet. Click a star to favorite.')
           : t('没有匹配的模型。', 'No matching models.');
         list.append(empty);
+        visibleItems.push({route: '', el: refreshBtn, isFooter: true}, {route: '', el: editBtn, isFooter: true});
+        if (focusIndex >= visibleItems.length) focusIndex = Math.max(0, visibleItems.length - 1);
+        syncFocus();
         return;
       }
 
       const byGroup = new Map();
       for (const item of filtered) {
-        if (!byGroup.has(item.groupName)) byGroup.set(item.groupName, []);
-        byGroup.get(item.groupName).push(item);
+        if (!byGroup.has(item.groupId)) byGroup.set(item.groupId, {name: item.groupName, items: []});
+        byGroup.get(item.groupId).items.push(item);
       }
-      for (const [gName, groupItems] of byGroup) {
+      for (const [gId, {name: gName, items: groupItems}] of byGroup) {
         const header = document.createElement('div');
         header.className = 'mp-group-title';
+        header.dataset.groupId = gId;
         const brandIcon = window.weaverBrands?.brandAvatar?.(gName, '', '', true);
         if (brandIcon) {
-          header.style.display = 'flex';
-          header.style.alignItems = 'center';
-          header.style.gap = '6px';
           header.append(brandIcon, document.createTextNode(gName));
         } else {
           header.textContent = gName;
+        }
+        const gErr = groupErrors.get(gId);
+        if (gErr) {
+          const errTag = document.createElement('span');
+          errTag.className = 'mp-group-err';
+          errTag.textContent = `${t('刷新失败', 'Refresh failed')}：${gErr}`;
+          header.append(errTag);
         }
         list.append(header);
         for (const item of groupItems) {
@@ -352,6 +490,7 @@
           visibleItems.push({route: item.route, el: row});
         }
       }
+      visibleItems.push({route: '', el: refreshBtn, isFooter: true}, {route: '', el: editBtn, isFooter: true});
       if (focusIndex >= visibleItems.length) focusIndex = Math.max(0, visibleItems.length - 1);
       syncFocus();
     }
