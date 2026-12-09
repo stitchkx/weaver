@@ -186,6 +186,8 @@ class WorkMode:
         if self.job:
             self.history.save(self.job)
         workspace = dict(id=secrets.token_hex(16), name=project['name'], project_id=project_id)
+        if project.get('archived'):
+            workspace['archived'] = True
         history = self.project_registry().history(project)
         try:
             job = history.load(workspace['id'])
@@ -250,6 +252,72 @@ class WorkMode:
             self.project_registry().set_default_project(project_id)
             return dict(default_project_id=project_id)
 
+    def _clean_project_preferences(self, project_id):
+        svc = self.service()
+        if not svc or not getattr(svc, 'store', None):
+            return
+        from .preferences import Preferences
+        prefs = Preferences(svc.store.path.parent)
+        data = prefs.read()
+        changed = False
+        for key in ('trustedWorkProjects', 'workExpandedDirs', 'workPermissions'):
+            bucket = data.get(key)
+            if isinstance(bucket, dict) and project_id in bucket:
+                bucket.pop(project_id, None)
+                changed = True
+        if changed:
+            raw = json.dumps(data, ensure_ascii=False, allow_nan=False).encode('utf-8')
+            prefs.save(raw)
+
+    async def rename_project(self, data):
+        async with self.lock:
+            project_id = data['project_id']
+            name = data['name']
+            if not isinstance(project_id, str) or not re.fullmatch('[0-9a-f]{32}', project_id):
+                raise self.problem(400, '项目标识无效。')
+            if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
+                raise self.problem(400, '项目名称无效（1–80 字符）。')
+            try:
+                updated = self.project_registry().rename(project_id, name)
+            except KeyError:
+                raise self.problem(404, '未找到此工作项目。') from None
+            if self.workspace and self.workspace['project_id'] == project_id:
+                self.workspace['name'] = updated['name']
+            return self.project_list()
+
+    async def archive_project(self, data):
+        async with self.lock:
+            project_id = data['project_id']
+            archived = data['archived']
+            if not isinstance(project_id, str) or not re.fullmatch('[0-9a-f]{32}', project_id) or type(archived) is not bool:
+                raise self.problem(400, '项目标识或归档状态无效。')
+            if self.workspace and self.workspace['project_id'] == project_id:
+                self.idle()
+            try:
+                self.project_registry().set_archived(project_id, archived)
+            except KeyError:
+                raise self.problem(404, '未找到此工作项目。') from None
+            if self.workspace and self.workspace['project_id'] == project_id:
+                self.workspace['archived'] = archived
+            return self.project_list()
+
+    async def remove_project(self, data):
+        async with self.lock:
+            project_id = data['project_id']
+            if not isinstance(project_id, str) or not re.fullmatch('[0-9a-f]{32}', project_id):
+                raise self.problem(400, '项目标识无效。')
+            self.idle()
+            try:
+                self.project_registry().remove(project_id)
+            except KeyError:
+                raise self.problem(404, '未找到此工作项目。') from None
+            await asyncio.to_thread(self._clean_project_preferences, project_id)
+            if self.workspace and self.workspace['project_id'] == project_id:
+                self.files = self.workspace = self.history = self.job = None
+                self.base, self.context, self.seats = {}, {}, []
+                self.receipts.clear()
+            return dict(removed=project_id, **self.project_list(), status=self.status())
+
     async def start(self, data):
         loop = asyncio.get_running_loop()
         pending_fut = None
@@ -276,6 +344,8 @@ class WorkMode:
                 wait_fut = None
             if wait_fut is None:
                 self.idle()
+                if self.workspace.get('archived'):
+                    raise self.problem(409, '已归档项目不能新建对话，请先恢复项目。')
                 task, models, paths = data['task'], data['models'], data['files']
                 include_file_list = data.get('include_file_list', False)
                 permission = data.get('permission', READ_ONLY if self.browser_preview else CONFIRM_WRITE)
@@ -580,8 +650,11 @@ class WorkMode:
                     job = history.load(None)
                 except (OSError, ValueError, KeyError, TypeError):
                     job = None
-            rows.append(dict(id=project_id, name=project['name'],
-                             threads=self.thread_rows(history, job, project['pins'])))
+            row = dict(id=project_id, name=project['name'],
+                       threads=self.thread_rows(history, job, project['pins']))
+            if project.get('archived'):
+                row['archived'] = True
+            rows.append(row)
         return dict(projects=rows, default_project_id=registry.default_project())
 
     async def pin_thread(self, data):
@@ -636,6 +709,8 @@ class WorkMode:
         async with self.lock:
             self.selected(data['workspace_id'])
             self.idle()
+            if not opening and self.workspace.get('archived'):
+                raise self.problem(409, '已归档项目不能新建对话，请先恢复项目。')
             target = None
             if opening:
                 tid = data['thread_id']
@@ -1090,8 +1165,26 @@ class WorkMode:
     def reveal_or_open(self, data):
         if self.browser_preview:
             raise self.problem(403, '浏览器预览版不支持打开本机文件。')
-        self.selected(data['workspace_id'])
         action = data['action']
+        if action == 'reveal_project':
+            project_id = data.get('project_id')
+            if not isinstance(project_id, str) or not re.fullmatch('[0-9a-f]{32}', project_id):
+                raise self.problem(400, '项目标识无效。')
+            project = self.project_registry().records().get(project_id)
+            if project is None:
+                raise self.problem(404, '未找到此工作项目。')
+            root = Path(project['root'])
+            if not root.is_dir():
+                raise self.problem(409, '工作目录不存在或无法访问。')
+            if os.name == 'nt':
+                cmd = ['explorer', str(root)]
+            elif sys.platform == 'darwin':
+                cmd = ['open', str(root)]
+            else:
+                cmd = ['xdg-open', str(root)]
+            subprocess.Popen(cmd, shell=False)
+            return dict(ok=True, action=action, project_id=project_id)
+        self.selected(data['workspace_id'])
         if action not in ('reveal', 'open'):
             raise self.problem(400, '操作类型无效。')
         path = data['path']
@@ -1201,6 +1294,15 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
     async def default_project(request):
         return await mode.set_default_project(await body(request, ('project_id',)))
 
+    async def rename_project(request):
+        return await mode.rename_project(await body(request, ('project_id', 'name')))
+
+    async def archive_project(request):
+        return await mode.archive_project(await body(request, ('project_id', 'archived')))
+
+    async def remove_project(request):
+        return await mode.remove_project(await body(request, ('project_id',)))
+
     async def files(request):
         if not mode.files:
             raise problem(409, '请先选择工作区。')
@@ -1217,7 +1319,9 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
         return await asyncio.to_thread(mode.files.list_dir, rel, skip_dirs=mode.skip_dirs())
 
     async def reveal(request):
-        data = await body(request, ('workspace_id', 'path', 'action'))
+        data = await body(request, ('action',), optional=('workspace_id', 'path', 'project_id'))
+        if data['action'] != 'reveal_project' and ('workspace_id' not in data or 'path' not in data):
+            raise problem(400, '缺少 workspace_id 或 path。')
         return await asyncio.to_thread(mode.reveal_or_open, data)
 
     async def read(request):
@@ -1299,6 +1403,7 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
                            ('dir', list_dir), ('search', search), ('read', read), ('jobs/{id}', job)]:
         app.router.add_get('/api/work/' + route, endpoint(handler), allow_head=False)
     for route, handler in [('pick', pick), ('project', project), ('default-project', default_project),
+                           ('project/rename', rename_project), ('project/archive', archive_project), ('project/remove', remove_project),
                            ('new', new_thread), ('open', open_thread),
                            ('pin', pin), ('archive', archive_thread), ('delete', delete_thread),
                            ('run', run), ('jobs/{id}/cancel', cancel), ('jobs/{id}/retry', retry),

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import tempfile
 
 from .provider_keys import transform
@@ -100,6 +101,48 @@ class WorkProjects(_ProtectedRecords):
             else:
                 pins.remove(thread_id)
             self._write(self.file, records)
+
+    def rename(self, project_id, name):
+        clean = str(name or '').strip()
+        if not clean or len(clean) > 80 or any(c in clean for c in '\r\n\x00'):
+            raise ValueError('项目名称无效（1–80 字符）。')
+        records = self.records()
+        if project_id not in records:
+            raise KeyError(project_id)
+        records[project_id]['name'] = clean
+        self._write(self.file, records)
+        return dict(records[project_id])
+
+    def set_archived(self, project_id, archived):
+        records = self.records()
+        if project_id not in records:
+            raise KeyError(project_id)
+        records[project_id]['archived'] = bool(archived)
+        self._write(self.file, records)
+        return dict(records[project_id])
+
+    def remove(self, project_id):
+        records = self.records()
+        if project_id not in records:
+            raise KeyError(project_id)
+        project = records.pop(project_id)
+        binding_hex = project.get('binding', '')
+        if isinstance(binding_hex, str) and re.fullmatch('[a-f0-9]{64}', binding_hex):
+            if os.name == 'nt':
+                hist_dir = self.directory / 'work-history'
+                (hist_dir / (binding_hex + '.dpapi')).unlink(missing_ok=True)
+                archive_dir = hist_dir / binding_hex
+                if archive_dir.is_dir() and not archive_dir.is_symlink():
+                    shutil.rmtree(archive_dir, ignore_errors=True)
+            else:
+                self.memory_histories.pop(bytes.fromhex(binding_hex), None)
+        self._write(self.file, records)
+        if self.default_project() == project_id:
+            if os.name == 'nt':
+                self.default_file.unlink(missing_ok=True)
+            else:
+                self.memory.pop(self.default_file, None)
+        return project
 
 
 class WorkHistory(_ProtectedRecords):

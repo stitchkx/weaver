@@ -528,14 +528,93 @@
     row.append(more);
     return row;
   }
+  function openProjectMenu(project, anchorRect, fallbackX, fallbackY) {
+    closeWorkMenus();
+    const items = [];
+    const addBtn = (label, fn, cls) => {
+      const btn = element('button', label, cls);
+      btn.type = 'button';
+      btn.onclick = () => { threadMenu.hidePopover(); void fn(); };
+      items.push(btn);
+    };
+    addBtn(uiText('重命名'), () => action(async () => {
+      const next = window.prompt(uiText('输入新的项目显示名称（不修改文件夹名）：'), project.name);
+      if (next == null) return;
+      const clean = next.trim();
+      if (!clean || clean === project.name) return;
+      const res = await work('project/rename', {project_id: project.id, name: clean});
+      projects = res.projects; defaultProjectId = res.default_project_id ?? null;
+      if (workspace && workspace.project_id === project.id) {
+        workspace.name = clean;
+        showFolder();
+      }
+      showProjects();
+      message(uiText('已重命名项目。'));
+    }));
+    if (!browserPreview) {
+      addBtn(uiText('在文件资源管理器中显示'), () => action(async () => {
+        await work('reveal', {action: 'reveal_project', project_id: project.id});
+      }));
+    }
+    addBtn(uiText(project.archived ? '恢复项目' : '归档项目'), () => action(async () => {
+      const nextArchived = !project.archived;
+      const res = await work('project/archive', {project_id: project.id, archived: nextArchived});
+      projects = res.projects; defaultProjectId = res.default_project_id ?? null;
+      if (workspace && workspace.project_id === project.id) {
+        workspace.archived = nextArchived;
+      }
+      showProjects(); controls();
+      message(uiText(nextArchived ? '已归档项目。' : '已恢复项目。'));
+    }));
+    addBtn(uiText('移除项目'), () => action(async () => {
+      const count = (project.threads || []).length;
+      const promptText = `将删除织雀中此项目的 ${count} 条工作对话记录和信任状态。不会删除文件夹里的任何文件。`;
+      if (!window.confirm(promptText)) return;
+      const wasCurrent = workspace?.project_id === project.id;
+      const res = await work('project/remove', {project_id: project.id});
+      projects = res.projects; defaultProjectId = res.default_project_id ?? null;
+      if (typeof preferences !== 'undefined') {
+        for (const k of ['trustedWorkProjects', 'workExpandedDirs', 'workPermissions']) {
+          if (preferences[k] && typeof preferences[k] === 'object') delete preferences[k][project.id];
+          if (typeof lastSavedPreferences !== 'undefined' && lastSavedPreferences[k] && typeof lastSavedPreferences[k] === 'object') {
+            delete lastSavedPreferences[k][project.id];
+          }
+        }
+      }
+      if (wasCurrent) {
+        const nextActive = projects.find(p => !p.archived);
+        if (nextActive) {
+          await openProject(nextActive);
+        } else {
+          showWorkspace(res.status);
+        }
+      }
+      showProjects(); controls();
+      message(uiText('已从织雀移除项目（文件夹未被改动）。'));
+    }), 'work-danger');
+    threadMenu.replaceChildren(...items);
+    threadMenu.showPopover();
+    if (anchorRect) {
+      threadMenu.style.left = `${Math.max(4, anchorRect.right - threadMenu.offsetWidth)}px`;
+      threadMenu.style.top = `${Math.min(anchorRect.bottom + 3, innerHeight - threadMenu.offsetHeight - 4)}px`;
+    } else {
+      threadMenu.style.left = `${Math.max(4, Math.min(fallbackX, innerWidth - threadMenu.offsetWidth - 4))}px`;
+      threadMenu.style.top = `${Math.max(4, Math.min(fallbackY, innerHeight - threadMenu.offsetHeight - 4))}px`;
+    }
+    items[0].focus();
+  }
   function showProjects() {
     const pins = [];
     const archived = [];
     const options = [];
-    const groups = projects.map(project => {
+    const activeGroups = [];
+    const archivedGroups = [];
+    for (const project of projects) {
       const current = project.id === workspace?.project_id;
       const expanded = !collapsedProjects.has(project.id);
       const group = element('section',undefined,'work-project-group');
+      group.dataset.projectId = project.id;
+      const head = element('div',undefined,'work-project-head');
       const button = element('button',undefined,'work-project-item');
       button.append(element('span',expanded ? '▾' : '▸','work-project-arrow'),element('span',project.name,'work-project-name'));
       button.type = 'button'; button.title = project.name;
@@ -550,27 +629,46 @@
           button.firstElementChild.textContent = open ? '▾' : '▸';
         }
       };
+      const more = element('button','…','work-project-more');
+      more.type = 'button';
+      more.setAttribute('aria-label', `${project.name} ${uiText('项目操作')}`);
+      more.onclick = event => {
+        event.stopPropagation();
+        openProjectMenu(project, more.getBoundingClientRect());
+      };
+      head.oncontextmenu = event => {
+        event.preventDefault();
+        openProjectMenu(project, null, event.clientX, event.clientY);
+      };
+      head.append(button, more);
       const list = element('div',undefined,'work-project-threads');
       if (current) list.id = 'work-threads';
       list.hidden = !expanded;
       const activeThreads = project.threads.filter(thread => !thread.archived);
       for (const thread of activeThreads) {
         list.append(threadRow(project,thread));
-        if (thread.pinned) pins.push(threadRow(project,thread,true));
+        if (thread.pinned && !project.archived) pins.push(threadRow(project,thread,true));
       }
       for (const thread of project.threads) {
         if (thread.archived) archived.push(threadRow(project,thread,true));
       }
-      if (!activeThreads.length) list.append(element('p',uiText('暂无工作对话')));
-      group.append(button,list);
-      const option = element('button',project.id === defaultProjectId ? `${project.name} · ${uiText('默认')}` : project.name,'work-project-option');
-      option.type = 'button'; option.onclick = () => openProject(project);
-      if (current) option.setAttribute('aria-current','true');
-      options.push(option);
-      return group;
-    });
-    $('work-projects').replaceChildren(...groups);
-    if (!groups.length) $('work-projects').append(element('p',uiText('还没有项目。点击 ＋ 添加目录。'),'work-no-projects'));
+      if (!activeThreads.length) list.append(element('p',uiText('暂无工作对话'),'work-empty-threads'));
+      group.append(head,list);
+      if (project.archived) {
+        archivedGroups.push(group);
+      } else {
+        activeGroups.push(group);
+        const option = element('button',project.id === defaultProjectId ? `${project.name} · ${uiText('默认')}` : project.name,'work-project-option');
+        option.type = 'button'; option.onclick = () => openProject(project);
+        if (current) option.setAttribute('aria-current','true');
+        options.push(option);
+      }
+    }
+    $('work-projects').replaceChildren(...activeGroups);
+    if (!activeGroups.length) $('work-projects').append(element('p',uiText('还没有项目。点击 ＋ 添加目录。'),'work-no-projects'));
+    $('work-archived-projects')?.replaceChildren(...archivedGroups);
+    const archProjSec = $('work-archived-projects-section');
+    if (archProjSec) archProjSec.hidden = !archivedGroups.length;
     $('work-pinned').replaceChildren(...pins); $('work-pinned-section').hidden = !pins.length;
     $('work-archived').replaceChildren(...archived); $('work-archived-section').hidden = !archived.length;
     $('work-project-options').replaceChildren(...options);
@@ -604,14 +702,14 @@
   function controls() {
     $('work-pick').disabled = browserPreview || busy || active();
     $('work-weather-open').hidden = browserPreview;
-    $('work-new').disabled = busy || active() || !workspace;
+    $('work-new').disabled = busy || active() || !workspace || Boolean(workspace.archived);
     const defaultButton = $('work-default-project');
     if (defaultButton) {
       defaultButton.hidden = browserPreview || !workspace && !defaultProjectId;
       defaultButton.disabled = busy || active();
       defaultButton.textContent = uiText(savedDefault() ? '取消默认项目' : '设为默认项目');
     }
-    for (const button of $('work-view').querySelectorAll('#work-projects button, #work-project-options button, #work-pinned button, #work-archived button, #work-folder, #work-browse')) button.disabled = busy || active();
+    for (const button of $('work-view').querySelectorAll('#work-projects button, #work-archived-projects button, #work-project-options button, #work-pinned button, #work-archived button, #work-folder, #work-browse')) button.disabled = busy || active();
     $('work-run').hidden = active();
     $('work-attach').textContent = files.size ? `${uiText('＋ 参考文件')} · ${files.size}` : uiText('＋ 参考文件');
     const selected = [...participants];

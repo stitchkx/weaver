@@ -15,12 +15,16 @@ body.work-mode .topbar { position:absolute; inset:0 0 auto auto; padding:0 14px;
 .work-section-heading h2 { margin-bottom:0; }
 #work-pick { padding:4px 8px; color:var(--accent); font-size:17px; }
 .work-project-group { margin:3px 0; }
-#work-view .work-project-item { display:flex; width:100%; gap:7px; align-items:center; text-align:start; padding:7px 9px; }
+.work-project-head { display:flex; align-items:center; gap:2px; }
+#work-view .work-project-item { display:flex; flex:1; min-width:0; gap:7px; align-items:center; text-align:start; padding:7px 9px; }
+#work-view .work-project-more { flex:none; width:28px; padding:4px; text-align:center; font:18px/1 var(--sans); color:var(--muted); }
+@media (hover:hover) { .work-project-head:not(:hover,:focus-within,:has([aria-current])) .work-project-more { opacity:0; } }
 .work-project-item[aria-current],.work-project-option[aria-current] { background:var(--quiet); color:var(--accent); }
 .work-project-arrow { color:var(--muted); flex:none; }
 .work-project-name,.work-thread-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .work-project-threads { margin-inline-start:16px; padding-inline-start:6px; border-inline-start:1px solid var(--line); }
 .work-project-threads p,.work-no-projects { margin:6px; color:var(--muted); font-size:12px; }
+.work-project-threads p.work-empty-threads { margin:2px 6px 4px; color:var(--muted); font-size:11px; opacity:.8; }
 #work-view .work-thread-title { flex:1; min-width:0; padding:6px; text-align:start; font-size:13px; }
 .work-thread-title[aria-current] { background:var(--quiet); font-weight:600; }
 #work-view .work-pin { flex:none; padding:4px 7px; color:var(--accent); }
@@ -28,7 +32,7 @@ body.work-mode .topbar { position:absolute; inset:0 0 auto auto; padding:0 14px;
 @media (hover:hover) { .work-thread-row:not(:hover,:focus-within,:has([aria-current])) .work-thread-more { opacity:0; } }
 .work-thread-menu { position:fixed; inset:auto; margin:0; min-width:136px; padding:5px; background:var(--surface); color:var(--ink); border:1px solid var(--line); border-radius:12px; box-shadow:var(--shadow); }
 .work-thread-menu button { display:block; width:100%; padding:8px 12px; text-align:start; font-size:13px; }
-#work-archived-section > summary { cursor:pointer; }
+#work-archived-section > summary,#work-archived-projects-section > summary { cursor:pointer; }
 .work-project-bar { display:flex; align-items:center; gap:9px; margin:0 0 5px; font-size:12px; }
 .work-location { color:var(--muted); flex:none; }
 #work-view #work-folder { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:78%; padding:5px 9px; border:1px solid var(--line); background:var(--surface); }

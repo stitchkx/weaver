@@ -48,6 +48,7 @@ CASES = (
     ('work_tree_menu_browser.py', (), False),
     ('lead_writer_browser.py', (), False),
     ('web_research_browser.py', (), False),
+    ('work_projects_browser.py', (), False),
 )
 
 
