@@ -38,9 +38,10 @@ class BrowserSuiteTests(unittest.TestCase):
         with patch.object(suite.subprocess, 'run', side_effect=fake_run), redirect_stdout(out_linux):
             rc_linux = suite.run_suite(os_name='posix')
         self.assertEqual(rc_linux, 0)
-        self.assertEqual(len(executed_linux), 41)
+        self.assertEqual(len(executed_linux), 40)
         self.assertIn('SKIP', out_linux.getvalue())
         self.assertIn('ambiguous_send_browser.py', out_linux.getvalue())
+        self.assertIn('chatgpt_browser.py', out_linux.getvalue())
 
         executed_win = []
 

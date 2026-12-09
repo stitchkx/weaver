@@ -33,7 +33,7 @@ CASES = (
     ('work_browser.py', ('work-auto-summary',), False),
     ('provider_import_browser.py', (), False),
     ('subscription_browser.py', (), False),
-    ('chatgpt_browser.py', (), False),
+    ('chatgpt_browser.py', (), True),  # 非 Windows 下服务端按设计返回 DPAPI 503，本机 ChatGPT 登录仅支持 Windows DPAPI
     ('ui_scale_browser.py', (), False),
     ('theme_settings_browser.py', (), False),
     ('avatars_browser.py', (), False),
