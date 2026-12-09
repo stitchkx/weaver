@@ -518,7 +518,8 @@ def lookup_wikipedia(query: str, *, active_http=None, fetch_fn=None) -> list[dic
             extract = by_title.get(t)
             if not extract:
                 continue
-            page_url = f'https://{host}/wiki/{quote(t.replace(" ", "_"), safe="/:@!$&\'()*+,;=-._~")}'
+            slug = quote(t.replace(' ', '_'), safe="/:@!$&'()*+,;=-._~")
+            page_url = f'https://{host}/wiki/{slug}'
             articles.append({
                 'title': t,
                 'url': page_url,
