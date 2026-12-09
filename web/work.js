@@ -853,6 +853,7 @@
       const text = $(target === 'tree' ? 'work-tree-preview-text' : 'work-preview-text');
       titleEl.textContent = path;
       text.textContent = value.text;
+      currentPreviewPath = path;
       if (target === 'tree') {
         previewedTreePath = path;
         syncTreePinButton();
@@ -1121,9 +1122,129 @@
     }
     return items;
   }
+  let currentPreviewPath = '';
+  let narrowExplorerOpen = false;
+  const EXPLORER_MIN = 220, EXPLORER_MAX = 560, EXPLORER_DEFAULT = 300;
+  function isNarrowExplorer() { return window.innerWidth < 900; }
+  function explorerOpenPref() {
+    return typeof preferences === 'undefined' || preferences.workExplorerOpen !== false;
+  }
+  function explorerCurrentlyOpen() {
+    return Boolean(workspace) && (isNarrowExplorer() ? narrowExplorerOpen : explorerOpenPref());
+  }
+  function explorerWidthPref() {
+    const raw = typeof preferences !== 'undefined' ? Number(preferences.workExplorerWidth) : NaN;
+    return Number.isFinite(raw) ? Math.round(Math.max(EXPLORER_MIN, Math.min(EXPLORER_MAX, raw))) : EXPLORER_DEFAULT;
+  }
+  function syncExplorerState() {
+    const projEl = $('work-explorer-project');
+    if (projEl) projEl.textContent = workspace?.name || '';
+    const open = explorerCurrentlyOpen();
+    $('work-tree-pane').hidden = !open;
+    $('work-view')?.classList.toggle('explorer-closed', !open);
+    const toggleBtn = $('work-explorer-toggle');
+    if (toggleBtn) {
+      toggleBtn.hidden = !workspace;
+      toggleBtn.setAttribute('aria-pressed', String(open));
+    }
+    const backdrop = $('work-explorer-backdrop');
+    if (backdrop) backdrop.hidden = !(open && isNarrowExplorer());
+    const w = explorerWidthPref();
+    $('work-view')?.style.setProperty('--work-explorer-width', `${w}px`);
+    $('work-explorer-resizer')?.setAttribute('aria-valuenow', String(w));
+  }
+  function setExplorerOpen(next, persist = true) {
+    if (isNarrowExplorer()) {
+      narrowExplorerOpen = Boolean(next);
+      syncExplorerState();
+      return;
+    }
+    if (typeof preferences !== 'undefined') preferences.workExplorerOpen = Boolean(next);
+    syncExplorerState();
+    if (persist) saveWorkAutoPrefs({workExplorerOpen: Boolean(next)});
+  }
+  function setExplorerWidth(w, persist = true) {
+    const clamped = Math.round(Math.max(EXPLORER_MIN, Math.min(EXPLORER_MAX, w)));
+    if (typeof preferences !== 'undefined') preferences.workExplorerWidth = clamped;
+    syncExplorerState();
+    if (persist) saveWorkAutoPrefs({workExplorerWidth: clamped});
+  }
+  $('work-explorer-toggle')?.addEventListener('click', () => setExplorerOpen(!explorerCurrentlyOpen()));
+  $('work-explorer-close')?.addEventListener('click', () => setExplorerOpen(false));
+  $('work-explorer-backdrop')?.addEventListener('click', () => setExplorerOpen(false));
+  $('work-explorer-refresh')?.addEventListener('click', () => action(async () => { await listFiles(); }));
+  $('work-explorer-collapse')?.addEventListener('click', () => {
+    if (!workspace) return;
+    for (const d of $('work-tree').querySelectorAll('details.work-tree-folder')) d.open = false;
+    if (typeof preferences !== 'undefined' && workspace.project_id) {
+      const next = Object.assign({}, (preferences.workExpandedDirs && typeof preferences.workExpandedDirs === 'object') ? preferences.workExpandedDirs : {});
+      next[workspace.project_id] = [];
+      preferences.workExpandedDirs = next;
+      saveWorkAutoPrefs({workExpandedDirs: next});
+    }
+  });
+  $('work-explorer-locate')?.addEventListener('click', () => action(async () => {
+    if (!workspace || !currentPreviewPath) return;
+    if (!explorerOpenPref()) setExplorerOpen(true);
+    const parts = currentPreviewPath.split('/');
+    let acc = '';
+    for (let i = 0; i < parts.length - 1; i++) {
+      acc = acc ? `${acc}/${parts[i]}` : parts[i];
+      await loadDir(acc).catch(() => {});
+      setDirExpanded(workspace.project_id, acc, true);
+    }
+    showFiles();
+    for (const el of $('work-tree').querySelectorAll('.work-tree-name.is-located')) el.classList.remove('is-located');
+    const target = $('work-tree').querySelector(`.work-tree-name[data-path="${CSS.escape(currentPreviewPath)}"]`);
+    if (target) {
+      target.classList.add('is-located');
+      target.scrollIntoView({block: 'nearest'});
+      target.focus();
+    }
+  }));
+  const explorerResizer = $('work-explorer-resizer');
+  if (explorerResizer) {
+    let dragging = false;
+    explorerResizer.addEventListener('pointerdown', event => {
+      dragging = true;
+      explorerResizer.classList.add('dragging');
+      explorerResizer.setPointerCapture?.(event.pointerId);
+      event.preventDefault();
+    });
+    explorerResizer.addEventListener('pointermove', event => {
+      if (!dragging) return;
+      setExplorerWidth(window.innerWidth - event.clientX, false);
+    });
+    const finishDrag = event => {
+      if (!dragging) return;
+      dragging = false;
+      explorerResizer.classList.remove('dragging');
+      explorerResizer.releasePointerCapture?.(event.pointerId);
+      setExplorerWidth(explorerWidthPref(), true);
+    };
+    explorerResizer.addEventListener('pointerup', finishDrag);
+    explorerResizer.addEventListener('pointercancel', finishDrag);
+    explorerResizer.addEventListener('dblclick', () => setExplorerWidth(EXPLORER_DEFAULT, true));
+    explorerResizer.addEventListener('keydown', event => {
+      const cur = explorerWidthPref();
+      if (event.key === 'ArrowLeft') { event.preventDefault(); setExplorerWidth(cur + 20, true); }
+      else if (event.key === 'ArrowRight') { event.preventDefault(); setExplorerWidth(cur - 20, true); }
+      else if (event.key === 'Home') { event.preventDefault(); setExplorerWidth(EXPLORER_MIN, true); }
+      else if (event.key === 'End') { event.preventDefault(); setExplorerWidth(EXPLORER_MAX, true); }
+    });
+  }
+  window.addEventListener('resize', syncExplorerState);
+  document.addEventListener('keydown', event => {
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'e') {
+      if (!$('work-view')?.hidden && workspace) {
+        event.preventDefault();
+        setExplorerOpen(!explorerCurrentlyOpen());
+      }
+    }
+  });
   function showFiles() {
     const trusted = workspace && isTrusted(workspace.project_id);
-    $('work-tree-pane').hidden = !workspace;
+    syncExplorerState();
     if (!workspace) {
       $('work-files').textContent = uiText('先选择工作目录。');
       $('work-tree').replaceChildren();
