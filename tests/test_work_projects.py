@@ -135,6 +135,10 @@ class WorkProjectManagementTests(unittest.IsolatedAsyncioTestCase):
                 store = DummyStore()
 
             mode = WorkMode(lambda: DummySvc(), None, lambda: [], Problem)
+            if os.name != 'nt':
+                # Non-Windows uses per-instance in-memory storage; a new instance does not see wp's memory.
+                self.assertEqual(WorkProjects(data_dir).records(), {})
+                mode.projects = wp
             plist = mode.project_list()
             self.assertEqual(len(plist['projects']), 1)
             self.assertFalse(bool(plist['projects'][0].get('archived')))

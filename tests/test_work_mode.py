@@ -1219,7 +1219,11 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.root / 'note.md').read_text(encoding='utf-8'), applied_text)
         # Pin was cleared.
         project_id = (await self.get('status'))['workspace']['project_id']
-        self.assertNotIn(first['thread_id'], WorkProjects(self.root.parent).records()[project_id]['pins'])
+        if os.name == 'nt':
+            self.assertNotIn(first['thread_id'], WorkProjects(self.root.parent).records()[project_id]['pins'])
+        else:
+            self.assertNotIn(first['thread_id'], self.mode.project_registry().records()[project_id]['pins'])
+            self.assertNotIn(project_id, WorkProjects(self.root.parent).records())
 
     async def test_sending_in_archived_work_thread_auto_unarchives(self):
         self.release.set()
