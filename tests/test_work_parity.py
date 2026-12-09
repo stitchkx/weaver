@@ -83,7 +83,7 @@ class WorkParityUnitTests(unittest.TestCase):
         async def run():
             routes = [f'codex/gpt-{i}' for i in range(1, 7)]
             with tempfile.TemporaryDirectory() as td:
-                tmp = Path(td)
+                tmp = Path(td).resolve()
                 proj = tmp / 'proj'
                 proj.mkdir()
                 (proj / 'notes.md').write_text('SECRET_FULL_BODY_NEVER_IN_EXPORT\n', encoding='utf-8')
@@ -129,7 +129,7 @@ class WorkParityUnitTests(unittest.TestCase):
             routes = ['codex/gpt-a', 'codex/gpt-b', 'codex/gpt-c']
             usage_map = {'codex/gpt-a': (100, 30), 'codex/gpt-b': (200, 60), 'codex/gpt-c': (300, 90)}
             with tempfile.TemporaryDirectory() as td:
-                tmp = Path(td)
+                tmp = Path(td).resolve()
                 proj_a = tmp / 'proj_a'
                 proj_b = tmp / 'proj_b'
                 proj_a.mkdir()

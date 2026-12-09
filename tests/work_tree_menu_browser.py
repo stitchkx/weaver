@@ -39,7 +39,7 @@ async def main():
     await web.SockSite(gw_runner, gw_sock).start()
 
     with tempfile.TemporaryDirectory() as tmp, patch('server.local.GATEWAY', ('127.0.0.1', gw_port)):
-        ws_dir = Path(tmp) / 'bigws'
+        ws_dir = Path(tmp).resolve() / 'bigws'
         ws_dir.mkdir()
         (ws_dir / 'alpha.txt').write_text('hello alpha\n', encoding='utf-8')
         sub = ws_dir / 'sub'

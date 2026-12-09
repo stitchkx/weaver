@@ -69,7 +69,7 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
         await web.SockSite(gw_runner, gw_sock).start()
 
         with tempfile.TemporaryDirectory() as tmp, patch('server.local.GATEWAY', ('127.0.0.1', gw_port)):
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             proj = root / 'proj'
             proj.mkdir()
             (proj / 'existing.txt').write_text('before', encoding='utf-8')
@@ -266,7 +266,7 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
         await web.SockSite(gw_runner, gw_sock).start()
 
         with tempfile.TemporaryDirectory() as tmp, patch('server.local.GATEWAY', ('127.0.0.1', gw_port)):
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             proj = root / 'proj'
             proj.mkdir()
             target = proj / 'target.txt'
@@ -403,7 +403,7 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
         await web.SockSite(gw_runner, gw_sock).start()
 
         with tempfile.TemporaryDirectory() as tmp, patch('server.local.GATEWAY', ('127.0.0.1', gw_port)):
-            root = Path(tmp)
+            root = Path(tmp).resolve()
             proj = root / 'proj'
             proj.mkdir()
             (proj / 'a.txt').write_text('hello', encoding='utf-8')
@@ -476,9 +476,9 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
         from server.work_mode import AUTO_NEW
 
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / 'ws'
+            root = Path(tmp).resolve() / 'ws'
             root.mkdir()
-            outside = Path(tmp) / 'outside.txt'
+            outside = Path(tmp).resolve() / 'outside.txt'
             outside.write_text('secret outside\n', encoding='utf-8')
             outside_sha = hashlib.sha256(outside.read_bytes()).hexdigest()
 
@@ -516,7 +516,7 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
                 link_path.unlink()
             elif os.name == 'nt':
                 # Fallback on Windows without symlink privilege: directory junction inside workspace
-                outside_dir = Path(tmp) / 'outside_dir'
+                outside_dir = Path(tmp).resolve() / 'outside_dir'
                 outside_dir.mkdir()
                 outside_child = outside_dir / 'nested.txt'
                 outside_child.write_text('secret nested\n', encoding='utf-8')

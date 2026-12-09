@@ -47,7 +47,7 @@ async def main():
     await web.SockSite(gw_runner, gw_sock).start()
 
     with tempfile.TemporaryDirectory() as tmp, patch('server.local.GATEWAY', ('127.0.0.1', gw_port)):
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         proj = root / 'proj'
         proj.mkdir()
         note = proj / 'note.md'

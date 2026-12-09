@@ -129,7 +129,7 @@ async def main():
     await web.SockSite(gw_runner, gw_sock).start()
 
     with tempfile.TemporaryDirectory() as tmp3, patch('server.local.GATEWAY', ('127.0.0.1', gw_port)):
-        ws_dir = Path(tmp3) / 'ws'
+        ws_dir = Path(tmp3).resolve() / 'ws'
         ws_dir.mkdir()
         (ws_dir / 'note.txt').write_text('hello\n', encoding='utf-8')
         sock3 = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

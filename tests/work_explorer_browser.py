@@ -17,7 +17,7 @@ from server.work_files import WorkspaceFiles
 
 async def main():
     with tempfile.TemporaryDirectory() as tmp:
-        ws_dir = Path(tmp) / 'explorer_proj'
+        ws_dir = Path(tmp).resolve() / 'explorer_proj'
         ws_dir.mkdir()
         (ws_dir / 'root.txt').write_text('root file\n', encoding='utf-8')
         sub = ws_dir / 'sub'

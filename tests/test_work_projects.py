@@ -26,12 +26,12 @@ class WorkProjectManagementTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp) / 'data'
             data_dir.mkdir()
-            ws1 = Path(tmp) / 'proj_alpha'
+            ws1 = Path(tmp).resolve() / 'proj_alpha'
             ws1.mkdir()
             (ws1 / 'a.txt').write_text('alpha content', encoding='utf-8')
             (ws1 / 'sub').mkdir()
             (ws1 / 'sub' / 'b.md').write_text('# notes', encoding='utf-8')
-            ws2 = Path(tmp) / 'proj_beta'
+            ws2 = Path(tmp).resolve() / 'proj_beta'
             ws2.mkdir()
             (ws2 / 'c.txt').write_text('beta content', encoding='utf-8')
 
@@ -117,7 +117,7 @@ class WorkProjectManagementTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             data_dir = Path(tmp) / 'data'
             data_dir.mkdir()
-            ws = Path(tmp) / 'legacy_ws'
+            ws = Path(tmp).resolve() / 'legacy_ws'
             ws.mkdir()
             (ws / 'note.txt').write_text('hi', encoding='utf-8')
             wp = WorkProjects(data_dir)

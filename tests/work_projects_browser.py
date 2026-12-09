@@ -18,7 +18,7 @@ from server.work_files import WorkspaceFiles
 
 async def main():
     with tempfile.TemporaryDirectory() as tmp:
-        ws_dir = Path(tmp) / 'sample_proj'
+        ws_dir = Path(tmp).resolve() / 'sample_proj'
         ws_dir.mkdir()
         sample_file = ws_dir / 'keep.txt'
         sample_file.write_text('never delete me\n', encoding='utf-8')

@@ -118,7 +118,7 @@ async def main():
     with tempfile.TemporaryDirectory() as tmp, \
             patch('server.local.GATEWAY', ('127.0.0.1', gw_port)), \
             patch('server.web_research.safe_fetch', side_effect=fake_fetch):
-        ws_dir = Path(tmp) / 'ws'
+        ws_dir = Path(tmp).resolve() / 'ws'
         ws_dir.mkdir()
         (ws_dir / 'readme.txt').write_text('weather workspace\n', encoding='utf-8')
         data_dir = Path(tmp) / 'data'

@@ -67,7 +67,7 @@ class WorkSpeedOptimizationTests(unittest.IsolatedAsyncioTestCase):
                     patch('server.local.GATEWAY', ('127.0.0.1', gw_port)), \
                     patch('server.web_research.safe_fetch', side_effect=fake_fetch):
                 # Medium workspace (>30% of 64k*3 bytes) so small-project skip doesn't trigger
-                ws_med = Path(tmp) / 'med'
+                ws_med = Path(tmp).resolve() / 'med'
                 ws_med.mkdir()
                 (ws_med / 'a.py').write_text('x = 1\n', encoding='utf-8')
                 (ws_med / 'b.py').write_text('y = 2\n', encoding='utf-8')
@@ -127,7 +127,7 @@ class WorkSpeedOptimizationTests(unittest.IsolatedAsyncioTestCase):
                     await runner.cleanup()
 
                 # 4) Small project skips model selection completely (0 prep calls)
-                ws_small = Path(tmp) / 'small'
+                ws_small = Path(tmp).resolve() / 'small'
                 ws_small.mkdir()
                 (ws_small / 'one.py').write_text('print(1)\n', encoding='utf-8')
                 (ws_small / 'two.md').write_text('# hi\n', encoding='utf-8')

@@ -47,7 +47,7 @@ async def main():
     await gw_server.start_server()
 
     with tempfile.TemporaryDirectory() as td:
-        tmp = Path(td)
+        tmp = Path(td).resolve()
         data_dir = tmp / 'data'
         data_dir.mkdir()
         proj = tmp / 'ParityProject'

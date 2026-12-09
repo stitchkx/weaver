@@ -15,7 +15,7 @@ from server.work_mode import WorkMode
 class WorkLargeTreeAndRevealTests(unittest.IsolatedAsyncioTestCase):
     def test_15000_files_list_dir_and_bounded_do_not_raise(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / 'bigws'
+            root = Path(tmp).resolve() / 'bigws'
             root.mkdir()
             # Create 15,000 files split across 15 subdirectories (1,000 each) + 2,100 in root
             for i in range(2100):
@@ -57,9 +57,9 @@ class WorkLargeTreeAndRevealTests(unittest.IsolatedAsyncioTestCase):
 
     def test_symlink_rejected_in_list_dir_and_bounded(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / 'ws'
+            root = Path(tmp).resolve() / 'ws'
             root.mkdir()
-            outside = Path(tmp) / 'outside_dir'
+            outside = Path(tmp).resolve() / 'outside_dir'
             outside.mkdir()
             (outside / 'secret.txt').write_text('secret', encoding='utf-8')
             (root / 'ok.txt').write_text('ok', encoding='utf-8')
@@ -88,7 +88,7 @@ class WorkLargeTreeAndRevealTests(unittest.IsolatedAsyncioTestCase):
 
     def test_reveal_and_open_security_with_mocked_subprocess(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / 'ws'
+            root = Path(tmp).resolve() / 'ws'
             root.mkdir()
             (root / 'doc.txt').write_text('hello', encoding='utf-8')
             (root / 'script.ps1').write_text('Write-Host hi', encoding='utf-8')
