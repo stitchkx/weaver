@@ -772,6 +772,45 @@ class ChatWebResearchIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"task": "总结一下"', wmsgs[2]['content'])
         self.assertNotIn('秘密事实999', wmsgs[2]['content'])
 
+    def test_h3_web_context_counted_in_est_tokens_and_capped_within_context_tokens(self):
+        from agent_roundtable.budget import BudgetConfig
+        from agent_roundtable.chat import ChatRoom
+        from agent_roundtable.context import WEB_DATA_START, WEB_DATA_END
+        from agent_roundtable.room import RoomConfig
+        from agent_roundtable.seats import MockSeat
+
+        def _make_room(cap: int):
+            seats = [MockSeat(id='s1', owner='owner', label='A')]
+            cfg = RoomConfig(
+                room_id='r-h3', topic='测试', owner='owner', mode='chat',
+                budget=BudgetConfig(room_tokens=50000, context_tokens=cap, reply_tokens=200, converge_at=0.8, max_rounds=4),
+            )
+            room = ChatRoom(cfg, seats)
+            room.post('owner', '请总结以下资料的重点。')
+            return room, seats[0]
+
+        # 1. With web data, est_tokens MUST increase
+        r_plain, s_plain = _make_room(2000)
+        ctx_plain = r_plain._conversation_context(s_plain, r_plain.messages, r_plain.messages[-1])
+
+        r_web, s_web = _make_room(2000)
+        r_web._web_system_notice = '织雀已经替你联网查询，资料在下面标有【联网资料·开始】到【联网资料·结束】的用户消息里。'
+        r_web._web_context = '参考资料正文内容：' + ('量子计算研究进展说明。' * 40)
+        ctx_web = r_web._conversation_context(s_web, r_web.messages, r_web.messages[-1])
+        self.assertGreater(ctx_web.est_tokens, ctx_plain.est_tokens)
+
+        # 2. Huge web data (> cap) gets truncated to <= cap // 2 and total est_tokens <= context_tokens
+        cap = 600
+        r_huge, s_huge = _make_room(cap)
+        r_huge._web_system_notice = '织雀已经替你联网查询，资料在下面标有【联网资料·开始】到【联网资料·结束】的用户消息里。'
+        r_huge._web_context = '超长网页资料：' + ('这是一段非常长的网页正文内容用于测试截断与上下文预算上限。' * 300)
+        ctx_huge = r_huge._conversation_context(s_huge, r_huge.messages, r_huge.messages[-1])
+        self.assertLessEqual(ctx_huge.est_tokens, cap)
+        web_user_msgs = [m['content'] for m in ctx_huge.messages if m['role'] == 'user' and WEB_DATA_START in m['content']]
+        self.assertEqual(len(web_user_msgs), 1)
+        self.assertTrue(web_user_msgs[0].startswith(WEB_DATA_START))
+        self.assertTrue(web_user_msgs[0].endswith(WEB_DATA_END))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -95,6 +95,26 @@ def format_web_data_user_message(web_data: str) -> dict[str, str]:
     }
 
 
+def truncate_web_data(web_data: str, max_tokens: int) -> str:
+    """Truncate untrusted web data so its bounded user message stays within max_tokens."""
+    if not web_data or max_tokens <= 0:
+        return ''
+    msg_cost = lambda s: estimate(format_web_data_user_message(s)['content']) + 4
+    if msg_cost(web_data) <= max_tokens:
+        return web_data
+    suffix = '\n…（已按上下文上限截断）'
+    if msg_cost(suffix) > max_tokens:
+        return ''
+    lo, hi = 0, len(web_data)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if msg_cost(web_data[:mid] + suffix) <= max_tokens:
+            lo = mid
+        else:
+            hi = mid - 1
+    return (web_data[:lo].rstrip() + suffix) if lo > 0 else ''
+
+
 def inject_web_context(
     messages: list[dict[str, str]],
     *,
