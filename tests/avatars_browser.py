@@ -148,10 +148,11 @@ async def main():
                 await page3.goto(f'http://{authority3}/#token=fixture3')
                 await page3.locator('#connection.online').wait_for(timeout=10000)
                 await page3.get_by_role('button', name='工作', exact=True).click()
-                # Trust workspace if prompted
+                # Trust workspace when prompted
                 trust_btn = page3.locator('#work-trust-confirm')
-                if await trust_btn.is_visible():
-                    await trust_btn.click()
+                await trust_btn.wait_for(state='visible', timeout=5000)
+                await trust_btn.click()
+                await page3.locator('#work-trust-dialog').wait_for(state='hidden', timeout=5000)
                 # Open members panel -> check 40px avatars + badges 2 & 3
                 await page3.locator('#work-members').click()
                 await page3.locator('#work-routes img.ai-avatar').first.wait_for(timeout=5000)

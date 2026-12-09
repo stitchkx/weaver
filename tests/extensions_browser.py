@@ -36,8 +36,11 @@ async def main():
                 await expect(page.locator('#extensions-list .extension-card')).to_have_count(7)
 
                 async def toggle_ext(ext_id):
-                    async with page.expect_response(lambda r: r.url.endswith('/api/preferences') and r.request.method == 'PATCH' and r.status == 200):
+                    async with page.expect_response(lambda r: r.url.endswith('/api/preferences') and r.request.method == 'PATCH' and r.status == 200) as resp_info:
                         await page.locator(f'.extension-card[data-extension="{ext_id}"] [role="switch"]').click()
+                    resp = await resp_info.value
+                    await resp.finished()
+                    await expect(page.locator('#save-state')).to_have_text('设置已保存')
 
                 # Default: redaction OFF, others ON
                 await expect(page.locator('.extension-card[data-extension="redaction"] [role="switch"]')).to_have_attribute('aria-checked', 'false')
