@@ -15,7 +15,7 @@ class WheelPackageDataTests(unittest.TestCase):
     def test_wheel_includes_avatars_and_brands_and_excludes_doubao(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc = subprocess.run(
-                [sys.executable, '-m', 'pip', 'wheel', str(ROOT), '--no-deps', '--no-build-isolation', '-w', tmp],
+                [sys.executable, '-m', 'pip', 'wheel', str(ROOT), '--no-deps', '-w', tmp],
                 capture_output=True,
                 text=True,
                 check=False,
