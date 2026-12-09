@@ -761,6 +761,7 @@
     }
     $('work-stop').hidden = !active();
     $('work-stop').disabled = busy || job?.status === 'cancelling';
+    if ($('work-fork')) $('work-fork').disabled = busy || active();
     $('work-review').hidden = !job || job.restored || job.decision || job.directions?.length || !['completed','partial'].includes(job.status) || job.reviewed || job.changes.some(c => c.applied) || job.calls.filter(c => c.phase === 'proposal' && c.status === 'completed').length < 2;
     $('work-review').disabled = busy;
     $('work-apply').hidden = job?.permission === READ_ONLY || !job?.changes.length;
@@ -768,7 +769,7 @@
     for (const button of $('work-results').querySelectorAll('[data-prior-write], [data-work-retry]')) {
       button.disabled = busy || active();
     }
-    for (const [id,set,max] of [['work-files',files,12],['work-tree',files,12],['work-routes',participants,3]]) {
+    for (const [id,set,max] of [['work-files',files,12],['work-tree',files,12],['work-routes',participants,5]]) {
       for (const input of $(id).querySelectorAll('input')) {
         if (set === files) input.checked = set.has(input.value);
         input.disabled = busy || (!input.checked && set.size >= max);
@@ -1474,7 +1475,50 @@
     if (call.retry_after_s > 0) parts.push(uiText('建议等待 {seconds} 秒。',{seconds:call.retry_after_s}));
     return parts.join(' ');
   }
-  function agentReply(call, retryable = false, badgeInfo = null) {
+  function appendWorkMessageActions(host, {speaker, text: bodyText, pinKey, threadId: tid, title}) {
+    if (!host || !bodyText) return;
+    const bar = element('div', undefined, 'message-actions');
+    const copyBtn = element('button', uiText('复制'));
+    copyBtn.type = 'button';
+    copyBtn.onclick = async () => {
+      try { await navigator.clipboard.writeText(bodyText); message(uiText('已复制')); }
+      catch { message(uiText('复制失败')); }
+    };
+    const quoteBtn = element('button', uiText('引用'));
+    quoteBtn.type = 'button';
+    quoteBtn.onclick = () => {
+      const box = $('work-task');
+      if (!box) return;
+      const quoted = bodyText.split('\n').map(line => `> ${line}`).join('\n');
+      const prefix = box.value.trim() ? `${box.value}\n\n` : '';
+      box.value = `${prefix}> ${speaker}\n${quoted}\n\n`;
+      box.dispatchEvent(new Event('input'));
+      box.focus();
+    };
+    const saveBtn = element('button', uiText('保存为作品'));
+    saveBtn.type = 'button';
+    saveBtn.onclick = () => {
+      if (!tid || !window.roundtableArtifacts?.saveWork) return;
+      void window.roundtableArtifacts.saveWork({threadId: tid, title: title || speaker, text: bodyText});
+    };
+    const pinnedSet = new Set(job?.pinned_messages || []);
+    const isPinned = pinKey ? pinnedSet.has(pinKey) : false;
+    const pinBtn = element('button', uiText(isPinned ? '取消置顶' : '置顶'));
+    pinBtn.type = 'button';
+    pinBtn.dataset.workPin = pinKey || '';
+    pinBtn.setAttribute('aria-pressed', String(isPinned));
+    pinBtn.onclick = () => {
+      if (!workspace || !pinKey) return;
+      void action(async () => {
+        const next = await work('pin-message', {workspace_id: workspace.id, key: pinKey, pinned: !isPinned});
+        showJob(next, true);
+      });
+    };
+    bar.append(copyBtn, quoteBtn, saveBtn, pinBtn);
+    host.append(bar);
+  }
+  window.weaverWorkActions = {append: appendWorkMessageActions};
+  function agentReply(call, retryable = false, badgeInfo = null, turnMeta = null) {
     const reply = element('article',undefined,'work-call');
     const author = element('div',undefined,'work-byline');
     const phase = [phaseLabel(call.phase)];
@@ -1496,13 +1540,25 @@
         reply.append(element('p', call.stream_summary, 'work-stream-summary'));
       }
     }
+    const hl = typeof preferences === 'undefined' || preferences.chatHighlights !== false;
     if (call.error || call.summary) {
       const answer = element('div',undefined,'work-answer');
-      answer.append(call.error ? callError(call) : window.roundtableMarkdown.render(call.summary)); reply.append(answer);
+      answer.append(call.error ? callError(call) : window.roundtableMarkdown.render(call.summary, {highlights: hl}));
+      reply.append(answer);
     }
     if (call.usage) {
       const usage = uiText('输入 {input} · 输出 {output} tokens',call.usage);
       reply.append(element('small',usage + (call.usage.estimated ? uiText('（估算）') : ''),'work-meta'));
+    }
+    if (call.summary && call.status === 'completed') {
+      const pinKey = `${turnMeta?.id || job?.id || 't'}:${call.seat || call.model}:${call.phase || ''}:${call.round || 0}`;
+      appendWorkMessageActions(reply, {
+        speaker: routeLabel(call.model),
+        text: call.summary,
+        pinKey,
+        threadId: threadId(job) || turnMeta?.id || '',
+        title: turnMeta?.task || job?.task || routeLabel(call.model),
+      });
     }
     if (retryable) {
       const retry = element('button',uiText('重试提案'));
@@ -1530,7 +1586,7 @@
       if (call.phase === 'discussion') previousRound = call.round;
       if (call.phase !== 'synthesis' || call.status !== 'completed' || !turn.conclusion) {
         const badgeInfo = badges.get(call.seat) || badges.get(call.model) || null;
-        round.append(agentReply(call,call.phase === 'proposal' && call.status === 'failed' && retryableSeats.includes(call.seat), badgeInfo));
+        round.append(agentReply(call,call.phase === 'proposal' && call.status === 'failed' && retryableSeats.includes(call.seat), badgeInfo, turn));
       }
       if (call.question && !turn.decision?.questions.some(q => q.model === call.model && q.text === call.question)) {
         round.append(element('p',call.question,'work-answer'));
@@ -1544,7 +1600,7 @@
     round.append(prompt); appendExchanges(round, turn);
     if (turn.conclusion) {
       const single = turn.calls.filter(call => call.phase === 'proposal' && call.status === 'completed').length === 1;
-      round.append(agentReply({model:turn.conclusion.model,phase:single ? '任务结果' : 'synthesis',status:'completed',summary:turn.conclusion.text}));
+      round.append(agentReply({model:turn.conclusion.model,phase:single ? '任务结果' : 'synthesis',status:'completed',summary:turn.conclusion.text}, false, null, turn));
     }
     const writtenPaths = new Set((turn.changes || []).filter(change => change.applied).map(change => pathKey(change.path)));
     for (const change of turn.changes || []) {
@@ -1564,6 +1620,19 @@
     }
     return round;
   }
+  function showThreadUsage(record) {
+    const el = $('work-thread-usage');
+    if (!el) return;
+    const u = record?.thread_usage;
+    if (!record || !u || !u.calls) {
+      el.hidden = true;
+      el.textContent = '';
+      return;
+    }
+    const est = u.estimated ? uiText('（估算）') : '';
+    el.textContent = `本对话：输入 ${u.input.toLocaleString()} · 输出 ${u.output.toLocaleString()} tokens · ${u.calls} 次调用${est}`;
+    el.hidden = false;
+  }
   const workStepsCtrl = window.weaverStepTimeline?.createController($('work-step-timeline'));
   function showJob(next, localize = false) {
     const prior = job, changed = prior?.id !== next?.id;
@@ -1572,6 +1641,12 @@
     if (changed) picks.clear();
     job = next; $('work-results').hidden = !job; $('work-empty').hidden = !!job;
     $('work-title').textContent = job?.turns?.[0]?.task || job?.task || uiText('新工作对话');
+    if ($('work-export')) $('work-export').hidden = !job;
+    if ($('work-fork')) {
+      $('work-fork').hidden = !job;
+      $('work-fork').disabled = busy || active();
+    }
+    showThreadUsage(job);
     if (job) {
       workStepsCtrl?.render(job.steps || [], {active: active()});
       if (changed || localize || JSON.stringify(prior?.turns) !== JSON.stringify(job.turns)) {
@@ -1590,7 +1665,8 @@
       if (job.context_truncated) progress.push(uiText('参考资料已截断'));
       $('work-progress').textContent = progress.join(' · ');
       if (changed || localize || prior?.decision?.id !== job.decision?.id || Boolean(prior?.conclusion) !== Boolean(job.conclusion) ||
-          JSON.stringify(prior?.calls) !== JSON.stringify(job.calls) || JSON.stringify(prior?.retryable_seats) !== JSON.stringify(job.retryable_seats)) {
+          JSON.stringify(prior?.calls) !== JSON.stringify(job.calls) || JSON.stringify(prior?.retryable_seats) !== JSON.stringify(job.retryable_seats) ||
+          JSON.stringify(prior?.pinned_messages) !== JSON.stringify(job.pinned_messages)) {
         $('work-agents').replaceChildren(); appendExchanges($('work-agents'),job,job.retryable_seats);
       }
       if (changed || localize || prior?.status !== job.status || JSON.stringify(prior?.changes) !== JSON.stringify(job.changes)) changesView();
@@ -1736,7 +1812,7 @@
       onSelect: (_all, toggled) => {
         if (!toggled) return;
         const on = !participants.has(toggled);
-        if (on && participants.size >= 3) return;
+        if (on && participants.size >= 5) return;
         toggleSet(participants, toggled, on);
         showRoutes();
       },
@@ -1917,4 +1993,81 @@
     });
   }
   $('work-apply').onclick = () => applySelected(job.id,[...picks.values()]);
+  $('work-export')?.addEventListener('click', async () => {
+    if (!workspace || !job) return;
+    try {
+      const resp = await request(`/api/work/export?${new URLSearchParams({workspace_id: workspace.id})}`);
+      const md = await resp.text();
+      const url = URL.createObjectURL(new Blob([md], {type: 'text/markdown;charset=utf-8'}));
+      const a = element('a');
+      a.href = url;
+      const safeName = (job.turns?.[0]?.task || job.task || 'weaver-work').replace(/[^\p{L}\p{N}_-]+/gu, '_').slice(0, 48) || 'weaver-work';
+      a.download = `${safeName}.md`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      message(uiText('已导出 Markdown'));
+    } catch (err) {
+      message(uiText(err.message));
+    }
+  });
+  $('work-fork')?.addEventListener('click', () => {
+    if (!workspace || !job || active() || busy) return;
+    window.roundtableLibrary?.openForkModal?.({
+      initialModels: [...participants],
+      max: 5,
+      onConfirm: async chosen => {
+        const next = await work('fork', {workspace_id: workspace.id, models: chosen, client_id: crypto.randomUUID()});
+        participants.clear();
+        for (const m of chosen) participants.add(m);
+        showRoutes();
+        files.clear();
+        for (const f of next.fork_files || []) files.add(f);
+        showFiles();
+        showJob(next, true);
+        await refreshProjects();
+        message(uiText('已换模型继续，可直接输入下一步任务。'));
+      },
+    });
+  });
+  let histSearchTimer = 0;
+  let histSearchSeq = 0;
+  $('work-history-search')?.addEventListener('input', event => {
+    const q = event.target.value.trim();
+    const box = $('work-history-results');
+    if (!box) return;
+    clearTimeout(histSearchTimer);
+    if (!q || !workspace) {
+      box.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    const seq = ++histSearchSeq;
+    histSearchTimer = setTimeout(async () => {
+      try {
+        const data = await work(`history/search?${new URLSearchParams({workspace_id: workspace.id, q})}`);
+        if (seq !== histSearchSeq) return;
+        const matches = data.matches || [];
+        box.replaceChildren();
+        if (!matches.length) {
+          box.append(element('p', uiText('没有匹配的历史工作对话'), 'work-meta'));
+        } else {
+          for (const hit of matches) {
+            const btn = element('button', undefined, 'work-history-hit');
+            btn.type = 'button';
+            btn.append(element('strong', hit.title), element('small', hit.snippet));
+            btn.onclick = () => {
+              box.hidden = true;
+              $('work-history-search').value = '';
+              void openThread(workspace.project_id, hit.id);
+            };
+            box.append(btn);
+          }
+        }
+        box.hidden = false;
+      } catch { /* ignore transient search errors */ }
+    }, 180);
+  });
+  $('chat-highlights')?.addEventListener('change', () => {
+    if (job) showJob(job, true);
+  });
 })();

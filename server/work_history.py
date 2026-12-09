@@ -253,3 +253,49 @@ class WorkHistory(_ProtectedRecords):
                 if row['status'] in ('running', 'queued'):
                     row.update(status='interrupted', error='上次退出时任务尚未完成。')
         return job
+
+    def search(self, query, *, limit=30):
+        needle = str(query or '').strip().lower()
+        if not needle:
+            return []
+        hits = []
+        for row in self.threads():
+            tid = row.get('id')
+            if not isinstance(tid, str) or not re.fullmatch('[a-f0-9]{32}', tid):
+                continue
+            job = self._read(self.archive / (tid + '.dpapi'))
+            if not isinstance(job, dict):
+                continue
+            all_turns = list(job.get('turns') or []) + [job]
+            matched_field = ''
+            snippet = ''
+            for turn in all_turns:
+                candidates = [('task', turn.get('task') or '')]
+                concl = turn.get('conclusion')
+                if isinstance(concl, dict) and concl.get('text'):
+                    candidates.append(('conclusion', str(concl['text'])))
+                for call in turn.get('calls') or []:
+                    if isinstance(call, dict) and call.get('summary'):
+                        candidates.append(('member', str(call['summary'])))
+                for kind, text in candidates:
+                    low = text.lower()
+                    pos = low.find(needle)
+                    if pos >= 0:
+                        matched_field = kind
+                        start = max(0, pos - 30)
+                        end = min(len(text), pos + len(needle) + 60)
+                        snippet = text[start:end].replace('\n', ' ').strip()
+                        break
+                if matched_field:
+                    break
+            if matched_field:
+                hits.append({
+                    'id': tid,
+                    'title': row.get('title') or tid[:8],
+                    'archived': bool(row.get('archived')),
+                    'match_in': matched_field,
+                    'snippet': snippet,
+                })
+                if len(hits) >= limit:
+                    break
+        return hits

@@ -121,6 +121,41 @@ def register_artifacts(app, store, object_body, problem):
                    (identifier, version, room, index, title, language, content))
         return {'id': identifier, 'version': version}
 
+    def save_work(db, data):
+        db.execute('BEGIN IMMEDIATE')
+        thread_id = data.get('thread_id')
+        text_val = data.get('text')
+        part = data.get('part', 0)
+        if not isinstance(thread_id, str) or not re.fullmatch('[a-f0-9]{32}', thread_id):
+            raise problem(400, '缺少有效的工作对话标识。')
+        if not isinstance(text_val, str) or not text_val.strip() or len(text_val.encode('utf-8', errors='replace')) > 2 * 1024 * 1024:
+            raise problem(400, '作品内容无效或过大。')
+        choices = parts(text_val)
+        if type(part) is not int or not 0 <= part < len(choices):
+            raise problem(400, '请选择回复或代码块。')
+        room_key = f'work:{thread_id}'
+        identifier = data.get('id')
+        if identifier is None:
+            title = data.get('title')
+            if not isinstance(title, str) or not 1 <= len(title.strip()) <= 100:
+                raise problem(400, '请输入 1 至 100 字的作品名称。')
+            title, identifier, version = title.strip(), secrets.token_hex(16), 1
+        else:
+            if not isinstance(identifier, str):
+                raise problem(400, '无效的作品。')
+            row = db.execute('SELECT title, version FROM artifact_versions WHERE id=? AND room=? ORDER BY version DESC LIMIT 1', (identifier, room_key)).fetchone()
+            if not row:
+                raise problem(404, '本工作对话中没有这份作品。')
+            title, version = row['title'], row['version'] + 1
+        try:
+            title.encode('utf-8')
+        except UnicodeEncodeError:
+            raise problem(400, '作品名称包含无效字符。') from None
+        language, content = choices[part]
+        db.execute('INSERT INTO artifact_versions VALUES (?,?,?,?,?,?,?)',
+                   (identifier, version, room_key, 0, title, language, content))
+        return {'id': identifier, 'version': version}
+
     def detail(db, identifier, version):
         row = db.execute('SELECT * FROM artifact_versions WHERE id=? AND version=?', (identifier, version)).fetchone()
         if not row:
@@ -164,6 +199,18 @@ def register_artifacts(app, store, object_body, problem):
     async def delete_item(request):
         return await run(remove, request.match_info['id'])
 
+    async def save_work_item(request):
+        return await run(save_work, await object_body(request))
+
+    async def text_parts(request):
+        data = await object_body(request)
+        text_val = data.get('text')
+        if not isinstance(text_val, str):
+            raise problem(400, '缺少内容。')
+        return web.json_response([lang for lang, _ in parts(text_val)])
+
     app.router.add_routes([web.get('/api/artifacts', list_items), web.post('/api/artifacts', save_item),
+        web.post('/api/artifacts/work', save_work_item),
+        web.post('/api/artifact-parts/text', text_parts),
         web.get(r'/api/artifact-parts/{room}/{index:[0-9]{1,9}}', source_options),
         web.get('/api/artifacts/{id}/{version}', read_item), web.delete('/api/artifacts/{id}', delete_item)])

@@ -86,6 +86,87 @@ def safe_path(path):
             and all(part not in ('', '.', '..') and not part.endswith(('.', ' ')) for part in path.split('/')))
 
 
+def compute_thread_usage(job) -> dict:
+    """Compute cumulative token usage and call count across all turns of a work thread."""
+    total_in = 0
+    total_out = 0
+    total_calls = 0
+    estimated = False
+    if not isinstance(job, dict):
+        return {'input': 0, 'output': 0, 'calls': 0, 'estimated': False}
+    for turn in list(job.get('turns') or []) + [job]:
+        if not isinstance(turn, dict):
+            continue
+        for call in turn.get('calls') or []:
+            if not isinstance(call, dict):
+                continue
+            usage = call.get('usage')
+            if isinstance(usage, dict) and (usage.get('input') or usage.get('output')):
+                total_in += int(usage.get('input') or 0)
+                total_out += int(usage.get('output') or 0)
+                total_calls += 1
+                if usage.get('estimated'):
+                    estimated = True
+    return {'input': total_in, 'output': total_out, 'calls': total_calls, 'estimated': estimated}
+
+
+def extract_mentioned_models(task: str, models: list[str], aliases: dict | None = None) -> list[str]:
+    """Return subset of `models` explicitly targeted via `@name` in `task` (preserving order)."""
+    if not isinstance(task, str) or '@' not in task or not models:
+        return []
+    aliases = aliases if isinstance(aliases, dict) else {}
+    tokens = [m.group(1).strip() for m in re.finditer(r'(?:^|[\s,，。；;：:(\[（【])@([^\s,，。；;：:)\]）】@]{1,80})', task)]
+    if not tokens:
+        return []
+    low_tokens = [t.lower() for t in tokens if t]
+    matched = []
+    for route in models:
+        short = route.rsplit('/', 1)[-1]
+        alias = str(aliases.get(route) or '').strip()
+        candidates = {route.lower(), short.lower()}
+        if alias:
+            candidates.add(alias.lower())
+        if any(t in candidates for t in low_tokens):
+            matched.append(route)
+    return matched
+
+
+def format_work_markdown(job: dict, project_name: str = '') -> str:
+    """Render a work conversation as Markdown (task, member replies, conclusion, change list — NO full file contents)."""
+    all_turns = list(job.get('turns') or []) + [job]
+    title = (all_turns[0].get('task') or '工作对话').strip().splitlines()[0][:120]
+    lines = [f'# {title}', '']
+    if project_name:
+        lines.extend([f'- 项目：{project_name}', ''])
+    phase_names = {'proposal': '提案', 'review': '互审', 'discussion': '成员讨论', 'synthesis': '共同结论', 'fork': '接续'}
+    for idx, turn in enumerate(all_turns, 1):
+        task_text = (turn.get('task') or '').strip()
+        lines.extend([f'## 第 {idx} 轮', '', '**任务**', '', task_text, ''])
+        calls = turn.get('calls') or []
+        for call in calls:
+            if not isinstance(call, dict) or not call.get('summary'):
+                continue
+            if call.get('phase') == 'synthesis' and turn.get('conclusion'):
+                continue
+            p_label = phase_names.get(call.get('phase'), str(call.get('phase') or ''))
+            lines.extend([f'### {call.get("model", "成员")}（{p_label}）', '', str(call['summary']).strip(), ''])
+        concl = turn.get('conclusion')
+        if isinstance(concl, dict) and concl.get('text'):
+            lines.extend([f'### 共同结论（主笔：{concl.get("model", "")}）', '', str(concl['text']).strip(), ''])
+        changes = turn.get('changes') or []
+        if changes:
+            lines.extend(['### 修改清单', ''])
+            for ch in changes:
+                if not isinstance(ch, dict):
+                    continue
+                path = ch.get('path') or ''
+                status = '已写入' if ch.get('applied') else '未写入'
+                kind = '新建' if ch.get('kind') == 'create' else '修改'
+                lines.append(f'- `{path}`（{kind} · {status} · {ch.get("model", "")}）')
+            lines.append('')
+    return '\n'.join(lines).rstrip() + '\n'
+
+
 def parse_reply(raw, *, read_only=False):
     if len(raw) > 96000:
         raise ValueError()
@@ -164,7 +245,8 @@ class WorkMode:
         return status
 
     def job_response(self, job):
-        return dict(job, retryable_seats=list(self.retryable_proposals(job)))
+        return dict(job, retryable_seats=list(self.retryable_proposals(job)),
+                    thread_usage=compute_thread_usage(job))
 
     def idle(self):
         if self.closing:
@@ -363,12 +445,14 @@ class WorkMode:
                     raise self.problem(400, '工作权限无效。')
                 if self.browser_preview:
                     permission = READ_ONLY
+                if isinstance(models, list) and len(models) > 5:
+                    raise self.problem(400, '最多选择 5 位成员。')
                 if (type(include_file_list) is not bool or type(auto_summary) is not bool
                         or type(auto_files) is not bool or type(web_search) is not bool
                         or type(reselect_files) is not bool
                         or type(auto_rounds) is not int or not 0 <= auto_rounds <= work_discussion.MAX_ROUNDS
                         or not isinstance(task, str) or not task.strip() or len(task) > 8000 or '\x00' in task
-                        or not isinstance(models, list) or not 1 <= len(models) <= 3
+                        or not isinstance(models, list) or not 1 <= len(models) <= 5
                         or any(not isinstance(m, str) for m in models) or len(set(models)) != len(models)
                         or (summary_model is not None and (not isinstance(summary_model, str) or summary_model not in models))
                         or not isinstance(paths, list) or len(paths) > 12 or any(not safe_path(p) for p in paths)
@@ -377,6 +461,11 @@ class WorkMode:
                 task.encode('utf8')
                 service = self.service()
                 direct = await self.authorized(models)
+                prefs_map = service.preferences.read() if hasattr(service, 'preferences') else {}
+                aliases = prefs_map.get('modelAliases') if isinstance(prefs_map, dict) and isinstance(prefs_map.get('modelAliases'), dict) else {}
+                mentioned_models = extract_mentioned_models(task, models, aliases)
+                active_models = mentioned_models or list(models)
+                effective_summary_model = summary_model if (summary_model in active_models) else (active_models[0] if summary_model is not None else None)
                 pinned_paths = list(paths)
                 ws_id = self.workspace['id']
                 ws_files = self.files
@@ -537,19 +626,21 @@ class WorkMode:
                     or any(any(c.get('text_omitted') for c in t.get('changes', [])) for t in context.get('conversation', []))
                     or context.get('workspace_file_list', {}).get('truncated')
                 )
-                self.ensure_capacity(len(models))
+                self.ensure_capacity(len(active_models))
                 jid = secrets.token_hex(16)
                 tid = self.job.get('thread_id', self.job['id']) if self.job else jid
                 self.seats = [self.local_seat(dict(id=f's{i}', owner='owner', label=model, model=model,
                                                    room_id=tid, calls=service.calls), model in direct, service.providers)
-                              for i, model in enumerate(models, 1)]
+                              for i, model in enumerate(active_models, 1)]
                 self.job = dict(id=jid, thread_id=tid, turns=turns, workspace_id=self.workspace['id'], task=task, status='running',
                                 phase='proposal', reviewed=False, calls=[], changes=[], permission=permission,
-                                models=list(models),
-                                auto_summary=auto_summary, summary_model=summary_model, auto_rounds=auto_rounds,
+                                models=list(active_models),
+                                mentioned_models=list(mentioned_models),
+                                auto_summary=auto_summary, summary_model=effective_summary_model, auto_rounds=auto_rounds,
                                 auto_selected_files=auto_selected,
                                 web_research=web_meta,
                                 steps=prep_steps,
+                                pinned_messages=list(self.job.get('pinned_messages', [])) if self.job else [],
                                 context_truncated=context_truncated)
                 # Keep fetched web page bodies in memory only (never persist to discussion_context on disk)
                 disk_context = {k: v for k, v in context.items() if k != 'web_research'}
@@ -1494,6 +1585,113 @@ class WorkMode:
         except (ValueError, OSError) as exc:
             raise self.problem(400, str(exc)) from None
 
+    async def pin_message(self, data):
+        async with self.lock:
+            self.selected(data['workspace_id'])
+            if not self.job:
+                raise self.problem(404, '当前没有工作对话。')
+            key = data['key']
+            pinned = data['pinned']
+            if not isinstance(key, str) or not key.strip() or len(key) > 200 or type(pinned) is not bool:
+                raise self.problem(400, '置顶参数无效。')
+            pins = list(self.job.get('pinned_messages') or [])
+            if pinned and key not in pins:
+                pins.append(key)
+            elif not pinned and key in pins:
+                pins.remove(key)
+            self.job['pinned_messages'] = pins
+            self.checkpoint()
+            if self.history:
+                pins_proj = self.project_registry().records().get(self.workspace['project_id'], {}).get('pins', [])
+                self.history.remember(self.job, pins=pins_proj)
+            return self.job
+
+    async def fork_thread(self, data):
+        async with self.lock:
+            self.selected(data['workspace_id'])
+            self.idle()
+            if self.workspace.get('archived'):
+                raise self.problem(409, '已归档项目不能新建对话，请先恢复项目。')
+            if not self.job:
+                raise self.problem(404, '当前没有可接续的工作对话。')
+            models = data['models']
+            if isinstance(models, list) and len(models) > 5:
+                raise self.problem(400, '最多选择 5 位成员。')
+            if (not isinstance(models, list) or not 1 <= len(models) <= 5
+                    or any(not isinstance(m, str) for m in models) or len(set(models)) != len(models)):
+                raise self.problem(400, '模型选择无效。')
+            await self.authorized(models)
+            source = self.job
+            all_turns = list(source.get('turns') or []) + [source]
+            orig_title = (all_turns[0].get('task') or '工作对话').strip().splitlines()[0][:80]
+            prior_concl = ''
+            for t in reversed(all_turns):
+                c = t.get('conclusion')
+                if isinstance(c, dict) and c.get('text'):
+                    prior_concl = str(c['text']).strip()
+                    break
+            if not prior_concl:
+                parts_txt = []
+                for call in source.get('calls') or []:
+                    if isinstance(call, dict) and call.get('summary'):
+                        parts_txt.append(f"{call.get('model', '成员')}：{str(call['summary']).strip()}")
+                prior_concl = '\n\n'.join(parts_txt)[:4000]
+            carried_files: list[str] = []
+            seen_f: set[str] = set()
+            ctx_files = ((source.get('discussion_context') or {}).get('context') or {}).get('files') or {}
+            for p in list(ctx_files.keys()) + list(source.get('auto_selected_files') or []) + list(source.get('fork_files') or []):
+                if isinstance(p, str) and safe_path(p) and p.casefold() not in seen_f:
+                    seen_f.add(p.casefold())
+                    carried_files.append(p)
+                    if len(carried_files) >= 12:
+                        break
+            if self.history:
+                pins_proj = self.project_registry().records().get(self.workspace['project_id'], {}).get('pins', [])
+                self.history.remember(source, pins=pins_proj)
+            jid = secrets.token_hex(16)
+            fork_job = dict(
+                id=jid,
+                thread_id=jid,
+                turns=[],
+                workspace_id=self.workspace['id'],
+                task=f'接续自：{orig_title}',
+                status='completed',
+                phase='fork',
+                reviewed=False,
+                calls=[],
+                changes=[],
+                permission=source.get('permission', READ_ONLY if self.browser_preview else CONFIRM_WRITE),
+                models=list(models),
+                auto_selected_files=list(carried_files),
+                fork_files=list(carried_files),
+                forked_from={'thread_id': source.get('thread_id', source['id']), 'title': orig_title},
+                pinned_messages=[],
+                steps=[],
+            )
+            if prior_concl:
+                fork_job['conclusion'] = {'model': models[0], 'text': prior_concl}
+            self.job = fork_job
+            self.checkpoint()
+            if self.history:
+                pins_proj = self.project_registry().records().get(self.workspace['project_id'], {}).get('pins', [])
+                self.history.remember(self.job, pins=pins_proj)
+            return self.job
+
+    def export_markdown(self, workspace_id):
+        self.selected(workspace_id)
+        if not self.job:
+            raise self.problem(404, '当前没有可导出的工作对话。')
+        return format_work_markdown(self.job, self.workspace.get('name', ''))
+
+    def search_history(self, workspace_id, query):
+        self.selected(workspace_id)
+        if not self.history:
+            return {'matches': []}
+        if self.job:
+            pins_proj = self.project_registry().records().get(self.workspace['project_id'], {}).get('pins', [])
+            self.history.remember(self.job, pins=pins_proj)
+        return {'matches': self.history.search(query)}
+
     async def begin_close(self):
         self.closing = True
         for task in tuple(self._auto_select_tasks):
@@ -1645,6 +1843,26 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
     async def undo(request):
         return await mode.undo(await body(request, ('workspace_id', 'job_id', 'change_id')))
 
+    async def pin_message(request):
+        return await mode.pin_message(await body(request, ('workspace_id', 'key', 'pinned')))
+
+    async def fork_thread(request):
+        return await mode.fork_thread(await body(request, ('workspace_id', 'models'), optional=('client_id',)))
+
+    async def export_work(request):
+        md = mode.export_markdown(request.query.get('workspace_id'))
+        return web.Response(
+            text=md,
+            content_type='text/markdown',
+            charset='utf-8',
+            headers={'Content-Disposition': 'attachment; filename="weaver-work.md"'},
+        )
+
+    async def history_search(request):
+        ws_id = request.query.get('workspace_id')
+        q = request.query.get('q', '')
+        return await asyncio.to_thread(mode.search_history, ws_id, q)
+
     work_results.register(app, mode, problem)
     work_weather.register(app, mode, body, problem)
 
@@ -1660,12 +1878,14 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
         return handle
 
     for route, handler in [('status', status), ('projects', projects), ('threads', threads), ('files', files),
-                           ('dir', list_dir), ('search', search), ('read', read), ('jobs/{id}', job)]:
+                           ('dir', list_dir), ('search', search), ('history/search', history_search), ('read', read), ('jobs/{id}', job)]:
         app.router.add_get('/api/work/' + route, endpoint(handler), allow_head=False)
+    app.router.add_get('/api/work/export', export_work, allow_head=False)
     for route, handler in [('pick', pick), ('project', project), ('default-project', default_project),
                            ('project/rename', rename_project), ('project/archive', archive_project), ('project/remove', remove_project),
                            ('new', new_thread), ('open', open_thread),
-                           ('pin', pin), ('archive', archive_thread), ('delete', delete_thread),
+                           ('pin', pin), ('pin-message', pin_message), ('fork', fork_thread),
+                           ('archive', archive_thread), ('delete', delete_thread),
                            ('run', run), ('jobs/{id}/cancel', cancel), ('jobs/{id}/retry', retry),
                            ('jobs/{id}/review', review), ('jobs/{id}/discuss', discuss), ('apply', apply), ('undo', undo),
                            ('reveal', reveal)]:

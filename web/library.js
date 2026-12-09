@@ -215,10 +215,13 @@ window.roundtableLibrary = (() => {
     }
     await forkConversation(item, null);
   }
-  function openForkDialog(item) {
+  function openForkModal({initialModels, max = 4, onConfirm}) {
     const dlg = $('fork-model-dialog');
     if (!dlg) return;
-    let picked = new Set(selectedModels().length ? selectedModels() : models.slice(0, 1));
+    const init = Array.isArray(initialModels) && initialModels.length
+      ? initialModels
+      : (selectedModels().length ? selectedModels() : models.slice(0, 1));
+    let picked = new Set(init.slice(0, max));
     const listBox = $('fork-model-selected');
     const errEl = $('fork-model-error');
     const confirmBtn = $('fork-model-confirm');
@@ -236,7 +239,7 @@ window.roundtableLibrary = (() => {
         routes: models,
         selectedSet: picked,
         multi: true,
-        onSelect: all => { picked = new Set(all.slice(0, 4)); syncPicked(); },
+        onSelect: all => { picked = new Set(all.slice(0, max)); syncPicked(); },
       });
     };
     $('fork-model-close').onclick = $('fork-model-cancel').onclick = () => dlg.close();
@@ -244,7 +247,7 @@ window.roundtableLibrary = (() => {
       confirmBtn.disabled = true;
       errEl.textContent = '';
       try {
-        await forkConversation(item, [...picked]);
+        await onConfirm([...picked]);
         dlg.close();
       } catch (e) {
         errEl.textContent = e.message;
@@ -252,6 +255,12 @@ window.roundtableLibrary = (() => {
       }
     };
     dlg.showModal();
+  }
+  function openForkDialog(item) {
+    openForkModal({
+      max: 4,
+      onConfirm: picked => forkConversation(item, picked),
+    });
   }
 
   const menu = element('div', undefined, 'history-menu');
@@ -287,5 +296,5 @@ window.roundtableLibrary = (() => {
   menu.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); menu.hidePopover(); trigger?.focus(); }
   });
-  return {actions, openSettings, addMenu, renderArchive};
+  return {actions, openSettings, addMenu, renderArchive, openForkModal};
 })();

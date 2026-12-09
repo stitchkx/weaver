@@ -51,6 +51,7 @@ CASES = (
     ('work_projects_browser.py', (), False),
     ('work_explorer_browser.py', (), False),
     ('streaming_steps_browser.py', (), False),
+    ('work_parity_browser.py', (), False),
 )
 
 

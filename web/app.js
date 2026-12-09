@@ -301,6 +301,7 @@ function redactionPrefs() {
 function syncRedactionControls() {
   const cfg = redactionPrefs();
   if ($('redaction-badge')) $('redaction-badge').hidden = !cfg.enabled;
+  if ($('work-redaction-badge')) $('work-redaction-badge').hidden = !cfg.enabled;
   for (const key of ['enabled', 'email', 'cn_phone', 'cn_id', 'bank_card', 'secret', 'ip']) {
     const el = $(`redaction-${key}`);
     if (el) el.checked = Boolean(cfg[key]);
