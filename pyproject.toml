@@ -26,4 +26,4 @@ include = ["agent_roundtable", "agent_roundtable.*", "server", "web"]
 [tool.setuptools.package-data]
 server = ["CHATGPT-LOCAL.md"]
 
-web = ["*.html", "*.css", "*.js", "*.mjs", "*.txt", "*.svg", "*.ico"]
+web = ["*.html", "*.css", "*.js", "*.mjs", "*.txt", "*.svg", "*.ico", "avatars/ai-girls/*.webp", "avatars/ai-girls/*.md", "brands/*.svg", "brands/*.md"]
