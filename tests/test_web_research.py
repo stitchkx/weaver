@@ -560,6 +560,153 @@ class ChatWebResearchIntegrationTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await gw_runner.cleanup()
 
+    async def test_h1_followup_stream_filters_split_marker_emits_reset_and_respects_stopping(self):
+        import aiohttp
+        from aiohttp import web
+        from unittest.mock import patch
+        from server.local import create_app
+
+        # 1. Direct unit check of FollowupMarkerFilter with arbitrary chunk splits
+        flt = web_research.FollowupMarkerFilter()
+        chunks = ['前文', '【需', '要查询：地动仪', '】', '后文', '【总结】保留【/总结】']
+        out = ''.join(flt.feed(c) for c in chunks) + flt.flush()
+        self.assertEqual(out, '前文后文【总结】保留【/总结】')
+        self.assertNotIn('需要查询', out)
+
+        # 2. Full SSE streaming integration test: split marker -> no marker in deltas -> reset event -> only 2nd answer
+        member_calls = {'n': 0}
+
+        async def gw_models(_request):
+            return web.json_response({'data': [{'id': 'deepseek/deepseek-chat'}]})
+
+        async def gw_chat(request):
+            body = await request.json()
+            sys_prompt = (body.get('messages') or [{}])[0].get('content', '')
+            if 'generate web and weather lookup queries' in sys_prompt:
+                return web.json_response({
+                    'choices': [{'message': {'content': '{"weather": [], "queries": []}'}}],
+                    'usage': {'prompt_tokens': 10, 'completion_tokens': 5},
+                })
+            member_calls['n'] += 1
+            if body.get('stream'):
+                resp = web.StreamResponse(status=200, headers={'Content-Type': 'text/event-stream'})
+                await resp.prepare(request)
+                if member_calls['n'] == 1:
+                    parts = ['第一版前文 ', '【需', '要查询：张衡地动仪', '】', ' 第一版尾']
+                else:
+                    parts = ['第二版最终答案：', '公元132年制造。']
+                for p in parts:
+                    line = 'data: ' + json.dumps({'choices': [{'delta': {'content': p}}]}, ensure_ascii=False) + '\n\n'
+                    await resp.write(line.encode('utf-8'))
+                done_chunk = 'data: ' + json.dumps({'choices': [], 'usage': {'prompt_tokens': 25, 'completion_tokens': 15}}) + '\n\n'
+                await resp.write(done_chunk.encode('utf-8'))
+                await resp.write(b'data: [DONE]\n\n')
+                await resp.write_eof()
+                return resp
+            return web.json_response({'choices': [{'message': {'content': 'fallback'}}]})
+
+        def fake_fetch(url, **kwargs):
+            if 'list=search' in url:
+                return {'url': url, 'raw_text': json.dumps({'query': {'search': [{'title': '地动仪'}]}}), 'text': '', 'fetched_at': '2026-12-09T00:00:00+00:00'}
+            return {'url': url, 'raw_text': json.dumps({'query': {'pages': {'1': {'title': '地动仪', 'extract': '张衡于公元132年制造候风地动仪。'}}}}), 'text': '', 'fetched_at': '2026-12-09T00:00:00+00:00'}
+
+        gw_app = web.Application()
+        gw_app.router.add_get('/v1/models', gw_models)
+        gw_app.router.add_post('/v1/chat/completions', gw_chat)
+        gw_runner = web.AppRunner(gw_app)
+        await gw_runner.setup()
+        gw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        gw_sock.bind(('127.0.0.1', 0))
+        gw_sock.listen(16)
+        gw_port = gw_sock.getsockname()[1]
+        await web.SockSite(gw_runner, gw_sock).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch('server.local.GATEWAY', ('127.0.0.1', gw_port)), \
+                    patch('server.web_research.safe_fetch', side_effect=fake_fetch):
+                live_events = []
+                svc_holder = []
+                from server.local import Service
+                orig_init = Service.__init__
+
+                def capture_init(self_svc, *args, **kwargs):
+                    orig_init(self_svc, *args, **kwargs)
+                    svc_holder.append(self_svc)
+                    orig_emit = self_svc.emit_live
+
+                    def capture_emit(rid_arg, payload):
+                        live_events.append(payload)
+                        return orig_emit(rid_arg, payload)
+
+                    self_svc.emit_live = capture_emit
+
+                p_init = patch.object(Service, '__init__', capture_init)
+                p_init.start()
+                self.addCleanup(p_init.stop)
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.bind(('127.0.0.1', 0))
+                sock.listen(16)
+                port = sock.getsockname()[1]
+                app = create_app(f'127.0.0.1:{port}', 'fixture', Path(tmp) / 'data')
+                runner = web.AppRunner(app)
+                await runner.setup()
+                await web.SockSite(runner, sock).start()
+                origin = f'http://127.0.0.1:{port}'
+                try:
+                    async with aiohttp.ClientSession(base_url=origin, cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+                        hdrs = {'Origin': origin}
+                        await client.post('/api/session', json={'token': 'fixture'}, headers=hdrs)
+                        r = await client.post('/api/rooms', json={
+                            'mode': 'chat', 'topic': '流式补查', 'models': ['deepseek/deepseek-chat'],
+                            'room_tokens': 20000, 'context_tokens': 3000, 'reply_tokens': 400,
+                            'converge_at': 0.8, 'max_rounds': 4, 'blind': False, 'discussion_rounds': 1,
+                        }, headers=hdrs)
+                        rid = (await r.json())['id']
+                        await client.post(f'/api/rooms/{rid}/post', json={'text': '测试流式补查', 'web_search': True}, headers=hdrs)
+                        for _ in range(80):
+                            d = await (await client.get(f'/api/rooms/{rid}', headers=hdrs)).json()
+                            if not d.get('thinking') and any(m.get('kind') == 'ai' for m in d.get('messages', [])):
+                                break
+                            await asyncio.sleep(0.05)
+
+                        self.assertEqual(member_calls['n'], 2)
+                        stream_evs = [e['stream'] for e in live_events if isinstance(e, dict) and 'stream' in e]
+                        deltas = [s.get('delta', '') for s in stream_evs if s.get('delta')]
+                        self.assertTrue(deltas)
+                        self.assertNotIn('需要查询', ''.join(deltas))
+                        reset_idxs = [i for i, s in enumerate(stream_evs) if s.get('reset')]
+                        self.assertTrue(reset_idxs, f'expected reset event in {stream_evs}')
+                        self.assertEqual(stream_evs[reset_idxs[0]].get('note'), '正在补充查询…')
+                        post_reset_text = ''.join(s.get('delta', '') for s in stream_evs[reset_idxs[0] + 1:])
+                        self.assertIn('第二版最终答案', post_reset_text)
+                        ai_msgs = [m for m in d['messages'] if m.get('kind') == 'ai']
+                        self.assertEqual(ai_msgs[0]['text'], '第二版最终答案：公元132年制造。')
+
+                        # 3. Setting stopping after first call finishes prevents second call
+                        member_calls['n'] = 0
+                        r2 = await client.post('/api/rooms', json={
+                            'mode': 'chat', 'topic': '停止不补查', 'models': ['deepseek/deepseek-chat'],
+                            'room_tokens': 20000, 'context_tokens': 3000, 'reply_tokens': 400,
+                            'converge_at': 0.8, 'max_rounds': 4, 'blind': False, 'discussion_rounds': 1,
+                        }, headers=hdrs)
+                        rid2 = (await r2.json())['id']
+
+                        def stop_during_fetch(url, **kwargs):
+                            if svc_holder:
+                                svc_holder[0].stopping = True
+                            return fake_fetch(url, **kwargs)
+
+                        with patch('server.web_research.safe_fetch', side_effect=stop_during_fetch):
+                            await client.post(f'/api/rooms/{rid2}/post', json={'text': '停止测试', 'web_search': True}, headers=hdrs)
+                            await asyncio.sleep(0.35)
+                        self.assertEqual(member_calls['n'], 1, 'second call must not fire after stopping is set')
+                        if svc_holder:
+                            svc_holder[0].stopping = False
+                finally:
+                    await runner.cleanup()
+        finally:
+            await gw_runner.cleanup()
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1094,6 +1094,7 @@ function resetChatStream() {
   const live = $('chat-stream-live');
   if (live) live.hidden = true;
   const t = $('chat-stream-text'); if (t) t.textContent = '';
+  const n = $('chat-stream-note'); if (n) { n.textContent = ''; n.hidden = true; }
   const tb = $('chat-stream-thinking-body'); if (tb) tb.textContent = '';
   const td = $('chat-stream-thinking'); if (td) td.hidden = true;
 }
@@ -1114,11 +1115,24 @@ function handleChatLiveEvent(data) {
     live.hidden = false;
     const authorEl = $('chat-stream-author');
     if (authorEl && s.label) authorEl.textContent = identity(s.label).name;
+    const noteEl = $('chat-stream-note');
+    if (s.reset) {
+      const textEl = $('chat-stream-text'); if (textEl) textEl.textContent = '';
+      const tb = $('chat-stream-thinking-body'); if (tb) tb.textContent = '';
+      const td = $('chat-stream-thinking'); if (td) td.hidden = true;
+      if (noteEl) {
+        noteEl.textContent = s.note || '正在补充查询…';
+        noteEl.hidden = false;
+      }
+      return;
+    }
     if (s.delta) {
+      if (noteEl) noteEl.hidden = true;
       const textEl = $('chat-stream-text');
       if (textEl) textEl.textContent += s.delta;
     }
     if (s.thinking_delta) {
+      if (noteEl) noteEl.hidden = true;
       const td = $('chat-stream-thinking');
       const tb = $('chat-stream-thinking-body');
       if (td && tb) {

@@ -429,6 +429,59 @@ def strip_followup_markers(text: str) -> str:
     return re.sub(r'\s*【需要查询[：:][^】]*】\s*', '\n', text).strip()
 
 
+class FollowupMarkerFilter:
+    """Streaming filter that strips 【需要查询：...】 markers even when split across chunks."""
+
+    _PREFIXES = ('【需要查询：', '【需要查询:')
+    _MAX_MARKER_LEN = 400
+
+    def __init__(self):
+        self._buf = ''
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ''
+        self._buf += chunk
+        out: list[str] = []
+        while self._buf:
+            idx = self._buf.find('【')
+            if idx < 0:
+                out.append(self._buf)
+                self._buf = ''
+                break
+            if idx > 0:
+                out.append(self._buf[:idx])
+                self._buf = self._buf[idx:]
+            # self._buf starts with '【'
+            if any(p.startswith(self._buf) for p in self._PREFIXES) and not any(self._buf.startswith(p) for p in self._PREFIXES):
+                # Potential partial prefix at chunk boundary — wait for more data
+                break
+            if any(self._buf.startswith(p) for p in self._PREFIXES):
+                end_idx = self._buf.find('】')
+                if end_idx >= 0:
+                    self._buf = self._buf[end_idx + 1:]
+                    continue
+                if len(self._buf) > self._MAX_MARKER_LEN:
+                    # Runaway unclosed marker — release leading char to keep memory bounded
+                    out.append(self._buf[0])
+                    self._buf = self._buf[1:]
+                    continue
+                break
+            # Not a followup marker (e.g. 【总结】) — emit '【' and continue
+            out.append(self._buf[0])
+            self._buf = self._buf[1:]
+        return ''.join(out)
+
+    def flush(self) -> str:
+        if not self._buf:
+            return ''
+        rem = self._buf
+        self._buf = ''
+        if any(rem.startswith(p) for p in self._PREFIXES):
+            return ''
+        return strip_followup_markers(rem) if '【需要查询' in rem else rem
+
+
 def lookup_wikipedia(query: str, *, active_http=None, fetch_fn=None) -> list[dict]:
     """Query Wikipedia MediaWiki public API (zh / en), returning up to 3 articles truncated to 4000 chars."""
     fetch = fetch_fn or safe_fetch

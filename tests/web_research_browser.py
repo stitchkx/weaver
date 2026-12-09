@@ -192,6 +192,37 @@ async def main():
                     f'first chat member missing wiki research data: {chat_member_prompts[0][:300]}'
                 )
 
+                # H1: Verify streaming follow-up reset clears bubble and never shows 需要查询 in live stream
+                await page.evaluate("""() => {
+                    window.__h1SeenMarker = false;
+                    window.__h1SawResetNote = false;
+                    const live = document.getElementById('chat-stream-live');
+                    const txt = document.getElementById('chat-stream-text');
+                    const note = document.getElementById('chat-stream-note');
+                    const obs = new MutationObserver(() => {
+                        if (txt && txt.textContent.includes('需要查询')) window.__h1SeenMarker = true;
+                        if (note && !note.hidden && note.textContent.includes('正在补充查询')) window.__h1SawResetNote = true;
+                    });
+                    if (live) obs.observe(live, {childList: true, subtree: true, characterData: true, attributes: true});
+                    handleChatLiveEvent({id: selected, stream: {seat_id: 's1', label: 'deepseek/deepseek-chat', delta: '初稿内容'}});
+                    handleChatLiveEvent({id: selected, stream: {seat_id: 's1', label: 'deepseek/deepseek-chat', reset: true, note: '正在补充查询…'}});
+                    window.__h1SawResetNote = Boolean(note && !note.hidden && note.textContent.includes('正在补充查询'));
+                    window.__h1AfterResetText = txt ? txt.textContent : 'MISSING';
+                    handleChatLiveEvent({id: selected, stream: {seat_id: 's1', label: 'deepseek/deepseek-chat', delta: '第二版回答'}});
+                    window.__h1SecondText = txt ? txt.textContent : 'MISSING';
+                    handleChatLiveEvent({id: selected, stream: {seat_id: 's1', done: true}});
+                }""")
+                h1_res = await page.evaluate("""() => ({
+                    seenMarker: window.__h1SeenMarker,
+                    sawResetNote: window.__h1SawResetNote,
+                    afterResetText: window.__h1AfterResetText,
+                    secondText: window.__h1SecondText,
+                })""")
+                assert not h1_res['seenMarker'], h1_res
+                assert h1_res['sawResetNote'], h1_res
+                assert h1_res['afterResetText'] == '', h1_res
+                assert h1_res['secondText'] == '第二版回答', h1_res
+
                 await browser.close()
             print('PASS: web research toggle, mocked Open-Meteo weather lookup (work + chat first member), and query record UI')
         finally:

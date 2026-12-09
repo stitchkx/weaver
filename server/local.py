@@ -792,20 +792,40 @@ class Service:
             seat = turn.seat
             limit = room.budget.cfg.reply_tokens
 
-            def _on_delta(td, thd):
-                if td or thd:
-                    self.loop.call_soon_threadsafe(
-                        self.emit_live, rid,
-                        {'stream': {'seat_id': seat.id, 'label': seat.label, 'delta': td, 'thinking_delta': thd}},
-                    )
+            def _make_delta_handler():
+                flt = web_research.FollowupMarkerFilter()
+
+                def _cb(td, thd):
+                    clean_td = flt.feed(td) if td else ''
+                    if clean_td or thd:
+                        self.loop.call_soon_threadsafe(
+                            self.emit_live, rid,
+                            {'stream': {'seat_id': seat.id, 'label': seat.label, 'delta': clean_td, 'thinking_delta': thd}},
+                        )
+
+                def _flush():
+                    rem = flt.flush()
+                    if rem:
+                        self.loop.call_soon_threadsafe(
+                            self.emit_live, rid,
+                            {'stream': {'seat_id': seat.id, 'label': seat.label, 'delta': rem, 'thinking_delta': ''}},
+                        )
+
+                return _cb, _flush
 
             def _run_reply():
+                cb1, flush1 = _make_delta_handler()
                 if isinstance(seat, (LocalSeat, DirectSeat)):
-                    first_reply = seat.reply(turn.context.messages, limit, on_delta=_on_delta)
+                    first_reply = seat.reply(turn.context.messages, limit, on_delta=cb1)
                 else:
                     first_reply = seat.reply(turn.context.messages, limit)
+                flush1()
                 if first_reply is None or not isinstance(first_reply.text, str):
                     return first_reply
+                if self.stopping or self.rooms.get(rid) is not room:
+                    cleaned_stop = web_research.strip_followup_markers(first_reply.text)
+                    return Reply(cleaned_stop, first_reply.tokens_in, first_reply.tokens_out,
+                                 first_reply.estimated, first_reply.model, thinking=getattr(first_reply, 'thinking', ''))
                 followup_qs = web_research.extract_followup_queries(first_reply.text)
                 done_set = getattr(room, '_web_followup_done', None)
                 if (followup_qs and getattr(room, '_web_enabled', False)
@@ -813,6 +833,10 @@ class Service:
                     done_set.add(seat.id)
                     # Check remaining room budget before follow-up re-answer
                     if room.budget.spent + first_reply.tokens_in + first_reply.tokens_out + limit <= room.budget.limit:
+                        self.loop.call_soon_threadsafe(
+                            self.emit_live, rid,
+                            {'stream': {'seat_id': seat.id, 'label': seat.label, 'reset': True, 'note': '正在补充查询…'}},
+                        )
                         prov, api_key = self.web_search.resolve_default()
                         prefs = Preferences(self.store.path.parent).read()
                         red_rules = prefs.get('redaction') if isinstance(prefs.get('redaction'), dict) else None
@@ -824,13 +848,19 @@ class Service:
                             active_http=self.active_http,
                             on_step=lambda ev: self.loop.call_soon_threadsafe(self.emit_live, rid, {'step': ev}),
                         )
+                        if self.stopping or self.rooms.get(rid) is not room:
+                            cleaned_stop = web_research.strip_followup_markers(first_reply.text)
+                            return Reply(cleaned_stop, first_reply.tokens_in, first_reply.tokens_out,
+                                         first_reply.estimated, first_reply.model, thinking=getattr(first_reply, 'thinking', ''))
                         extra_ctx = fq_res.get('member_context') or fq_res.get('context_block') or ''
                         if extra_ctx:
                             msgs2 = list(turn.context.messages)
                             msgs2[0] = dict(msgs2[0], content=msgs2[0]['content'] + '\n\n' + extra_ctx)
                             msgs2.append({'role': 'user', 'content': '请结合以上补充查到的资料重新完整回答，不要再输出【需要查询】标记。'})
-                            second_reply = (seat.reply(msgs2, limit, on_delta=_on_delta)
+                            cb2, flush2 = _make_delta_handler()
+                            second_reply = (seat.reply(msgs2, limit, on_delta=cb2)
                                             if isinstance(seat, (LocalSeat, DirectSeat)) else seat.reply(msgs2, limit))
+                            flush2()
                             if second_reply is not None:
                                 cleaned = web_research.strip_followup_markers(second_reply.text)
                                 return Reply(
