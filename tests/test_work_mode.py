@@ -1222,7 +1222,9 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         if os.name == 'nt':
             self.assertNotIn(first['thread_id'], WorkProjects(self.root.parent).records()[project_id]['pins'])
         else:
-            self.assertNotIn(first['thread_id'], self.mode.project_registry().records()[project_id]['pins'])
+            proj_rows = {p['id']: p for p in (await self.get('projects'))['projects']}
+            self.assertIn(project_id, proj_rows)
+            self.assertFalse(any(t['id'] == first['thread_id'] and t.get('pinned') for t in proj_rows[project_id]['threads']))
             self.assertNotIn(project_id, WorkProjects(self.root.parent).records())
 
     async def test_sending_in_archived_work_thread_auto_unarchives(self):
