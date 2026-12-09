@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from playwright.async_api import async_playwright, expect
-from browser_helper import launch_chromium
+from browser_helper import launch_chromium, safe_reload
 from history_navigation_browser import service
 
 
@@ -70,7 +70,7 @@ async def single_failure(victim):
                         await route.continue_()
 
                 await page.route('**/api/' + victim, fail_once)
-                await page.reload()
+                await safe_reload(page)
                 message = 'Recovered from ' + victim
                 await page.locator('#message').fill(message)
                 await expect(page.locator('#send')).to_be_enabled(timeout=8000)
@@ -112,7 +112,7 @@ async def partial_catalog(case):
                     await route.fulfill(json={'models': routes})
 
                 await page.route('**/api/models', catalog)
-                await page.reload()
+                await safe_reload(page)
                 await expect(page.locator('#connection')).to_have_class('online')
                 await page.locator('#message').fill('Recovered after partial catalog')
                 await expect(page.locator('#send')).to_be_disabled()
@@ -193,7 +193,7 @@ async def f2_stop_and_resume_cases():
                         await route.fulfill(json={'models': [direct_present]})
 
                     await page.route('**/api/models', direct_catalog)
-                    await page.reload()
+                    await safe_reload(page)
                     await expect(page.locator('#connection')).to_have_class('online')
                     await page.wait_for_function('prefsReady && recoveryTimer === null')
                     await page.clock.fast_forward(300000)
@@ -226,7 +226,7 @@ async def f2_stop_and_resume_cases():
                         await route.fulfill(json={'models': routes})
 
                     await page.route('**/api/models', changing_catalog)
-                    await page.reload()
+                    await safe_reload(page)
                     await expect(page.locator('#connection')).to_have_class('online')
                     # Initial (1: [direct]), retry 1 (2: [direct], stable=1), retry 2 (3: [direct, other], reset stable=0),
                     # then 6 identical retries (4..9) before stopping.
@@ -268,7 +268,7 @@ async def f2_stop_and_resume_cases():
                         await route.fulfill(status=502, json={'error': 'Synthetic catalog failure'})
 
                     await page.route('**/api/models', failing_catalog)
-                    await page.reload()
+                    await safe_reload(page)
                     await expect(page.locator('#connection')).to_have_class('online')
                     fail_delays = [1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000, 256000, 300000]
                     for expected_count, delay in enumerate(fail_delays, 2):
@@ -303,7 +303,7 @@ async def f2_stop_and_resume_cases():
                         await route.fulfill(json={'models': routes})
 
                     await page.route('**/api/models', focus_catalog)
-                    await page.reload()
+                    await safe_reload(page)
                     await expect(page.locator('#connection')).to_have_class('online')
                     for expected_count, delay in enumerate([1000, 2000, 4000, 8000, 16000, 30000], 2):
                         async with page.expect_response('**/api/models', timeout=3000) as response:

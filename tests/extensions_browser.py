@@ -7,7 +7,7 @@ from pathlib import Path
 from aiohttp import web
 from playwright.async_api import async_playwright, expect
 
-from browser_helper import launch_chromium
+from browser_helper import launch_chromium, safe_reload
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server.local import create_app
@@ -69,7 +69,7 @@ async def main():
                 await expect(page.locator('#redaction-badge')).to_be_visible()
 
                 # Reload preserves states
-                await page.reload()
+                await safe_reload(page)
                 await page.locator('#connection.online').wait_for(timeout=10000)
                 await expect(page.locator('#artifact-shelf')).to_be_hidden()
                 await expect(page.locator('#mode-work')).to_be_hidden()
