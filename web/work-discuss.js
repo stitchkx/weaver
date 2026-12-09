@@ -3,6 +3,7 @@
   const {t, addMessages} = window.weaverI18n;
   addMessages({en:{
     '{model} 汇总成员意见': '{model} summarized the proposals',
+    '指定主笔 {from} 未完成，已回退由 {model} 汇总。': 'Selected lead writer {from} did not finish; fell back to {model}.',
     '汇总未完成，是否重新汇总？': 'The summary failed. Try generating it again?',
     '有成员未完成这一轮。接下来怎么做？': 'Some models did not finish this round. What would you like to do next?',
     '成员需要你确认': 'A model needs your input',
@@ -40,7 +41,8 @@
     const host = document.getElementById('work-discuss');
     if (!host) return;
     const decision = job?.decision;
-    const key = JSON.stringify([window.weaverI18n.language,job?.id,decision?.id,job?.status,job?.conclusion,job?.discussion_error]);
+    const hlPref = typeof preferences === 'undefined' || preferences.chatHighlights !== false;
+    const key = JSON.stringify([window.weaverI18n.language,job?.id,decision?.id,job?.status,job?.conclusion,job?.discussion_error,job?.pinned_messages,hlPref]);
     if (key === lastKey) return;
     lastKey = key;
     const sameDecision = decision && lastDecision === decision.id;
@@ -55,11 +57,41 @@
     if (job.conclusion) {
       const conclusion = node('section'); conclusion.id = 'work-conclusion';
       const model = routeLabel(job.conclusion.model);
-      conclusion.append(node('h3',t(single ? '任务结果' : '共同结论')),
+      const head = node('div');
+      head.className = 'work-conclusion-head';
+      if (window.weaverAvatars) {
+        const style = (typeof preferences !== 'undefined' && preferences.avatarStyle === 'minimal') ? 'minimal' : 'ai-girls';
+        const av = window.weaverAvatars.createAvatarElement(document, {
+          model: job.conclusion.model || '',
+          label: model,
+          familyImages: typeof preferences !== 'undefined' ? preferences.familyAvatars : null,
+          style,
+          sizePx: 32,
+        });
+        head.append(av);
+      }
+      const titles = node('div');
+      titles.append(node('h3',t(single ? '任务结果' : '共同结论')),
         node('small',single ? model : t('{model} 汇总成员意见',{model})));
+      head.append(titles);
+      conclusion.append(head);
+      if (job.conclusion.fallback_from) {
+        const note = node('p',t('指定主笔 {from} 未完成，已回退由 {model} 汇总。',{from:routeLabel(job.conclusion.fallback_from),model}));
+        note.className = 'work-fallback-note';
+        conclusion.append(note);
+      }
       const content = node('div'); content.className = 'work-final-text'; content.style.whiteSpace = 'pre-wrap';
-      content.append(window.roundtableMarkdown.render(job.conclusion.text));
-      conclusion.append(content); host.append(conclusion);
+      const hl = typeof preferences === 'undefined' || preferences.chatHighlights !== false;
+      content.append(window.roundtableMarkdown.render(job.conclusion.text, {highlights: hl}));
+      conclusion.append(content);
+      window.weaverWorkActions?.append(conclusion, {
+        speaker: model,
+        text: job.conclusion.text,
+        pinKey: `${job.id}:conclusion`,
+        threadId: job.thread_id || job.id,
+        title: job.task || '共同结论',
+      });
+      host.append(conclusion);
     }
     if (job.discussion_error) host.append(node('p',t(job.discussion_error)));
     if (!decision || !['completed','partial','failed'].includes(job.status)) return;

@@ -104,11 +104,11 @@
   reset();
   select.onchange = reset;
   function clear() { select.selectedIndex = 0; reset(); }
-  panel.addEventListener('toggle', () => { if (!panel.open) clear(); });
-  prefsDialog.addEventListener('close', () => { panel.open = false; clear(); });
+  prefsDialog.addEventListener('close', clear);
   prefsDialog.addEventListener('click', event => {
-    if (event.target.closest('[data-category], #provider-add')) { panel.open = false; clear(); }
+    if (event.target.closest('[data-category], #provider-add, #provider-back')) clear();
   });
+  window.subscriptionPlans = { open: reset, clear };
   file.onchange = async () => {
     const selected = file.files[0];
     reset();

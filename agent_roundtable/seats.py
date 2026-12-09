@@ -78,6 +78,7 @@ class Reply:
     tokens_out: int
     estimated: bool
     model: str | None = None
+    thinking: str = ""
 
 
 @dataclass

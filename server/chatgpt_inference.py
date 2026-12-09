@@ -72,29 +72,40 @@ def _events(response):
     raise SeatError('等待 ChatGPT 套餐回复超时。')
 
 
-def reply(access_token, model, messages, limit, *, active_http=None):
+def reply(access_token, model, messages, limit, *, active_http=None, on_delta=None):
     instructions = [m['content'] for m in messages if m['role'] == 'system']
     instructions.append(f'Keep the response within {limit} tokens.')
     payload = dict(model=model, instructions='\n\n'.join(instructions), store=False, stream=True,
                    input=[{'role': m['role'], 'content': m['content']} for m in messages if m['role'] in ('user', 'assistant')])
     chunks = []
+    thinking_chunks = []
     with _response(access_token, '/v1/responses', payload, active_http=active_http) as response:
         for event in _events(response):
             kind = event.get('type')
             if kind == 'response.output_text.delta':
-                chunks.append(event['delta'])
+                delta = event['delta']
+                chunks.append(delta)
+                if callable(on_delta) and delta:
+                    on_delta(delta, '')
+            elif kind in ('response.reasoning_summary_text.delta', 'response.reasoning_text.delta'):
+                tdelta = event.get('delta', '')
+                if isinstance(tdelta, str) and tdelta:
+                    thinking_chunks.append(tdelta)
+                    if callable(on_delta):
+                        on_delta('', tdelta)
             elif kind in ('response.failed', 'error', 'response.incomplete'):
                 raise SeatError('ChatGPT 套餐请求未完成，请检查账户用量后重试。')
             elif kind == 'response.completed':
                 text = ''.join(chunks)
-                if access_token in text:
+                thinking = ''.join(thinking_chunks)
+                if access_token in text or access_token in thinking:
                     raise ValueError
                 usage = event.get('response', {}).get('usage') or {}
                 counts = usage.get('input_tokens'), usage.get('output_tokens')
                 if all(type(n) is int and n >= 0 for n in counts):
-                    return Reply(text or '模型未返回可见正文，本次用量已计入对话。', *counts, False, model)
+                    return Reply(text or '模型未返回可见正文，本次用量已计入对话。', *counts, False, model, thinking=thinking)
                 if text.strip():
-                    return Reply(text, estimate_messages(messages), estimate(text), True, model)
+                    return Reply(text, estimate_messages(messages), estimate(text), True, model, thinking=thinking)
                 raise ValueError
     raise SeatError('ChatGPT 回复流提前结束。')
 

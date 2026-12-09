@@ -231,7 +231,7 @@ class ChatGPT:
                             {'id': ident, 'label': p['label'] + (' · ' + p['email'] if p.get('email') else ''),
                              'pending': not bool(p.get('subject'))} for ident, p in profiles.items()])
 
-    def reply(self, profile_id, model, messages, limit):
+    def reply(self, profile_id, model, messages, limit, *, on_delta=None):
         from . import chatgpt_inference
         try:
             with self.turns, self.locked():
@@ -242,9 +242,12 @@ class ChatGPT:
                 if model not in profile.get('models', []):
                     raise ProviderError('请重新选择已授权的 ChatGPT 模型。')
                 access_token = self.access(state, profile)
+            kwargs = {}
             if self.active_http is not None and chatgpt_inference.reply is chatgpt_inference._DEFAULT_REPLY:
-                return chatgpt_inference.reply(access_token, model, messages, limit, active_http=self.active_http)
-            return chatgpt_inference.reply(access_token, model, messages, limit)
+                kwargs['active_http'] = self.active_http
+            if on_delta is not None and chatgpt_inference.reply is chatgpt_inference._DEFAULT_REPLY:
+                kwargs['on_delta'] = on_delta
+            return chatgpt_inference.reply(access_token, model, messages, limit, **kwargs)
         except ProviderError as exc:
             raise SeatError(str(exc)) from None
 

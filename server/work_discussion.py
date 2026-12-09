@@ -57,6 +57,16 @@ def next_messages(mode, phase):
     return messages
 
 
+def synthesis_seat(job, seats):
+    preferred = job.get('summary_model')
+    if preferred:
+        match = next((s for s in seats if s.model == preferred), None)
+        if match is not None:
+            return match, None
+        return seats[0], preferred
+    return seats[0], None
+
+
 def launch_next(mode):
     job = mode.job
     phase = 'discussion' if job['round'] < job['until_round'] else 'synthesis'
@@ -65,7 +75,15 @@ def launch_next(mode):
     seats = [s for s in mode.seats if s.model in eligible]
     if not seats or (phase == 'discussion' and len(seats) < 2):
         raise mode.problem(409, '至少需要两位已提交意见的成员才能讨论。')
-    target_seats = seats if phase == 'discussion' else seats[:1]
+    if phase == 'discussion':
+        target_seats = seats
+    else:
+        chosen, fallback_from = synthesis_seat(job, seats)
+        target_seats = [chosen]
+        if fallback_from:
+            job['summary_fallback_from'] = fallback_from
+        else:
+            job.pop('summary_fallback_from', None)
     mode.ensure_capacity(len(target_seats))
     if phase == 'discussion':
         job['round'] += 1
@@ -73,7 +91,7 @@ def launch_next(mode):
     mode.launch(target_seats, messages)
 
 
-def after_pass(mode, rows):
+async def after_pass(mode, rows):
     job = mode.job
     if job['status'] == 'cancelled':
         job['decision'] = None
@@ -82,9 +100,19 @@ def after_pass(mode, rows):
     phase = job['phase']
     if phase in ('proposal', 'review'):
         if len(good) >= 2:
-            prompt_user(job, good)
+            if (phase == 'proposal' and job.get('auto_summary')
+                    and len(good) == len(rows)
+                    and not any(row.get('question') for row in good)):
+                job.setdefault('round', 0)
+                job['until_round'] = job['round'] + int(job.get('auto_rounds', 0))
+                launch_next(mode)
+            else:
+                prompt_user(job, good)
         elif any(row.get('question') for row in good):
             prompt_user(job, good, 'clarify')
+        elif (phase == 'proposal' and len(good) == 1 and len(rows) == 1
+              and len(job.get('models') or []) == 1):
+            await mode.auto_apply_changes(job)
     elif phase == 'discussion':
         if len(good) != len(rows) or any(r.get('question') for r in good):
             prompt_user(job, good, 'clarify' if len(good) == len(rows) else 'partial')
@@ -92,9 +120,29 @@ def after_pass(mode, rows):
             launch_next(mode)
     elif phase == 'synthesis':
         if good:
-            job['conclusion'] = dict(model=good[0]['model'], text=good[0]['summary'])
+            conclusion = dict(model=good[0]['model'], text=good[0]['summary'])
+            if job.get('summary_fallback_from'):
+                conclusion['fallback_from'] = job['summary_fallback_from']
+            job['conclusion'] = conclusion
             job['decision'] = None
+            await mode.auto_apply_changes(job)
         else:
+            preferred = job.get('summary_model')
+            failed_model = rows[0]['model'] if rows else None
+            if (preferred and failed_model == preferred and not job.get('summary_fallback_from')
+                    and job.get('auto_summary')):
+                eligible = set(successful_models(job))
+                fallback = next((s for s in mode.seats if s.model in eligible and s.model != preferred), None)
+                if fallback is not None:
+                    job['summary_fallback_from'] = preferred
+                    try:
+                        messages = next_messages(mode, 'synthesis')
+                        mode.ensure_capacity(1)
+                        job.update(phase='synthesis', status='running', decision=None)
+                        mode.launch([fallback], messages)
+                        return
+                    except Exception:
+                        job.pop('summary_fallback_from', None)
             prompt_user(job, [], 'retry')
 
 
@@ -119,7 +167,9 @@ async def decide(mode, jid, data):
         models = successful_models(job)
         if decision['questions'] and len(models) == 1 and not direction.strip():
             raise mode.problem(400, '请先回答成员的问题。')
-        needed = models if rounds else models[:1]
+        preferred = job.get('summary_model')
+        synth_model = preferred if preferred and preferred in models else models[0]
+        needed = models if rounds else [synth_model]
         direct = await mode.authorized(needed)
         if job.get('decision') is not decision:
             raise mode.problem(409, '本次讨论已结束。')

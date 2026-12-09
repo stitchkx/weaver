@@ -72,3 +72,65 @@ def build(system: str, history: list, me: str, cap: int, pinned_ids: set[str] | 
     msgs = _merge([{"role": "system", "content": sys_text}] + [_render(m, me) for m in kept])
     est = sum(cost(m) for m in msgs)
     return BuiltContext(msgs, est, len(kept), dropped)
+
+
+WEB_DATA_START = '【联网资料·开始】'
+WEB_DATA_END = '【联网资料·结束】'
+
+
+def sanitize_web_boundary(text: str) -> str:
+    """Neutralize boundary markers inside untrusted web text so it cannot prematurely close the block."""
+    if not isinstance(text, str):
+        return ''
+    return (text
+            .replace(WEB_DATA_START, '[联网资料·开始]')
+            .replace(WEB_DATA_END, '[联网资料·结束]'))
+
+
+def format_web_data_user_message(web_data: str) -> dict[str, str]:
+    """Wrap untrusted web research data in a bounded user-role message."""
+    return {
+        'role': 'user',
+        'content': f'{WEB_DATA_START}\n{sanitize_web_boundary(web_data)}\n{WEB_DATA_END}',
+    }
+
+
+def truncate_web_data(web_data: str, max_tokens: int) -> str:
+    """Truncate untrusted web data so its bounded user message stays within max_tokens."""
+    if not web_data or max_tokens <= 0:
+        return ''
+    msg_cost = lambda s: estimate(format_web_data_user_message(s)['content']) + 4
+    if msg_cost(web_data) <= max_tokens:
+        return web_data
+    suffix = '\n…（已按上下文上限截断）'
+    if msg_cost(suffix) > max_tokens:
+        return ''
+    lo, hi = 0, len(web_data)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if msg_cost(web_data[:mid] + suffix) <= max_tokens:
+            lo = mid
+        else:
+            hi = mid - 1
+    return (web_data[:lo].rstrip() + suffix) if lo > 0 else ''
+
+
+def inject_web_context(
+    messages: list[dict[str, str]],
+    *,
+    system_notice: str = '',
+    web_data: str = '',
+) -> list[dict[str, str]]:
+    """Attach a brief notice to system and place untrusted web data as a bounded user message before the user's question."""
+    out = [dict(m) for m in messages]
+    if system_notice and out and out[0].get('role') == 'system':
+        out[0]['content'] = f"{out[0]['content']}\n\n{system_notice}"
+    if web_data and web_data.strip():
+        data_msg = format_web_data_user_message(web_data)
+        insert_at = len(out)
+        for i in range(len(out) - 1, -1, -1):
+            if out[i].get('role') == 'user':
+                insert_at = i
+                break
+        out.insert(insert_at, data_msg)
+    return out

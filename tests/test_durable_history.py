@@ -216,3 +216,56 @@ class HistoryTests(unittest.TestCase):
         self.start()
         self.assertEqual(self.api(api + LEGACY), after)
         self.assertEqual(len(self.calls), 1)
+
+    def test_read_only_legacy_records_archive_stay_read_only_and_delete(self):
+        seats = [dict(id='s1', label='old label', model=MODEL, spent=10, cap=4000, muted=False)]
+        messages = [dict(kind='system', author='room', text='legacy topic', tag='topic'),
+                    dict(kind='human', author='owner', text='q', tag='')]
+        with closing(sqlite3.connect(self.directory / 'rooms.sqlite3')) as db, db:
+            db.execute('CREATE TABLE rooms (id TEXT PRIMARY KEY, topic TEXT, phase TEXT, snapshot TEXT, archived INTEGER DEFAULT 0)')
+            db.execute('CREATE TABLE temporary_rooms (id TEXT PRIMARY KEY)')
+            for digit, mode, phase, snap_archived in [
+                ('2', 'chat', 'closed', False),
+                ('3', 'round', 'open', False),
+                ('4', 'import', 'closed', False),
+                ('8', 'chat', 'open', True),
+            ]:
+                state = dict(id=digit * 32, topic=f'legacy-{digit}', seats=seats, spent=10, limit=9000,
+                             phase=phase, mode=mode, thinking='', messages=messages, archived=snap_archived)
+                db.execute('INSERT INTO rooms VALUES (?,?,?,?,1)', (state['id'], state['topic'], phase, json.dumps(state)))
+        self.start()
+        api = '/api/rooms/'
+        for digit in ('2', '3', '4', '8'):
+            rid = digit * 32
+            path = api + rid
+            # Archive read-only record: moves to user_archived while staying archived (read-only).
+            archived = self.api(path + '/archive', {'archived': True})
+            self.assertTrue(archived['user_archived'])
+            self.assertTrue(archived['archived'])
+            self.api(path + '/post', {'text': 'blocked'}, 409)
+            # Restore from user_archived: returns to recent list, STILL read-only!
+            restored = self.api(path + '/archive', {'archived': False})
+            self.assertFalse(restored['user_archived'])
+            self.assertTrue(restored['archived'])
+            self.api(path + '/post', {'text': 'still blocked'}, 409)
+            # Delete read-only record.
+            req = urllib.request.Request(self.url + path, method='DELETE', headers={'Origin': self.url})
+            with self.client.open(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+        self.stop()
+        self.start()
+        self.assertEqual(self.api('/api/rooms')['rooms'], [])
+
+    def test_delete_while_model_replying_succeeds_and_discards_late_reply(self):
+        self.start()
+        path = self.create()
+        self.api(path + '/post', {'text': 'interrupted-fixture'})
+        self.assertTrue(self.started.wait(2))
+        req = urllib.request.Request(self.url + path, method='DELETE', headers={'Origin': self.url})
+        with self.client.open(req, timeout=5) as resp:
+            self.assertEqual(resp.status, 200)
+        self.release.set()
+        self.api(path, expected=404)
+        self.stop()
+        self.start()
+        self.assertEqual(self.api('/api/rooms')['rooms'], [])

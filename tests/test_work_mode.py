@@ -74,6 +74,8 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
                 result = json.dumps(dict(summary='Discussed peer ' + seat, changes=[], question=(
                     'Which finish?' if getattr(self, 'ask_once', False) and seat=='b' and len(context['user_decisions'])==1 else None)))
             elif context.get('phase') == 'synthesis':
+                if getattr(self, 'fail_synthesis_seat', None) == seat:
+                    return web.json_response({'error': 'synthetic synthesis failure'}, status=500)
                 result = json.dumps(dict(summary='Both members support matte finish', changes=[]))
             elif getattr(self, 'ask_initial', False) and seat == 'a':
                 result = json.dumps(dict(summary='Need the finish', changes=[], question='Matte or gloss?'))
@@ -1168,3 +1170,136 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             mode.launch([seat], msgs)
             await asyncio.gather(*tuple(mode.runners))
         self.assertEqual(mode.inflight_calls, 0)
+
+    async def test_archive_and_delete_threads_keep_project_files_and_reject_running(self):
+        self.release.set()
+        first = await self.finish((await self.post('run', self.params))['id'])
+        # Apply a proposed change to create a real deliverable in the project directory.
+        change_id = first['changes'][0]['id']
+        await self.post('apply', dict(workspace_id=self.workspace, job_id=first['id'], change_id=change_id))
+        applied_text = (self.root / 'note.md').read_text(encoding='utf-8')
+        await self.post('pin', dict(workspace_id=self.workspace, thread_id=first['thread_id'], pinned=True))
+
+        # Start a second thread and keep it running to verify 409 rejection.
+        await self.post('new', dict(workspace_id=self.workspace))
+        self.release.clear()
+        running = await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, task='Active task'))
+        try:
+            await self.post('archive', dict(workspace_id=self.workspace, thread_id=first['thread_id'], archived=True), 409)
+            await self.post('delete', dict(workspace_id=self.workspace, thread_id=first['thread_id']), 409)
+        finally:
+            self.release.set()
+        await self.finish(running['id'])
+
+        # Validation errors.
+        await self.post('archive', dict(workspace_id=self.workspace, thread_id=first['thread_id'], archived='yes'), 400)
+        await self.post('archive', dict(workspace_id=self.workspace, thread_id='bad', archived=True), 400)
+        await self.post('archive', dict(workspace_id=self.workspace, thread_id=uuid.uuid4().hex, archived=True), 404)
+        await self.post('delete', dict(workspace_id=self.workspace, thread_id='bad'), 400)
+        await self.post('delete', dict(workspace_id=self.workspace, thread_id=uuid.uuid4().hex), 404)
+        await self.post('delete', dict(workspace_id='stale', thread_id=first['thread_id']), 409)
+
+        # Archive the current (running->completed) thread: switches to new thread, stays in index as archived.
+        after_archive = await self.post('archive', dict(workspace_id=self.workspace, thread_id=running['thread_id'], archived=True))
+        self.assertIsNone(after_archive['job'])
+        threads = {row['id']: row for row in (await self.get('threads?workspace_id=' + self.workspace))['threads']}
+        self.assertTrue(threads[running['thread_id']].get('archived'))
+        # Unarchive it.
+        await self.post('archive', dict(workspace_id=self.workspace, thread_id=running['thread_id'], archived=False))
+        threads = {row['id']: row for row in (await self.get('threads?workspace_id=' + self.workspace))['threads']}
+        self.assertFalse(threads[running['thread_id']].get('archived', False))
+
+        # Open first thread (which wrote note.md and is pinned), then delete it.
+        await self.post('open', dict(workspace_id=self.workspace, thread_id=first['thread_id']))
+        after_delete = await self.post('delete', dict(workspace_id=self.workspace, thread_id=first['thread_id']))
+        self.assertIsNone(after_delete['job'])
+        threads = {row['id']: row for row in (await self.get('threads?workspace_id=' + self.workspace))['threads']}
+        self.assertNotIn(first['thread_id'], threads)
+        # Project file MUST NOT be deleted or modified!
+        self.assertEqual((self.root / 'note.md').read_text(encoding='utf-8'), applied_text)
+        # Pin was cleared.
+        project_id = (await self.get('status'))['workspace']['project_id']
+        if os.name == 'nt':
+            self.assertNotIn(first['thread_id'], WorkProjects(self.root.parent).records()[project_id]['pins'])
+        else:
+            proj_rows = {p['id']: p for p in (await self.get('projects'))['projects']}
+            self.assertIn(project_id, proj_rows)
+            self.assertFalse(any(t['id'] == first['thread_id'] and t.get('pinned') for t in proj_rows[project_id]['threads']))
+            self.assertNotIn(project_id, WorkProjects(self.root.parent).records())
+
+    async def test_sending_in_archived_work_thread_auto_unarchives(self):
+        self.release.set()
+        first = await self.finish((await self.post('run', self.params))['id'])
+        tid = first['thread_id']
+        await self.post('archive', dict(workspace_id=self.workspace, thread_id=tid, archived=True))
+        threads = {row['id']: row for row in (await self.get('threads?workspace_id=' + self.workspace))['threads']}
+        self.assertTrue(threads[tid].get('archived'))
+        await self.post('open', dict(workspace_id=self.workspace, thread_id=tid))
+        follow_up = await self.finish((await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex, task='Follow up in archived thread')))['id'])
+        self.assertEqual(follow_up['thread_id'], tid)
+        threads = {row['id']: row for row in (await self.get('threads?workspace_id=' + self.workspace))['threads']}
+        self.assertFalse(threads[tid].get('archived', False))
+
+    async def test_auto_summary_validation_and_disabled_matches_legacy(self):
+        self.release.set()
+        await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, summary_model='codex/not-selected'), 400)
+        await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, auto_summary='yes'), 400)
+        await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, auto_rounds=4), 400)
+        await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, auto_rounds=-1), 400)
+        await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, auto_rounds=True), 400)
+        job = await self.finish((await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex, auto_summary=False,
+            summary_model=self.params['models'][1], auto_rounds=1)))['id'])
+        self.assertIsNotNone(job['decision'])
+        self.assertIsNone(job.get('conclusion'))
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_auto_summary_with_specified_model_and_auto_rounds(self):
+        self.release.set()
+        target_model = self.params['models'][1]
+        started = await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex, auto_summary=True,
+            summary_model=target_model, auto_rounds=1))
+        job = await self.finish(started['id'])
+        self.assertEqual(job['status'], 'completed')
+        self.assertIsNone(job['decision'])
+        self.assertEqual(job['conclusion']['model'], target_model)
+        self.assertNotIn('fallback_from', job['conclusion'])
+        # 2 proposal + 2 discussion (1 round) + 1 synthesis = 5 calls.
+        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(self.requests[-1][1]['model'], target_model.split('/')[-1])
+
+    async def test_auto_summary_fallback_when_summary_model_fails(self):
+        self.release.set()
+        target_model = self.params['models'][1]
+        first_model = self.params['models'][0]
+        self.fail_synthesis_seat = 'b'
+        started = await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex, auto_summary=True,
+            summary_model=target_model, auto_rounds=0))
+        job = await self.finish(started['id'])
+        self.assertEqual(job['status'], 'partial')
+        self.assertIsNone(job['decision'])
+        self.assertEqual(job['conclusion']['model'], first_model)
+        self.assertEqual(job['conclusion']['fallback_from'], target_model)
+
+    async def test_auto_summary_stops_for_question_or_member_failure(self):
+        self.release.set()
+        self.ask_initial = True
+        job = await self.finish((await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex, auto_summary=True, auto_rounds=1)))['id'])
+        self.assertIsNotNone(job['decision'])
+        self.assertEqual(len(job['decision']['questions']), 1)
+        self.assertIsNone(job.get('conclusion'))
+        self.assertEqual(len(self.requests), 2)
+
+        # Member failure during proposal also stops and prompts user.
+        self.ask_initial = False
+        self.malformed = True
+        await self.post('new', dict(workspace_id=self.workspace))
+        failed_job = await self.finish((await self.post('run', dict(
+            self.params, client_id=uuid.uuid4().hex,
+            auto_summary=True, summary_model=self.params['models'][1], auto_rounds=0)))['id'])
+        self.assertIsNone(failed_job.get('conclusion'))
+        self.assertEqual(failed_job['status'], 'partial')

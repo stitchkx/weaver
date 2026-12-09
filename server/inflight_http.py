@@ -23,6 +23,9 @@ class ActiveConnections:
     @staticmethod
     def _close_one(conn) -> None:
         sock = getattr(conn, 'sock', None)
+        if sock is None:
+            resp = getattr(conn, '_response', None)
+            sock = getattr(getattr(getattr(resp, 'fp', None), 'raw', None), '_sock', None)
         if sock is not None:
             try:
                 sock.shutdown(socket.SHUT_RDWR)

@@ -8,9 +8,9 @@ from agent_roundtable.context import BuiltContext
 from agent_roundtable.room import Message, RoomConfig, _grams
 
 
-CHAT_FIELDS = ('chat_roles', 'chat_rule', 'chat_mode', 'chat_style', 'chat_pace', 'chat_paused')
+CHAT_FIELDS = ('chat_roles', 'chat_rule', 'chat_mode', 'chat_style', 'chat_pace', 'chat_rounds', 'chat_paused')
 ENGINE_FIELDS = ('segment', 'round_no', 'errors', 'muted', 'question_index', 'completed',
-                 'revision', 'summary_through', 'summary_attempted_at')
+                 'revision', 'summary_through', 'summary_attempted_at', 'discussion_round')
 
 
 def checkpoint(room, accepted, reservation=None):
