@@ -1023,7 +1023,7 @@
       }
     }
     const parentDir = entry.is_dir ? entry.path : (entry.path.includes('/') ? entry.path.slice(0, entry.path.lastIndexOf('/')) : '');
-    addItem(uiText('刷新此目录'), () => action(async () => {
+    addItem(uiText('刷新此目录'), () => runExplorerTask(async () => {
       await loadDir(parentDir, {force: true});
       showFiles();
     }));
@@ -1181,10 +1181,36 @@
     syncExplorerState();
     if (persist) saveWorkAutoPrefs({workExplorerWidth: clamped});
   }
+  async function runExplorerTask(fn) {
+    try {
+      await fn();
+    } catch (error) {
+      message(uiText(error?.message || String(error)));
+    }
+  }
+  async function locateCurrentFile() {
+    if (!workspace || !currentPreviewPath) return;
+    if (!explorerOpenPref()) setExplorerOpen(true);
+    const parts = currentPreviewPath.split('/');
+    let acc = '';
+    for (let i = 0; i < parts.length - 1; i++) {
+      acc = acc ? `${acc}/${parts[i]}` : parts[i];
+      await loadDir(acc);
+      setDirExpanded(workspace.project_id, acc, true);
+    }
+    showFiles();
+    for (const el of $('work-tree').querySelectorAll('.work-tree-name.is-located')) el.classList.remove('is-located');
+    const target = $('work-tree').querySelector(`.work-tree-name[data-path="${CSS.escape(currentPreviewPath)}"]`);
+    if (target) {
+      target.classList.add('is-located');
+      target.scrollIntoView({block: 'nearest'});
+      target.focus();
+    }
+  }
   $('work-explorer-toggle')?.addEventListener('click', () => setExplorerOpen(!explorerCurrentlyOpen()));
   $('work-explorer-close')?.addEventListener('click', () => setExplorerOpen(false));
   $('work-explorer-backdrop')?.addEventListener('click', () => setExplorerOpen(false));
-  $('work-explorer-refresh')?.addEventListener('click', () => action(async () => { await listFiles(); }));
+  $('work-explorer-refresh')?.addEventListener('click', () => void runExplorerTask(async () => { await listFiles(); }));
   $('work-explorer-collapse')?.addEventListener('click', () => {
     if (!workspace) return;
     for (const d of $('work-tree').querySelectorAll('details.work-tree-folder')) {
@@ -1200,25 +1226,7 @@
       saveWorkAutoPrefs({workExpandedDirs: next});
     }
   });
-  $('work-explorer-locate')?.addEventListener('click', () => action(async () => {
-    if (!workspace || !currentPreviewPath) return;
-    if (!explorerOpenPref()) setExplorerOpen(true);
-    const parts = currentPreviewPath.split('/');
-    let acc = '';
-    for (let i = 0; i < parts.length - 1; i++) {
-      acc = acc ? `${acc}/${parts[i]}` : parts[i];
-      await loadDir(acc).catch(() => {});
-      setDirExpanded(workspace.project_id, acc, true);
-    }
-    showFiles();
-    for (const el of $('work-tree').querySelectorAll('.work-tree-name.is-located')) el.classList.remove('is-located');
-    const target = $('work-tree').querySelector(`.work-tree-name[data-path="${CSS.escape(currentPreviewPath)}"]`);
-    if (target) {
-      target.classList.add('is-located');
-      target.scrollIntoView({block: 'nearest'});
-      target.focus();
-    }
-  }));
+  $('work-explorer-locate')?.addEventListener('click', () => void runExplorerTask(locateCurrentFile));
   const explorerResizer = $('work-explorer-resizer');
   if (explorerResizer) {
     let dragging = false;

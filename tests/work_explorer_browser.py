@@ -132,8 +132,46 @@ async def main():
                 await backdrop.click(position={'x': 10, 'y': 200})
                 await expect(pane).to_be_hidden()
 
+                # Locate Current File still works while workspace sync is busy (e.g. slow /api/models)
+                await page.set_viewport_size({'width': 1280, 'height': 860})
+                await page.get_by_role('button', name='对话', exact=True).click()
+                models_in_flight = asyncio.Event()
+                release_models = asyncio.Event()
+                models_done = asyncio.Event()
+
+                async def slow_models(route):
+                    models_in_flight.set()
+                    await release_models.wait()
+                    await route.continue_()
+                    models_done.set()
+
+                await page.route('**/api/models', slow_models)
+                try:
+                    await page.get_by_role('button', name='工作', exact=True).click()
+                    await asyncio.wait_for(models_in_flight.wait(), timeout=5.0)
+                    await expect(pane).to_be_visible()
+                    sub_folder = page.locator('#work-tree details.work-tree-folder').first
+                    await expect(sub_folder).to_be_visible()
+                    if await sub_folder.get_attribute('open') is None:
+                        await sub_folder.locator('> summary').click()
+                    busy_deep = page.locator('#work-tree .work-tree-name[data-path="sub/deep.txt"]')
+                    await expect(busy_deep).to_be_visible()
+                    await busy_deep.click()
+                    await expect(page.locator('#work-tree-preview-text')).to_contain_text('deep content')
+                    assert not release_models.is_set()
+                    await page.locator('#work-explorer-collapse').click()
+                    await expect(sub_folder).not_to_have_attribute('open', '')
+                    await page.locator('#work-explorer-locate').click()
+                    await expect(sub_folder).to_have_attribute('open', '')
+                    await expect(page.locator('#work-tree .work-tree-name[data-path="sub/deep.txt"].is-located')).to_be_visible()
+                finally:
+                    release_models.set()
+                    if models_in_flight.is_set():
+                        await asyncio.wait_for(models_done.wait(), timeout=5.0)
+                    await page.unroute('**/api/models', slow_models)
+
                 await browser.close()
-            print('PASS: Explorer header/4 buttons, toggle & Ctrl+Shift+E, resize/reload persistence, and 380px overlay drawer')
+            print('PASS: Explorer header/4 buttons, toggle & Ctrl+Shift+E, resize/reload persistence, busy locate, and 380px overlay drawer')
         finally:
             await runner.cleanup()
 
