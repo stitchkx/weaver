@@ -185,6 +185,51 @@ class WorkLargeTreeAndRevealTests(unittest.IsolatedAsyncioTestCase):
             prefs_path.write_text(json.dumps({'workContextTokens': 32000}), encoding='utf-8')
             self.assertEqual(mode.max_input(), 32000)
 
+    def test_list_dir_oserror_returns_value_error_and_api_returns_400(self):
+        import asyncio
+        import socket
+        import aiohttp
+        from aiohttp import web
+        from server.local import create_app
+
+        async def run():
+            with tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                ws = base / 'ws'
+                ws.mkdir()
+                (ws / 'plain.txt').write_text('not a dir', encoding='utf-8')
+
+                # 1. Direct list_dir: OSError (e.g. NotADirectoryError on POSIX symlink/file) -> ValueError('Invalid workspace path')
+                wf = WorkspaceFiles(ws)
+                with patch.object(wf, '_parent', side_effect=NotADirectoryError(20, 'Not a directory', 'linkdir')):
+                    with self.assertRaisesRegex(ValueError, 'Invalid workspace path'):
+                        wf.list_dir('linkdir')
+
+                # 2. HTTP GET /api/work/dir on non-directory path returns 400 (NOT 500)
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.bind(('127.0.0.1', 0))
+                sock.listen(16)
+                port = sock.getsockname()[1]
+                authority = f'127.0.0.1:{port}'
+                app = create_app(authority, 'fixture', base / 'data', startup_workspace=WorkspaceFiles(ws))
+                runner = web.AppRunner(app)
+                await runner.setup()
+                await web.SockSite(runner, sock).start()
+                origin = f'http://{authority}'
+                try:
+                    async with aiohttp.ClientSession(base_url=origin, cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+                        hdrs = {'Origin': origin}
+                        r_sess = await client.post('/api/session', json={'token': 'fixture'}, headers=hdrs)
+                        self.assertEqual(r_sess.status, 200)
+                        st = await (await client.get('/api/work/status', headers=hdrs)).json()
+                        ws_id = st['workspace']['id']
+                        r_dir = await client.get(f'/api/work/dir?workspace_id={ws_id}&path=plain.txt', headers=hdrs)
+                        self.assertEqual(r_dir.status, 400)
+                finally:
+                    await runner.cleanup()
+
+        asyncio.run(run())
+
 
 if __name__ == '__main__':
     unittest.main()

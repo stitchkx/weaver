@@ -253,36 +253,39 @@ class WorkspaceFiles:
         cap = max(1, min(int(limit), 2000))
         entries = []
         truncated = False
-        with self._parent(parts) as (parent, _):
-            with os.scandir(parent) as items:
-                for item in items:
-                    if not _name(item.name):
-                        continue
-                    rel = '/'.join(parts + [item.name])
-                    if len(rel) > 1024:
-                        continue
-                    try:
-                        st = item.stat(follow_symlinks=False)
-                        if not _safe(st):
+        try:
+            with self._parent(parts) as (parent, _):
+                with os.scandir(parent) as items:
+                    for item in items:
+                        if not _name(item.name):
                             continue
-                        if stat.S_ISDIR(st.st_mode):
-                            if item.name in skip or len(parts) + 1 > MAX_DEPTH:
+                        rel = '/'.join(parts + [item.name])
+                        if len(rel) > 1024:
+                            continue
+                        try:
+                            st = item.stat(follow_symlinks=False)
+                            if not _safe(st):
                                 continue
-                            if len(entries) >= cap:
-                                truncated = True
-                                break
-                            entries.append({'name': item.name, 'path': rel, 'is_dir': True, 'size': 0})
-                        elif stat.S_ISREG(st.st_mode) and Path(item.name).suffix.lower() in TEXT | OFFICE | {'.pdf'}:
-                            target, kwargs = _at(parent, item.name)
-                            info = os.stat(target, follow_symlinks=False, **kwargs)
-                            bound = MAX_FILE if Path(item.name).suffix.lower() in OFFICE | {'.pdf'} else MAX_TEXT
-                            if _safe(info) and info.st_nlink == 1 and info.st_size <= bound:
+                            if stat.S_ISDIR(st.st_mode):
+                                if item.name in skip or len(parts) + 1 > MAX_DEPTH:
+                                    continue
                                 if len(entries) >= cap:
                                     truncated = True
                                     break
-                                entries.append({'name': item.name, 'path': rel, 'is_dir': False, 'size': info.st_size})
-                    except (FileNotFoundError, PermissionError, NotADirectoryError):
-                        continue
+                                entries.append({'name': item.name, 'path': rel, 'is_dir': True, 'size': 0})
+                            elif stat.S_ISREG(st.st_mode) and Path(item.name).suffix.lower() in TEXT | OFFICE | {'.pdf'}:
+                                target, kwargs = _at(parent, item.name)
+                                info = os.stat(target, follow_symlinks=False, **kwargs)
+                                bound = MAX_FILE if Path(item.name).suffix.lower() in OFFICE | {'.pdf'} else MAX_TEXT
+                                if _safe(info) and info.st_nlink == 1 and info.st_size <= bound:
+                                    if len(entries) >= cap:
+                                        truncated = True
+                                        break
+                                    entries.append({'name': item.name, 'path': rel, 'is_dir': False, 'size': info.st_size})
+                        except (FileNotFoundError, PermissionError, NotADirectoryError):
+                            continue
+        except OSError:
+            raise ValueError('Invalid workspace path') from None
         entries.sort(key=lambda e: (not e['is_dir'], e['name'].casefold()))
         return {'path': '/'.join(parts), 'entries': entries, 'truncated': truncated}
 
