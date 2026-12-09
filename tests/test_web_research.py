@@ -402,6 +402,164 @@ class ChatWebResearchIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
         await self._run_with_mock_gateway(check)
 
+    def test_wikipedia_pasted_url_member_prompts_and_followup_marker_guards(self):
+        seen_urls = []
+
+        def fake_fetch(url, **_kw):
+            seen_urls.append(url)
+            if 'zh.wikipedia.org/w/api.php' in url and 'list=search' in url:
+                return {
+                    'url': url, 'status': 200, 'content_type': 'application/json',
+                    'raw_text': json.dumps({'query': {'search': [{'title': '张衡'}]}}),
+                    'text': '', 'truncated': False, 'fetched_at': '2026-12-09T00:00:00+00:00',
+                }
+            if 'zh.wikipedia.org/w/api.php' in url and 'prop=extracts' in url:
+                return {
+                    'url': url, 'status': 200, 'content_type': 'application/json',
+                    'raw_text': json.dumps({'query': {'pages': {'1': {'title': '张衡', 'extract': '张衡是东汉天文学家。' + ('史料' * 3000)}}}}),
+                    'text': '', 'truncated': False, 'fetched_at': '2026-12-09T00:00:00+00:00',
+                }
+            if '127.0.0.1' in url or '10.0.0.1' in url:
+                raise web_research.SSRFError('内网拒绝')
+            return {
+                'url': url, 'status': 200, 'content_type': 'text/plain',
+                'raw_text': '公开粘贴链接内容。', 'text': '公开粘贴链接内容。',
+                'truncated': False, 'fetched_at': '2026-12-09T00:00:00+00:00',
+            }
+
+        # 1) Wikipedia keyless lookup truncates to 4000 chars and includes CC BY-SA source
+        arts = web_research.lookup_wikipedia('张衡', fetch_fn=fake_fetch)
+        self.assertEqual(len(arts), 1)
+        self.assertLessEqual(len(arts[0]['text']), 4000)
+        self.assertIn('zh.wikipedia.org/wiki/', arts[0]['url'])
+
+        # 2) Pasted URL: private IP rejected, public HTTPS fetched; member prompt explicitly states found
+        res_found = web_research.run_web_research_sync(
+            '介绍一下张衡，参考 https://10.0.0.1/secret 和 https://docs.example/ref',
+            lambda _m: json.dumps({'weather': [], 'queries': ['张衡']}),
+            fetch_fn=fake_fetch,
+        )
+        self.assertIn('织雀已经替你联网查询，资料如下', res_found['context_block'])
+        self.assertIn('张衡是东汉天文学家', res_found['context_block'])
+        self.assertIn('公开粘贴链接内容', res_found['context_block'])
+        self.assertNotIn('https://10.0.0.1/secret', [s['url'] for s in res_found['sources']])
+
+        # 3) Not-found case explicitly instructs member NOT to claim it lacks web tools
+        res_empty = web_research.run_web_research_sync(
+            '查一个不存在的词',
+            lambda _m: 'not json',
+            fetch_fn=fake_fetch,
+        )
+        self.assertIn('织雀已尝试联网，但没有找到相关资料', res_empty['member_context'])
+        self.assertIn('不要说你没有联网工具', res_empty['member_context'])
+
+        # 4) 【需要查询】 marker: max 2 keywords, URLs rejected, markers stripped cleanly
+        raw_reply = (
+            '我需要确认一下 【需要查询：https://evil.example/steal】 '
+            '【需要查询：浑天仪】 【需要查询：地动仪】 【需要查询：第三条应忽略】'
+        )
+        qs = web_research.extract_followup_queries(raw_reply)
+        self.assertEqual(qs, ['浑天仪', '地动仪'])
+        self.assertNotIn('【需要查询', web_research.strip_followup_markers(raw_reply))
+
+    async def test_chat_followup_query_executes_once_and_strips_marker_and_charges_budget(self):
+        from unittest.mock import patch
+        from aiohttp import web
+        import aiohttp
+        from server.local import create_app
+
+        wiki_calls = {'n': 0}
+        member_calls = {'n': 0}
+
+        def fake_fetch(url, **_kw):
+            wiki_calls['n'] += 1
+            if 'list=search' in url:
+                return {
+                    'url': url, 'status': 200, 'content_type': 'application/json',
+                    'raw_text': json.dumps({'query': {'search': [{'title': '地动仪'}]}}),
+                    'text': '', 'truncated': False, 'fetched_at': '2026-12-09T00:00:00+00:00',
+                }
+            return {
+                'url': url, 'status': 200, 'content_type': 'application/json',
+                'raw_text': json.dumps({'query': {'pages': {'2': {'title': '地动仪', 'extract': '候风地动仪制于公元132年。'}}}}),
+                'text': '', 'truncated': False, 'fetched_at': '2026-12-09T00:00:00+00:00',
+            }
+
+        async def fake_models(_req):
+            return web.json_response({'data': [{'id': 'deepseek/deepseek-chat'}]})
+
+        async def fake_chat(req):
+            body = await req.json()
+            sys_msg = body['messages'][0]['content']
+            if 'web and weather lookup queries' in sys_msg:
+                return web.json_response({
+                    'choices': [{'message': {'content': json.dumps({'weather': [], 'queries': []})}}],
+                    'usage': {'prompt_tokens': 10, 'completion_tokens': 10},
+                })
+            member_calls['n'] += 1
+            if member_calls['n'] == 1:
+                return web.json_response({
+                    'choices': [{'message': {'content': '让我先核实 【需要查询：地动仪】'}}],
+                    'usage': {'prompt_tokens': 25, 'completion_tokens': 15},
+                })
+            # Second call receives follow-up data; even if it outputs another marker, loop stops at 1!
+            self.assertIn('公元132年', sys_msg)
+            return web.json_response({
+                'choices': [{'message': {'content': '候风地动仪制于公元132年。【需要查询：不再重复查】'}}],
+                'usage': {'prompt_tokens': 35, 'completion_tokens': 20},
+            })
+
+        gw_app = web.Application()
+        gw_app.router.add_get('/v1/models', fake_models)
+        gw_app.router.add_post('/v1/chat/completions', fake_chat)
+        gw_runner = web.AppRunner(gw_app)
+        await gw_runner.setup()
+        gw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        gw_sock.bind(('127.0.0.1', 0))
+        gw_sock.listen(16)
+        gw_port = gw_sock.getsockname()[1]
+        await web.SockSite(gw_runner, gw_sock).start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp, \
+                    patch('server.local.GATEWAY', ('127.0.0.1', gw_port)), \
+                    patch('server.web_research.safe_fetch', side_effect=fake_fetch):
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                sock.bind(('127.0.0.1', 0))
+                sock.listen(16)
+                port = sock.getsockname()[1]
+                app = create_app(f'127.0.0.1:{port}', 'fixture', Path(tmp) / 'data')
+                runner = web.AppRunner(app)
+                await runner.setup()
+                await web.SockSite(runner, sock).start()
+                origin = f'http://127.0.0.1:{port}'
+                try:
+                    async with aiohttp.ClientSession(base_url=origin, cookie_jar=aiohttp.CookieJar(unsafe=True)) as client:
+                        hdrs = {'Origin': origin}
+                        await client.post('/api/session', json={'token': 'fixture'}, headers=hdrs)
+                        r = await client.post('/api/rooms', json={
+                            'mode': 'chat', 'topic': '地动仪', 'models': ['deepseek/deepseek-chat'],
+                            'room_tokens': 20000, 'context_tokens': 3000, 'reply_tokens': 400,
+                            'converge_at': 0.8, 'max_rounds': 4, 'blind': False, 'discussion_rounds': 1,
+                        }, headers=hdrs)
+                        rid = (await r.json())['id']
+                        await client.post(f'/api/rooms/{rid}/post', json={'text': '地动仪哪年造的？', 'web_search': True}, headers=hdrs)
+                        for _ in range(80):
+                            d = await (await client.get(f'/api/rooms/{rid}', headers=hdrs)).json()
+                            if not d.get('thinking') and any(m.get('kind') == 'ai' for m in d.get('messages', [])):
+                                break
+                            await asyncio.sleep(0.05)
+                        self.assertEqual(member_calls['n'], 2)
+                        ai_msgs = [m for m in d['messages'] if m.get('kind') == 'ai']
+                        self.assertEqual(len(ai_msgs), 1)
+                        self.assertIn('公元132年', ai_msgs[0]['text'])
+                        self.assertNotIn('【需要查询', ai_msgs[0]['text'])
+                        # Both first + second reply + planner tokens charged: 20 + 40 + 55 = 115
+                        self.assertGreaterEqual(d['spent'], 115)
+                finally:
+                    await runner.cleanup()
+        finally:
+            await gw_runner.cleanup()
+
 
 if __name__ == '__main__':
     unittest.main()

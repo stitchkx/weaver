@@ -741,8 +741,11 @@ async def work_trust_and_file_tree():
         await expect(page.locator('#work-tree')).to_contain_text('note-00.md')
         await expect(dialog).not_to_be_visible()
 
-        # 6. Narrow viewport shows collapsible file tree panel.
+        # 6. Narrow viewport shows collapsible file tree panel via explorer drawer toggle.
         await page.set_viewport_size({'width': 560, 'height': 800})
+        await expect(page.locator('#work-explorer-toggle')).to_be_visible()
+        if await page.locator('#work-tree-pane').is_hidden():
+            await page.locator('#work-explorer-toggle').click()
         await expect(page.locator('#work-tree-details > summary')).to_be_visible()
 
     # 7. Browser preview (read-only) also supports trust + file tree browsing.

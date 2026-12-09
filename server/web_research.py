@@ -16,7 +16,7 @@ import socket
 import ssl
 import sys
 import time
-from urllib.parse import urlencode, urljoin, urlparse
+from urllib.parse import quote, urlencode, urljoin, urlparse
 
 from aiohttp import web
 
@@ -26,18 +26,26 @@ from .redaction import redact as redact_messages
 GEO_HOST = 'geocoding-api.open-meteo.com'
 FORECAST_HOST = 'api.open-meteo.com'
 ARCHIVE_HOST = 'archive-api.open-meteo.com'
+WIKI_ZH_HOST = 'zh.wikipedia.org'
+WIKI_EN_HOST = 'en.wikipedia.org'
+USER_AGENT = 'Weaver'
+WIKIPEDIA_USER_AGENT = 'Weaver (https://github.com/stitchkx/weaver)'
 WEATHER_FIELDS = ('weather_code', 'temperature_2m_min', 'temperature_2m_max', 'precipitation_sum')
 
-ALLOWED_CONTENT_TYPES = frozenset({'text/html', 'text/plain', 'application/json'})
+ALLOWED_CONTENT_TYPES = frozenset({'text/html', 'text/plain', 'application/json', 'application/xml'})
 MAX_FETCH_BYTES = 512 * 1024
 MAX_PAGE_CHARS = 6000
+MAX_WIKI_CHARS = 4000
+MAX_WIKI_RESULTS = 3
+MAX_PASTED_URLS = 3
 MAX_REDIRECTS = 3
 FETCH_TIMEOUT_S = 10.0
 RESEARCH_TIMEOUT_S = 30.0
 MAX_QUERIES = 3
 MAX_QUERY_LEN = 100
 MAX_RESULTS_PER_QUERY = 3
-MAX_FETCH_PAGES = 5
+MAX_FETCH_PAGES = 3
+MAX_FOLLOWUP_QUERIES = 2
 
 RESEARCH_SYSTEM_PROMPT = (
     'You generate web and weather lookup queries for a user request. '
@@ -193,7 +201,7 @@ def safe_fetch(
 
         req_headers = {
             'Host': host,
-            'User-Agent': 'Weaver',
+            'User-Agent': WIKIPEDIA_USER_AGENT if host in (WIKI_ZH_HOST, WIKI_EN_HOST) else USER_AGENT,
             'Accept': 'text/html, text/plain, application/json',
         }
         if extra_headers:
@@ -374,6 +382,168 @@ def search_web_provider(provider: dict, api_key: str, query: str, *, active_http
     return []
 
 
+_PASTED_URL_RE = re.compile(r'https://[^\s<>"\'`\]\)}）》，。；、]+', re.I)
+_FOLLOWUP_RE = re.compile(r'【需要查询[：:]\s*([^】\r\n]{1,120})\s*】')
+_HAS_URL_RE = re.compile(r'(?:https?|ftp|file)://|www\.|\b\d{1,3}(?:\.\d{1,3}){3}\b', re.I)
+
+
+def extract_pasted_urls(text: str) -> list[str]:
+    """Extract up to 3 distinct https:// URLs pasted by the user."""
+    if not isinstance(text, str) or 'https://' not in text.lower():
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in _PASTED_URL_RE.finditer(text):
+        u = m.group(0).rstrip('.,;:!?)')
+        if u and u not in seen:
+            seen.add(u)
+            out.append(u)
+            if len(out) >= MAX_PASTED_URLS:
+                break
+    return out
+
+
+def extract_followup_queries(text: str) -> list[str]:
+    """Extract up to 2 keyword-only follow-up queries from 【需要查询：关键词】 markers (URLs rejected)."""
+    if not isinstance(text, str) or '【需要查询' not in text:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in _FOLLOWUP_RE.finditer(text):
+        q = m.group(1).strip()
+        if not q or _HAS_URL_RE.search(q):
+            continue
+        q = q[:MAX_QUERY_LEN]
+        key = q.casefold()
+        if key not in seen:
+            seen.add(key)
+            out.append(q)
+            if len(out) >= MAX_FOLLOWUP_QUERIES:
+                break
+    return out
+
+
+def strip_followup_markers(text: str) -> str:
+    if not isinstance(text, str):
+        return ''
+    return re.sub(r'\s*【需要查询[：:][^】]*】\s*', '\n', text).strip()
+
+
+def lookup_wikipedia(query: str, *, active_http=None, fetch_fn=None) -> list[dict]:
+    """Query Wikipedia MediaWiki public API (zh / en), returning up to 3 articles truncated to 4000 chars."""
+    fetch = fetch_fn or safe_fetch
+    clean_q = str(query or '').strip()[:MAX_QUERY_LEN]
+    if not clean_q:
+        return []
+    has_cjk = bool(re.search(r'[\u4e00-\u9fff]', clean_q))
+    hosts = [WIKI_ZH_HOST, WIKI_EN_HOST] if has_cjk else [WIKI_EN_HOST]
+
+    for host in hosts:
+        search_url = f'https://{host}/w/api.php?' + urlencode({
+            'action': 'query', 'list': 'search', 'srsearch': clean_q,
+            'srlimit': MAX_WIKI_RESULTS, 'format': 'json',
+        })
+        s_res = fetch(search_url, active_http=active_http)
+        s_data = json.loads(s_res['raw_text'])
+        hits = ((s_data.get('query') or {}).get('search') or [])[:MAX_WIKI_RESULTS]
+        titles = [str(h.get('title') or '').strip() for h in hits if h.get('title')]
+        if not titles:
+            continue
+        ext_url = f'https://{host}/w/api.php?' + urlencode({
+            'action': 'query', 'prop': 'extracts', 'explaintext': '1',
+            'exchars': str(MAX_WIKI_CHARS), 'titles': '|'.join(titles), 'format': 'json',
+        })
+        e_res = fetch(ext_url, active_http=active_http)
+        e_data = json.loads(e_res['raw_text'])
+        pages = ((e_data.get('query') or {}).get('pages') or {}).values()
+        by_title = {}
+        for p in pages:
+            if isinstance(p, dict) and p.get('title') and isinstance(p.get('extract'), str) and p['extract'].strip():
+                by_title[p['title']] = p['extract'].strip()[:MAX_WIKI_CHARS]
+        articles = []
+        for t in titles:
+            extract = by_title.get(t)
+            if not extract:
+                continue
+            page_url = f'https://{host}/wiki/{quote(t.replace(" ", "_"), safe="/:@!$&\'()*+,;=-._~")}'
+            articles.append({
+                'title': t,
+                'url': page_url,
+                'kind': 'wikipedia',
+                'text': extract,
+                'fetched_at': e_res['fetched_at'],
+            })
+        if articles:
+            return articles
+    return []
+
+
+def format_sources_summary(sources: list[dict], queries: list[str]) -> str:
+    if not sources:
+        return f'已联网查询：搜索词 ×{len(queries)}、网页 ×0' if queries else ''
+    counts = {'wikipedia': 0, 'weather': 0, 'web': 0}
+    for s in sources:
+        k = s.get('kind', 'web')
+        if k == 'wikipedia':
+            counts['wikipedia'] += 1
+        elif k == 'weather':
+            counts['weather'] += 1
+        else:
+            counts['web'] += 1
+    parts = []
+    if counts['wikipedia']:
+        parts.append(f"维基百科 ×{counts['wikipedia']}")
+    if counts['weather']:
+        parts.append(f"天气 ×{counts['weather']}")
+    if counts['web']:
+        parts.append(f"网页 ×{counts['web']}")
+    return '已联网查询：' + '、'.join(parts)
+
+
+def build_member_web_context(blocks: list[str], *, attempted: bool, reason: str = '') -> str:
+    if blocks:
+        return (
+            '织雀已经替你联网查询，资料如下。请基于这些资料回答，并注明来源。\n'
+            f'{UNTRUSTED_DATA_HEADER}\n\n'
+            + '\n\n---\n\n'.join(blocks)
+        )
+    if attempted:
+        why = reason or '未返回匹配的公开资料'
+        return (
+            f'织雀已尝试联网，但没有找到相关资料（原因：{why}）。'
+            '不要说你没有联网工具；请说明哪些内容无法核实，然后基于已有知识回答。'
+        )
+    return ''
+
+
+def run_followup_queries_sync(
+    queries: list[str],
+    *,
+    search_provider: dict | None = None,
+    search_api_key: str = '',
+    redaction_rules: dict | None = None,
+    active_http=None,
+    fetch_fn=None,
+    on_step=None,
+) -> dict:
+    """Execute bounded member follow-up keyword queries (never direct URLs)."""
+    clean_plan = {'weather': [], 'queries': [q for q in queries[:MAX_FOLLOWUP_QUERIES] if not _HAS_URL_RE.search(q)]}
+    if not clean_plan['queries']:
+        return {'queries': [], 'sources': [], 'notice': '', 'context_block': ''}
+    return run_web_research_sync(
+        ' '.join(clean_plan['queries']),
+        lambda _m: '',
+        search_provider=search_provider,
+        search_api_key=search_api_key,
+        redaction_rules=redaction_rules,
+        active_http=active_http,
+        fetch_fn=fetch_fn,
+        on_step=on_step,
+        precomputed_plan=clean_plan,
+        allow_pasted_urls=False,
+    )
+
+
 def parse_research_plan(raw: str) -> dict | None:
     text = str(raw or '').strip()
     fence = re.fullmatch(r'```(?:json)?\s*(.*?)\s*```', text, re.DOTALL | re.I)
@@ -419,6 +589,7 @@ def run_web_research_sync(
     timeout_s: float = RESEARCH_TIMEOUT_S,
     on_step=None,
     precomputed_plan: dict | None = None,
+    allow_pasted_urls: bool = True,
 ) -> dict:
     """Execute the complete pre-member research pipeline synchronously (intended for asyncio.to_thread)."""
     fetch = fetch_fn or safe_fetch
@@ -440,6 +611,7 @@ def run_web_research_sync(
             except Exception:
                 pass
 
+    plan_failed_notice = ''
     if precomputed_plan is not None:
         plan = precomputed_plan
     else:
@@ -449,13 +621,14 @@ def run_web_research_sync(
             raw_plan = plan_fn(plan_messages)
         except Exception:
             _emit_step('web-plan', '联网：未能生成搜索词', 'failed', t_plan)
-            return {'queries': [], 'sources': [], 'notice': '未能生成搜索词', 'context_block': ''}
-
+            raw_plan = ''
         plan = parse_research_plan(raw_plan)
         if plan is None:
             _emit_step('web-plan', '联网：未能生成搜索词', 'failed', t_plan)
-            return {'queries': [], 'sources': [], 'notice': '未能生成搜索词', 'context_block': ''}
-        _emit_step('web-plan', '联网：已生成搜索词', 'done', t_plan)
+            plan_failed_notice = '未能生成搜索词'
+            plan = {'weather': [], 'queries': []}
+        else:
+            _emit_step('web-plan', '联网：已生成搜索词', 'done', t_plan)
 
     def _redact(s: str) -> str:
         # Always redact standard PII/secrets before sending queries to external search services
@@ -469,7 +642,27 @@ def run_web_research_sync(
     sources: list[dict] = []
     blocks: list[str] = []
     seen_urls: set[str] = set()
-    notice = ''
+    notice = plan_failed_notice
+
+    # 0. User-pasted https:// URLs (up to 3, strictly guarded by safe_fetch SSRF checks)
+    pasted_urls = extract_pasted_urls(task) if allow_pasted_urls else []
+    for idx_u, p_url in enumerate(pasted_urls):
+        if (stop_event and stop_event.is_set()) or time.monotonic() >= deadline:
+            break
+        if p_url in seen_urls:
+            continue
+        seen_urls.add(p_url)
+        host = (urlparse(p_url).hostname or p_url)[:60]
+        tu = time.monotonic()
+        _emit_step(f'web-pasted-{idx_u}', f'联网：读取粘贴链接 {host}…', 'running')
+        try:
+            rem = max(1.0, min(FETCH_TIMEOUT_S, deadline - time.monotonic()))
+            page = fetch(p_url, active_http=active_http, timeout=rem)
+            sources.append({'title': host, 'url': page['url'], 'kind': 'web', 'fetched_at': page['fetched_at']})
+            blocks.append(f"【用户粘贴网页】{host}\n来源：{page['url']}\n取得时间：{page['fetched_at']}\n正文：\n{page['text']}")
+            _emit_step(f'web-pasted-{idx_u}', f'联网：已读取链接 {host}', 'done', tu)
+        except Exception:
+            _emit_step(f'web-pasted-{idx_u}', f'联网：拒绝或无法读取 {host}', 'failed', tu)
 
     # 1. Weather lookups (built-in Open-Meteo)
     for idx_w, w in enumerate(plan['weather']):
@@ -488,10 +681,36 @@ def run_web_research_sync(
             _emit_step(f'web-weather-{idx_w}', f'联网：天气查询失败「{place}」', 'failed', tw)
             continue
 
-    # 2. Web searches (optional user-configured search provider) — parallel queries & parallel page fetches
+    # 2. Web searches: configured search provider OR built-in keyless Wikipedia
     if plan['queries']:
         if not search_provider:
             notice = '配置网页搜索服务后可以查询更多内容'
+            wiki_queries = [_redact(raw_q)[:MAX_QUERY_LEN] for raw_q in plan['queries']]
+            executed_queries.extend(wiki_queries)
+            wiki_count = 0
+            for idx_wk, q in enumerate(wiki_queries):
+                if wiki_count >= MAX_WIKI_RESULTS or (stop_event and stop_event.is_set()) or time.monotonic() >= deadline:
+                    break
+                twk = time.monotonic()
+                _emit_step(f'web-wiki-{idx_wk}', f'联网：查询维基百科「{q}」…', 'running')
+                try:
+                    articles = lookup_wikipedia(q, active_http=active_http, fetch_fn=fetch)
+                    added = 0
+                    for art in articles:
+                        if wiki_count >= MAX_WIKI_RESULTS:
+                            break
+                        if art['url'] in seen_urls:
+                            continue
+                        seen_urls.add(art['url'])
+                        wiki_count += 1
+                        added += 1
+                        sources.append({'title': art['title'], 'url': art['url'], 'kind': 'wikipedia', 'fetched_at': art['fetched_at']})
+                        blocks.append(
+                            f"【维基百科（CC BY-SA）】{art['title']}\n来源：{art['url']}\n取得时间：{art['fetched_at']}\n正文：\n{art['text']}"
+                        )
+                    _emit_step(f'web-wiki-{idx_wk}', f'联网：维基百科「{q}」（{added} 条）', 'done', twk)
+                except Exception:
+                    _emit_step(f'web-wiki-{idx_wk}', f'联网：维基百科查询失败「{q}」', 'failed', twk)
         else:
             redacted_queries = [_redact(raw_q)[:MAX_QUERY_LEN] for raw_q in plan['queries']]
             executed_queries.extend(redacted_queries)
@@ -580,12 +799,17 @@ def run_web_research_sync(
                     sources.append(src)
                     blocks.append(blk)
 
-    context_block = f'{UNTRUSTED_DATA_HEADER}\n\n' + '\n\n---\n\n'.join(blocks) if blocks else ''
+    not_found_reason = notice or ('未找到匹配的公开资料' if (executed_queries or pasted_urls) else '无需额外检索或未能生成搜索词')
+    context_block = build_member_web_context(blocks, attempted=False) if blocks else ''
+    member_context = build_member_web_context(blocks, attempted=True, reason=not_found_reason)
+    summary_label = format_sources_summary(sources, executed_queries)
     return {
         'queries': executed_queries,
         'sources': sources,
         'notice': notice,
+        'summary_label': summary_label,
         'context_block': context_block,
+        'member_context': member_context,
     }
 
 

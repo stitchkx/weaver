@@ -505,6 +505,7 @@ def snapshot(room: Room) -> dict:
                        'cap': budget.seat_limit[seat.id], 'muted': seat.id in room.muted} for seat in room.seats],
             'messages': messages,
             **({'steps': list(getattr(room, '_steps', ()))} if getattr(room, '_steps', None) else {}),
+            **({'web_research': dict(getattr(room, '_web_meta', None))} if getattr(room, '_web_meta', None) else {}),
             'archived': False, 'user_archived': False}
 
 
@@ -800,8 +801,51 @@ class Service:
 
             def _run_reply():
                 if isinstance(seat, (LocalSeat, DirectSeat)):
-                    return seat.reply(turn.context.messages, limit, on_delta=_on_delta)
-                return seat.reply(turn.context.messages, limit)
+                    first_reply = seat.reply(turn.context.messages, limit, on_delta=_on_delta)
+                else:
+                    first_reply = seat.reply(turn.context.messages, limit)
+                if first_reply is None or not isinstance(first_reply.text, str):
+                    return first_reply
+                followup_qs = web_research.extract_followup_queries(first_reply.text)
+                done_set = getattr(room, '_web_followup_done', None)
+                if (followup_qs and getattr(room, '_web_enabled', False)
+                        and isinstance(done_set, set) and seat.id not in done_set):
+                    done_set.add(seat.id)
+                    # Check remaining room budget before follow-up re-answer
+                    if room.budget.spent + first_reply.tokens_in + first_reply.tokens_out + limit <= room.budget.limit:
+                        prov, api_key = self.web_search.resolve_default()
+                        prefs = Preferences(self.store.path.parent).read()
+                        red_rules = prefs.get('redaction') if isinstance(prefs.get('redaction'), dict) else None
+                        fq_res = web_research.run_followup_queries_sync(
+                            followup_qs,
+                            search_provider=prov,
+                            search_api_key=api_key,
+                            redaction_rules=red_rules,
+                            active_http=self.active_http,
+                            on_step=lambda ev: self.loop.call_soon_threadsafe(self.emit_live, rid, {'step': ev}),
+                        )
+                        extra_ctx = fq_res.get('member_context') or fq_res.get('context_block') or ''
+                        if extra_ctx:
+                            msgs2 = list(turn.context.messages)
+                            msgs2[0] = dict(msgs2[0], content=msgs2[0]['content'] + '\n\n' + extra_ctx)
+                            msgs2.append({'role': 'user', 'content': '请结合以上补充查到的资料重新完整回答，不要再输出【需要查询】标记。'})
+                            second_reply = (seat.reply(msgs2, limit, on_delta=_on_delta)
+                                            if isinstance(seat, (LocalSeat, DirectSeat)) else seat.reply(msgs2, limit))
+                            if second_reply is not None:
+                                cleaned = web_research.strip_followup_markers(second_reply.text)
+                                return Reply(
+                                    cleaned,
+                                    first_reply.tokens_in + second_reply.tokens_in,
+                                    first_reply.tokens_out + second_reply.tokens_out,
+                                    first_reply.estimated or second_reply.estimated,
+                                    second_reply.model or first_reply.model,
+                                    thinking=getattr(second_reply, 'thinking', ''),
+                                )
+                cleaned_first = web_research.strip_followup_markers(first_reply.text)
+                if cleaned_first != first_reply.text:
+                    return Reply(cleaned_first, first_reply.tokens_in, first_reply.tokens_out,
+                                 first_reply.estimated, first_reply.model, thinking=getattr(first_reply, 'thinking', ''))
+                return first_reply
 
             future = self.gateway_workers.submit(_run_reply)
             future.add_done_callback(
@@ -951,7 +995,8 @@ class Service:
 
     def post(self, room_id: str, user: str, text: str, client_id: str | None = None,
              web_context: str = '', web_hint: str = '',
-             web_charge: tuple[str, int, int, bool] | None = None) -> dict:
+             web_charge: tuple[str, int, int, bool] | None = None,
+             web_meta: dict | None = None, web_enabled: bool = False) -> dict:
         if room_id in self.intent_busy:
             raise Problem(409, '正在识别草稿，请稍后发送。')
         room = self.rooms.get(room_id)
@@ -973,6 +1018,9 @@ class Service:
             room.post(user, text)
             if isinstance(room, ChatRoom):
                 room._steps = []
+                room._web_enabled = bool(web_enabled)
+                room._web_followup_done = set()
+                room._web_meta = web_meta
                 if web_context:
                     room._web_context = web_context
                 if web_hint:
@@ -1370,6 +1418,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
         web_context = ''
         web_hint = ''
         web_charge = None
+        web_meta = None
         if want_web:
             prep = await service.command(service.prepare_web_research, rid, text, client_id)
             if prep['action'] == 'duplicate':
@@ -1403,16 +1452,25 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
                 if recorded_charge:
                     web_charge = recorded_charge[0]
                 if research_res:
-                    web_context = research_res.get('context_block') or ''
+                    web_context = research_res.get('member_context') or research_res.get('context_block') or ''
                     q_cnt = len(research_res.get('queries') or [])
-                    s_cnt = len(research_res.get('sources') or [])
-                    if q_cnt:
-                        web_hint = f"已联网查询：搜索词 ×{q_cnt}、网页 ×{s_cnt}"
+                    s_list = list(research_res.get('sources') or [])
+                    summary_lbl = research_res.get('summary_label') or ''
+                    web_meta = {
+                        'queries': list(research_res.get('queries') or []),
+                        'sources': s_list,
+                        'notice': research_res.get('notice') or '',
+                        'summary_label': summary_lbl,
+                    }
+                    if summary_lbl:
+                        web_hint = summary_lbl
+                    elif q_cnt:
+                        web_hint = f"已联网查询：搜索词 ×{q_cnt}、网页 ×{len(s_list)}"
                     elif research_res.get('notice'):
                         web_hint = research_res['notice']
         state = await service.command(
             service.post, rid, request[SESSION_USER], text, client_id,
-            web_context, web_hint, web_charge,
+            web_context, web_hint, web_charge, web_meta, want_web,
         )
         return web.json_response(present(state))
 

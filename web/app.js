@@ -462,12 +462,24 @@ $('work-skip-dirs')?.addEventListener('change', () => {
 const chatWebEnabled = new Map();
 function chatWebKey() { return selected || 'new'; }
 function isChatWebOn() { return chatWebEnabled.get(chatWebKey()) === true; }
+window.weaverHasWebSearchProvider = false;
+function openWebSearchSettings() {
+  if (typeof openSettings === 'function') openSettings('web');
+  else {
+    $('settings')?.click();
+    document.querySelector('[data-category="web"]')?.click();
+  }
+}
+$('chat-web-config-btn')?.addEventListener('click', openWebSearchSettings);
+$('work-web-config-btn')?.addEventListener('click', openWebSearchSettings);
 function syncChatWebToggle() {
   const btn = $('chat-web-search');
   const hint = $('chat-web-hint');
+  const card = $('chat-web-card');
   const on = isChatWebOn();
   if (btn) btn.setAttribute('aria-pressed', String(on));
   if (hint) hint.hidden = !on;
+  if (card) card.hidden = !(on && !window.weaverHasWebSearchProvider);
 }
 $('chat-web-search')?.addEventListener('click', () => {
   chatWebEnabled.set(chatWebKey(), !isChatWebOn());
@@ -478,6 +490,8 @@ async function loadWebSearchSettings() {
   if (!listEl) return;
   try {
     const data = await json('/api/web-search');
+    window.weaverHasWebSearchProvider = Boolean(data.providers?.length);
+    syncChatWebToggle();
     listEl.replaceChildren(...(data.providers || []).map(p => {
       const row = element('div', undefined, 'web-search-row');
       const left = element('div');
@@ -1346,12 +1360,35 @@ function render() {
   else resetChatStream();
   if (room?.steps?.length) chatStepsCtrl?.render(room.steps, {active: Boolean(thinking)});
   else if (!thinking) chatStepsCtrl?.clear();
+  renderChatWebResearch(room?.web_research || null);
   if (follow) scroll.scrollTop = scroll.scrollHeight;
   historyList();
+}
+function renderChatWebResearch(wr) {
+  const box = $('chat-web-research');
+  if (!box) return;
+  if (!wr || (!wr.queries?.length && !wr.sources?.length && !wr.notice)) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const label = wr.summary_label || (wr.sources?.length ? `已联网：网页 ×${wr.sources.length}` : wr.notice);
+  const list = element('ul');
+  for (const s of wr.sources || []) {
+    const li = element('li');
+    const a = document.createElement('a');
+    a.textContent = s.title || s.url;
+    a.href = s.url; a.target = '_blank'; a.rel = 'noopener noreferrer';
+    li.append(a);
+    list.append(li);
+  }
+  box.replaceChildren(element('summary', label), list);
+  box.hidden = false;
 }
 function select(id) {
   resetChatStream();
   chatStepsCtrl?.clear();
+  renderChatWebResearch(null);
   if (ready) void flushChatDraft();
   pendingAction = null; tools.open = false; showEmoji(false);
   $('conversation-search').close(); $('edit-message').close();

@@ -324,6 +324,8 @@
     const on = isWorkWebOn();
     if (btn) btn.setAttribute('aria-pressed', String(on));
     if (hint) hint.hidden = !on;
+    const card = $('work-web-card');
+    if (card) card.hidden = !(on && !window.weaverHasWebSearchProvider);
   }
   $('work-web-search')?.addEventListener('click', () => {
     workWebEnabled.set(workWebKey(), !isWorkWebOn());
@@ -340,8 +342,9 @@
     }
     const qCnt = (wr.queries || []).length;
     const sCnt = (wr.sources || []).length;
+    const summaryPrefix = wr.summary_label ? `${wr.summary_label} · ` : '';
     const label = qCnt || sCnt
-      ? `已联网查询：搜索词 ×${qCnt}、网页 ×${sCnt}${wr.notice ? `（${wr.notice}）` : ''}`
+      ? `${summaryPrefix}已联网查询：搜索词 ×${qCnt}、网页 ×${sCnt}${wr.notice ? `（${wr.notice}）` : ''}`
       : wr.notice;
     const list = element('ul');
     for (const q of wr.queries || []) list.append(element('li', `搜索词：${q}`));

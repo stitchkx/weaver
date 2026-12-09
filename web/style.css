@@ -442,3 +442,8 @@ html[data-ui-animations="false"] .stream-cursor { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   .step-icon.is-running, .stream-cursor { animation: none; }
 }
+
+/* Round 4 Req 7: web search no-provider card */
+.web-notice-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 8px; padding: 8px 12px; font-size: 12px; color: var(--ink); background: color-mix(in srgb, var(--quiet) 80%, var(--surface)); border: 1px solid var(--line); border-radius: 10px; }
+.web-config-btn { flex: none; padding: 4px 10px; font-size: 12px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--accent); cursor: pointer; }
+.web-config-btn:hover { background: var(--quiet); }

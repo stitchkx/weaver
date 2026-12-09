@@ -19,6 +19,18 @@ from server.work_files import WorkspaceFiles
 
 async def main():
     def fake_fetch(url, **_kw):
+        if 'zh.wikipedia.org/w/api.php' in url and 'list=search' in url:
+            return {
+                'url': url, 'status': 200, 'content_type': 'application/json',
+                'raw_text': json.dumps({'query': {'search': [{'title': '张衡'}]}}),
+                'text': '', 'truncated': False, 'fetched_at': '2026-12-09T00:00:00+00:00',
+            }
+        if 'zh.wikipedia.org/w/api.php' in url and 'prop=extracts' in url:
+            return {
+                'url': url, 'status': 200, 'content_type': 'application/json',
+                'raw_text': json.dumps({'query': {'pages': {'1': {'title': '张衡', 'extract': '张衡（78年—139年），东汉天文学家，发明浑天仪与候风地动仪。'}}}}),
+                'text': '', 'truncated': False, 'fetched_at': '2026-12-09T00:00:00+00:00',
+            }
         if 'geocoding-api.open-meteo.com' in url:
             return {
                 'url': url, 'status': 200, 'content_type': 'application/json',
@@ -51,6 +63,11 @@ async def main():
         sys_msg = body['messages'][0]['content']
         user_msg = body['messages'][-1]['content']
         if 'web and weather lookup queries' in sys_msg:
+            if '张衡' in user_msg:
+                return web.json_response({
+                    'choices': [{'message': {'content': json.dumps({'weather': [], 'queries': ['张衡']})}}],
+                    'usage': {'prompt_tokens': 10, 'completion_tokens': 10},
+                })
             return web.json_response({
                 'choices': [{'message': {'content': json.dumps({
                     'weather': [{'place': '北京', 'start': '2026-12-05', 'end': '2026-12-08'}],
@@ -74,6 +91,11 @@ async def main():
                 'usage': {'prompt_tokens': 25, 'completion_tokens': 20},
             })
         chat_member_prompts.append(sys_msg)
+        if '张衡' in sys_msg:
+            return web.json_response({
+                'choices': [{'message': {'content': '据维基百科资料，张衡（78年—139年）是东汉天文学家。'}}],
+                'usage': {'prompt_tokens': 20, 'completion_tokens': 12},
+            })
         return web.json_response({
             'choices': [{'message': {'content': '对话成员已收到北京天气 6.2°C 资料。'}}],
             'usage': {'prompt_tokens': 20, 'completion_tokens': 12},
@@ -151,20 +173,23 @@ async def main():
                 await expect(page.locator('#work-web-research')).to_contain_text('已联网查询：搜索词 ×1、网页 ×1')
                 await expect(page.locator('#work-agents')).to_contain_text('6.2°C', timeout=10000)
 
-                # Switch to chat mode and verify chat web research gives the VERY FIRST member the weather data
+                # Switch to chat mode: verify no-provider card appears, then ask historical figure (Wikipedia)
                 await page.locator('#mode-chat').click()
                 chat_web_btn = page.locator('#chat-web-search')
                 await expect(chat_web_btn).to_be_visible()
                 await chat_web_btn.click()
                 await expect(chat_web_btn).to_have_attribute('aria-pressed', 'true')
-                await page.locator('#message').fill('帮我看看北京 12 月 5-8 日天气')
+                await expect(page.locator('#chat-web-card')).to_be_visible()
+                await expect(page.locator('#chat-web-card')).to_contain_text('天气、维基百科、你贴的链接')
+                await page.locator('#message').fill('介绍一下张衡')
                 await expect(page.locator('#send')).to_be_enabled(timeout=5000)
                 await page.locator('#send').click()
-                await expect(page.locator('#timeline')).to_contain_text('对话成员已收到北京天气 6.2°C 资料', timeout=10000)
-                await expect(page.locator('#timeline')).to_contain_text('已联网查询')
+                await expect(page.locator('#timeline')).to_contain_text('张衡（78年—139年）', timeout=10000)
+                await expect(page.locator('#chat-web-research')).to_be_visible()
+                await expect(page.locator('#chat-web-research')).to_contain_text('已联网查询：维基百科 ×1')
                 assert len(chat_member_prompts) >= 1, 'expected at least 1 chat member call'
-                assert '北京 天气' in chat_member_prompts[0] and '6.2' in chat_member_prompts[0], (
-                    f'first chat member missing web research data: {chat_member_prompts[0][:300]}'
+                assert '张衡' in chat_member_prompts[0] and '织雀已经替你联网查询' in chat_member_prompts[0], (
+                    f'first chat member missing wiki research data: {chat_member_prompts[0][:300]}'
                 )
 
                 await browser.close()

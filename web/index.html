@@ -43,6 +43,7 @@
         <div class="work-compose-area work-column">
           <div class="work-feedback"><p id="work-message" role="status"></p><button id="work-refresh" type="button" hidden>重新载入工作区</button></div>
           <div class="work-project-bar"><span class="work-location">本机项目</span><button id="work-folder" type="button" popovertarget="work-project-menu">选择目录…</button></div>
+          <div id="work-web-card" class="web-notice-card" hidden><span>现在可以查：天气、维基百科、你贴的链接。查询任意网页需要配置搜索服务。</span><button type="button" id="work-web-config-btn" class="web-config-btn">去配置</button></div>
           <form id="work-form"><label class="work-sr" for="work-task">工作消息</label><textarea id="work-task" rows="1" placeholder="描述任务，或继续追问…" aria-describedby="work-context-hint" required></textarea>
             <div class="work-toolbar"><button type="button" id="work-attach" popovertarget="work-files-panel">＋ 参考文件</button><button type="button" id="work-approval" popovertarget="work-approval-panel">确认写入</button><button type="button" id="work-web-search" class="web-toggle-btn" aria-pressed="false" title="联网查资料">🌐 联网</button><span class="work-toolbar-spacer"></span><button type="button" id="work-members" popovertarget="work-members-panel">选择模型</button><button type="button" id="work-stop" aria-label="停止当前任务" title="停止当前任务" hidden>■</button><button id="work-run" type="submit" aria-label="发送工作消息" aria-keyshortcuts="Enter" title="发送工作消息" disabled>↑</button></div>
             <p id="work-web-hint" class="hint web-search-hint" hidden>本次会把搜索词发送给你设置的搜索服务</p>
@@ -77,9 +78,10 @@
     </section>
     <div class="scroll" id="scroll">
       <section id="welcome"><div class="table-mark" aria-hidden="true"><i></i><i></i><i></i></div><h2>今天想聊什么？</h2><p>抛出一个话题，和圆桌成员一起讨论。</p><button id="members" title="编辑聊天成员"></button><p id="route-hint" hidden>请选择至少一个可用模型。<button id="configure-routes" type="button">配置模型</button></p></section>
-      <div class="column"><ol id="timeline" aria-label="对话消息" aria-live="polite" aria-relevant="additions"></ol><div id="chat-step-timeline" class="step-timeline-host" hidden></div><div id="chat-stream-live" class="message ai streaming" hidden><div class="copy"><div class="meta"><span class="author" id="chat-stream-author"></span></div><details id="chat-stream-thinking" class="thinking-block" hidden><summary>思考</summary><div id="chat-stream-thinking-body" class="thinking-body"></div></details><div class="bubble"><span id="chat-stream-text" class="stream-body"></span><span class="stream-cursor" aria-hidden="true"></span></div></div></div><div id="reply-wait" class="waiting" role="status" hidden><span id="thinker"></span><i></i><i></i><i></i></div></div>
+      <div class="column"><ol id="timeline" aria-label="对话消息" aria-live="polite" aria-relevant="additions"></ol><details id="chat-web-research" class="work-web-research" hidden></details><div id="chat-step-timeline" class="step-timeline-host" hidden></div><div id="chat-stream-live" class="message ai streaming" hidden><div class="copy"><div class="meta"><span class="author" id="chat-stream-author"></span></div><details id="chat-stream-thinking" class="thinking-block" hidden><summary>思考</summary><div id="chat-stream-thinking-body" class="thinking-body"></div></details><div class="bubble"><span id="chat-stream-text" class="stream-body"></span><span class="stream-cursor" aria-hidden="true"></span></div></div></div><div id="reply-wait" class="waiting" role="status" hidden><span id="thinker"></span><i></i><i></i><i></i></div></div>
     </div>
     <footer class="column"><button id="retry-reply" type="button" hidden>重试失败的回复</button><p id="notice" role="status" hidden></p><p id="archived-state" hidden>已归档 · 可查看和导出此对话</p>
+      <div id="chat-web-card" class="web-notice-card" hidden><span>现在可以查：天气、维基百科、你贴的链接。查询任意网页需要配置搜索服务。</span><button type="button" id="chat-web-config-btn" class="web-config-btn">去配置</button></div>
       <form id="composer"><div id="mention-list" role="listbox" aria-label="提及成员" hidden></div><span id="mention-status" role="status"></span><textarea id="message" aria-autocomplete="list" aria-controls="mention-list" aria-haspopup="listbox" aria-label="消息" placeholder="输入主题或消息…" rows="2" required></textarea><div id="emoji-palette" role="group" aria-label="常用表情" hidden></div><div class="actions"><details id="group-tools" hidden><summary>群聊工具</summary><div id="tools-popup"><div class="tool-row" id="mention-members" aria-label="提及成员"></div><div class="tool-row"><button type="button" id="intent-open">智能识别发言安排</button></div><div id="discussion-commands"></div></div></details><button id="emoji-toggle" type="button" aria-controls="emoji-palette" aria-expanded="false" aria-label="常用表情">☺</button><button id="chat-web-search" type="button" class="web-toggle-btn" aria-pressed="false" title="联网查资料">🌐 联网</button><span class="hint" id="shortcut-hint">Enter 发送 · Shift + Enter 换行</span><button id="send" type="submit" aria-label="发送" title="发送" disabled>↑</button></div><p id="chat-web-hint" class="hint web-search-hint" hidden>本次会把搜索词发送给你设置的搜索服务</p></form>
     </footer>
   </main>
@@ -280,7 +282,8 @@
     <section id="settings-web" data-page hidden>
       <h3>联网搜索服务</h3>
       <p class="hint">织雀不会让模型直接调用工具或访问任意网址；仅在打开「🌐 联网」开关时，由织雀预先查询资料并作为数据提供给成员。</p>
-      <div class="web-builtin-card"><strong>天气查询（内置 · Open-Meteo）</strong><small class="hint">无需密钥，自动支持地名查询、近 92 天及未来预报与历史天气。</small></div>
+      <div class="web-builtin-card"><strong>天气与维基百科（内置 · 免密钥）</strong><small class="hint">自动支持 Open-Meteo 天气查询、中英文维基百科（CC BY-SA）以及消息中粘贴的公网 HTTPS 链接。</small></div>
+      <p class="hint">查询任意网页可配置 <a href="https://tavily.com" target="_blank" rel="noopener noreferrer">Tavily</a> 或 <a href="https://brave.com/search/api/" target="_blank" rel="noopener noreferrer">Brave Search</a>（两者均提供免费额度），或自建 SearXNG。</p>
       <div id="web-search-list"></div>
       <form id="web-search-form" autocomplete="off">
         <h4>添加网页搜索服务</h4>

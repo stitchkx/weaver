@@ -492,9 +492,11 @@ class WorkMode:
                         'queries': list(research_res.get('queries') or []),
                         'sources': list(research_res.get('sources') or []),
                         'notice': research_res.get('notice') or '',
+                        'summary_label': research_res.get('summary_label') or '',
                     }
-                    if research_res.get('context_block'):
-                        context['web_research'] = research_res['context_block']
+                    member_web_ctx = research_res.get('member_context') or research_res.get('context_block') or ''
+                    if member_web_ctx:
+                        context['web_research'] = member_web_ctx
                 if permission == READ_ONLY:
                     context['permission'] = permission
                 turns = list(self.job.get('turns', [])) if self.job else []
