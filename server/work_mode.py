@@ -18,6 +18,7 @@ from pathlib import Path
 from aiohttp import web
 from agent_roundtable.seats import SeatError, UpstreamError
 from agent_roundtable.sse import extract_partial_json_summary
+from agent_roundtable.context import inject_web_context
 from agent_roundtable.tokens import estimate_messages
 from . import work_files, work_picker, work_discussion, work_results, work_weather, web_research
 from .work_files import OFFICE, WorkspaceFiles, _parts
@@ -583,9 +584,10 @@ class WorkMode:
                         'notice': research_res.get('notice') or '',
                         'summary_label': research_res.get('summary_label') or '',
                     }
-                    member_web_ctx = research_res.get('member_context') or research_res.get('context_block') or ''
-                    if member_web_ctx:
-                        context['web_research'] = member_web_ctx
+                    if research_res.get('system_notice'):
+                        context['web_research_notice'] = research_res['system_notice']
+                    if research_res.get('web_data'):
+                        context['web_research_data'] = research_res['web_data']
                 if permission == READ_ONLY:
                     context['permission'] = permission
                 turns = list(self.job.get('turns', [])) if self.job else []
@@ -599,9 +601,9 @@ class WorkMode:
                 try:
                     messages = self.messages(context)
                 except self.problem as exc:
-                    if exc.status == 413 and 'web_research' in context:
-                        # Trim web_research to fit context limit instead of failing
-                        context['web_research'] = context['web_research'][:4000]
+                    if exc.status == 413 and 'web_research_data' in context:
+                        # Trim web_research_data to fit context limit instead of failing
+                        context['web_research_data'] = context['web_research_data'][:4000]
                         messages = self.messages(context)
                         context_truncated_web = True
                     else:
@@ -615,8 +617,8 @@ class WorkMode:
                         try:
                             messages = self.messages(context)
                         except self.problem as exc:
-                            if exc.status == 413 and 'web_research' in context:
-                                context['web_research'] = context['web_research'][:4000]
+                            if exc.status == 413 and 'web_research_data' in context:
+                                context['web_research_data'] = context['web_research_data'][:4000]
                                 messages = self.messages(context)
                                 context_truncated_web = True
                             else:
@@ -643,7 +645,7 @@ class WorkMode:
                                 pinned_messages=list(self.job.get('pinned_messages', [])) if self.job else [],
                                 context_truncated=context_truncated)
                 # Keep fetched web page bodies in memory only (never persist to discussion_context on disk)
-                disk_context = {k: v for k, v in context.items() if k != 'web_research'}
+                disk_context = {k: v for k, v in context.items() if k not in ('web_research', 'web_research_data', 'web_research_notice')}
                 self.job['discussion_context'] = dict(base=base, context=disk_context)
                 self.base, self.context = base, context
                 self.receipts[cid] = signature, jid
@@ -883,8 +885,13 @@ class WorkMode:
 
     def messages(self, payload):
         guidance = READ_ONLY_PROMPT if payload.get('permission') == READ_ONLY else PROPOSAL_PROMPT
+        web_notice = payload.get('web_research_notice') or ''
+        web_data = payload.get('web_research_data') or ''
+        clean_payload = {k: v for k, v in payload.items() if k not in ('web_research', 'web_research_notice', 'web_research_data')}
         messages = [dict(role='system', content=guidance + PROMPT),
-                    dict(role='user', content=json.dumps(payload, ensure_ascii=False))]
+                    dict(role='user', content=json.dumps(clean_payload, ensure_ascii=False))]
+        if web_notice or web_data:
+            messages = inject_web_context(messages, system_notice=web_notice, web_data=web_data)
         if estimate_messages(messages) > self.max_input():
             raise self.problem(413, '任务上下文过长，请减少文件或缩短任务。')
         return messages

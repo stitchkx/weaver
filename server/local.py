@@ -852,11 +852,13 @@ class Service:
                             cleaned_stop = web_research.strip_followup_markers(first_reply.text)
                             return Reply(cleaned_stop, first_reply.tokens_in, first_reply.tokens_out,
                                          first_reply.estimated, first_reply.model, thinking=getattr(first_reply, 'thinking', ''))
-                        extra_ctx = fq_res.get('member_context') or fq_res.get('context_block') or ''
-                        if extra_ctx:
+                        fq_notice = fq_res.get('system_notice') or ''
+                        fq_data = fq_res.get('web_data') or ''
+                        if fq_notice or fq_data:
+                            from agent_roundtable.context import inject_web_context
                             msgs2 = list(turn.context.messages)
-                            msgs2[0] = dict(msgs2[0], content=msgs2[0]['content'] + '\n\n' + extra_ctx)
                             msgs2.append({'role': 'user', 'content': '请结合以上补充查到的资料重新完整回答，不要再输出【需要查询】标记。'})
+                            msgs2 = inject_web_context(msgs2, system_notice=fq_notice, web_data=fq_data)
                             cb2, flush2 = _make_delta_handler()
                             second_reply = (seat.reply(msgs2, limit, on_delta=cb2)
                                             if isinstance(seat, (LocalSeat, DirectSeat)) else seat.reply(msgs2, limit))
@@ -1026,7 +1028,8 @@ class Service:
     def post(self, room_id: str, user: str, text: str, client_id: str | None = None,
              web_context: str = '', web_hint: str = '',
              web_charge: tuple[str, int, int, bool] | None = None,
-             web_meta: dict | None = None, web_enabled: bool = False) -> dict:
+             web_meta: dict | None = None, web_enabled: bool = False,
+             web_system_notice: str = '') -> dict:
         if room_id in self.intent_busy:
             raise Problem(409, '正在识别草稿，请稍后发送。')
         room = self.rooms.get(room_id)
@@ -1053,6 +1056,8 @@ class Service:
                 room._web_meta = web_meta
                 if web_context:
                     room._web_context = web_context
+                if web_system_notice:
+                    room._web_system_notice = web_system_notice
                 if web_hint:
                     room._emit('hint', text=web_hint)
             if client_id is not None:
@@ -1446,6 +1451,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
             raise Problem(400, 'web_search 必须为布尔值。')
         text = validated_text(data['text'], '发言', 8000)
         web_context = ''
+        web_system_notice = ''
         web_hint = ''
         web_charge = None
         web_meta = None
@@ -1482,7 +1488,8 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
                 if recorded_charge:
                     web_charge = recorded_charge[0]
                 if research_res:
-                    web_context = research_res.get('member_context') or research_res.get('context_block') or ''
+                    web_context = research_res.get('web_data') or ''
+                    web_system_notice = research_res.get('system_notice') or ''
                     q_cnt = len(research_res.get('queries') or [])
                     s_list = list(research_res.get('sources') or [])
                     summary_lbl = research_res.get('summary_label') or ''
@@ -1500,7 +1507,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
                         web_hint = research_res['notice']
         state = await service.command(
             service.post, rid, request[SESSION_USER], text, client_id,
-            web_context, web_hint, web_charge, web_meta, want_web,
+            web_context, web_hint, web_charge, web_meta, want_web, web_system_notice,
         )
         return web.json_response(present(state))
 

@@ -80,9 +80,12 @@ async def main():
                 'choices': [{'message': {'content': json.dumps({'paths': []})}}],
                 'usage': {'prompt_tokens': 10, 'completion_tokens': 5},
             })
+        all_user_msgs = [m.get('content', '') for m in body.get('messages', []) if m.get('role') == 'user']
+        all_user_text = '\n'.join(all_user_msgs)
         # Work mode JSON reply vs Chat mode plain reply
         if 'Return one JSON object' in sys_msg or '"task":' in user_msg:
-            assert '2026-12-05' in user_msg and '6.2' in user_msg, f'weather data missing in prompt: {user_msg[:400]}'
+            assert '2026-12-05' not in sys_msg and '6.2' not in sys_msg, f'weather body leaked into work system prompt: {sys_msg[:300]}'
+            assert '【联网资料·开始】' in all_user_text and '2026-12-05' in all_user_text and '6.2' in all_user_text, f'weather data missing in bounded user msg: {all_user_text[:400]}'
             return web.json_response({
                 'choices': [{'message': {'content': json.dumps({
                     'summary': '已根据北京 12 月 5–8 日天气（最高 6.2°C）生成 Excel 表格。',
@@ -90,8 +93,8 @@ async def main():
                 })}}],
                 'usage': {'prompt_tokens': 25, 'completion_tokens': 20},
             })
-        chat_member_prompts.append(sys_msg)
-        if '张衡' in sys_msg:
+        chat_member_prompts.append((sys_msg, all_user_text))
+        if '张衡' in all_user_text:
             return web.json_response({
                 'choices': [{'message': {'content': '据维基百科资料，张衡（78年—139年）是东汉天文学家。'}}],
                 'usage': {'prompt_tokens': 20, 'completion_tokens': 12},
@@ -188,8 +191,12 @@ async def main():
                 await expect(page.locator('#chat-web-research')).to_be_visible()
                 await expect(page.locator('#chat-web-research')).to_contain_text('已联网查询：维基百科 ×1')
                 assert len(chat_member_prompts) >= 1, 'expected at least 1 chat member call'
-                assert '张衡' in chat_member_prompts[0] and '织雀已经替你联网查询' in chat_member_prompts[0], (
-                    f'first chat member missing wiki research data: {chat_member_prompts[0][:300]}'
+                first_sys, first_users = chat_member_prompts[0]
+                assert '织雀已经替你联网查询' in first_sys and '78年—139年' not in first_sys, (
+                    f'chat system prompt should have brief notice only: {first_sys[:300]}'
+                )
+                assert '【联网资料·开始】' in first_users and '张衡' in first_users and '【联网资料·结束】' in first_users, (
+                    f'first chat member missing bounded wiki data in user msg: {first_users[:300]}'
                 )
 
                 # H1: Verify streaming follow-up reset clears bubble and never shows 需要查询 in live stream
