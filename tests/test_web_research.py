@@ -177,7 +177,7 @@ class WebResearchTests(unittest.TestCase):
             '查北京 12 月 5-8 日天气',
             lambda _m: plan_json,
             search_provider={'id': 'b1', 'name': 'Brave', 'kind': 'brave'},
-            search_api_key='brave-key-1234',
+            search_api_key='test',
             fetch_fn=fake_fetch,
         )
         # Query was redacted before sending to Brave
