@@ -38,12 +38,13 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(auto_write_block_reason({'path': 'src/app.py', 'text': 'print(1)\n', 'original': 'print(0)\n'}))
 
     async def test_tiers_browser_preview_undo_conflict_and_auto_files(self):
-        proposals = {'response': None}
+        proposals = {'response': None, 'calls': 0}
 
         async def fake_models(_request):
             return web.json_response({'data': [{'id': 'deepseek/deepseek-chat'}]})
 
         async def fake_chat(request):
+            proposals['calls'] += 1
             body = await request.json()
             sys_msg = body['messages'][0]['content']
             if 'Select up to' in sys_msg:
@@ -205,15 +206,34 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
                 await client2.post('/api/session', json={'token': 'tok-bp'}, headers=hdr2)
                 st2 = await (await client2.get('/api/work/status')).json()
                 proposals['response'] = {'summary': 'bp', 'changes': [{'path': 'bp.txt', 'text': 'nope'}]}
-                r_bp = await client2.post('/api/work/run', json={
-                    'workspace_id': st2['workspace']['id'], 'client_id': uuid.uuid4().hex,
-                    'models': ['deepseek/deepseek-chat'], 'task': 'bp test',
-                    'files': [], 'permission': 'auto_all',
-                }, headers=hdr2)
-                self.assertEqual(r_bp.status, 200)
-                j_bp = await r_bp.json()
-                self.assertEqual(j_bp['permission'], 'read_only')
-                self.assertFalse((proj / 'bp.txt').exists())
+                calls_before = proposals['calls']
+                for forbidden_perm in ('confirm_write', 'auto_new', 'auto_all'):
+                    r_bp = await client2.post('/api/work/run', json={
+                        'workspace_id': st2['workspace']['id'], 'client_id': uuid.uuid4().hex,
+                        'models': ['deepseek/deepseek-chat'], 'task': f'bp {forbidden_perm}',
+                        'files': [], 'permission': forbidden_perm,
+                    }, headers=hdr2)
+                    self.assertEqual(r_bp.status, 403, forbidden_perm)
+                    self.assertFalse((proj / 'bp.txt').exists())
+                    self.assertEqual(proposals['calls'], calls_before)
+                for extra in ({'permission': 'read_only'}, {}):
+                    payload = {
+                        'workspace_id': st2['workspace']['id'], 'client_id': uuid.uuid4().hex,
+                        'models': ['deepseek/deepseek-chat'], 'task': 'bp read only',
+                        'files': [], **extra,
+                    }
+                    r_ok = await client2.post('/api/work/run', json=payload, headers=hdr2)
+                    self.assertEqual(r_ok.status, 200, extra)
+                    j_ok = await r_ok.json()
+                    for _ in range(100):
+                        j_ok = await (await client2.get(f'/api/work/jobs/{j_ok["id"]}')).json()
+                        if j_ok['status'] not in ('queued', 'running'):
+                            break
+                        await asyncio.sleep(0.02)
+                    self.assertEqual(j_ok['status'], 'completed')
+                    self.assertEqual(j_ok['permission'], 'read_only')
+                    self.assertEqual(j_ok['changes'], [])
+                    self.assertFalse((proj / 'bp.txt').exists())
             finally:
                 await client2.close()
                 await gw_runner.cleanup()
@@ -569,6 +589,100 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue((root / 'offloop.txt').exists())
             finally:
                 await mode.close(None)
+
+    async def test_browser_preview_smoke_contract(self):
+        """Reproduce scripts/smoke_browser.py lines 115-135 /api/work/* contract in CI."""
+        model = 'codex/gpt-platform-test'
+        calls = []
+
+        async def fake_models(_request):
+            return web.json_response({'data': [{'id': model}]})
+
+        async def fake_chat(request):
+            body = await request.json()
+            self.assertEqual(body['model'], model)
+            self.assertNotIn('tools', body)
+            context = json.loads(body['messages'][-1]['content'])
+            self.assertEqual(context['files'], {'sample.txt': 'Original\n'})
+            calls.append(body)
+            result = json.dumps({'summary': 'Reviewed', 'changes': [{'path': 'sample.txt', 'text': 'Changed'}]})
+            return web.json_response({
+                'choices': [{'message': {'content': result}}],
+                'usage': {'prompt_tokens': 5, 'completion_tokens': 5},
+            })
+
+        gw_app = web.Application()
+        gw_app.router.add_get('/v1/models', fake_models)
+        gw_app.router.add_post('/v1/chat/completions', fake_chat)
+        gw_runner = web.AppRunner(gw_app)
+        await gw_runner.setup()
+        gw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        gw_sock.bind(('127.0.0.1', 0))
+        gw_sock.listen(16)
+        gw_port = gw_sock.getsockname()[1]
+        await web.SockSite(gw_runner, gw_sock).start()
+
+        with tempfile.TemporaryDirectory() as tmp, patch('server.local.GATEWAY', ('127.0.0.1', gw_port)):
+            root = Path(tmp).resolve()
+            project = root / 'project'
+            project.mkdir()
+            sample = project / 'sample.txt'
+            sample.write_bytes(b'Original\n')
+            (project / 'token.txt').write_text('fake, never sent', encoding='utf-8')
+
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+            sock.close()
+            auth = f'127.0.0.1:{port}'
+            app = create_app(auth, 'smoke-tok', root / 'data', browser_preview=True, startup_workspace=WorkspaceFiles(project))
+            client = TestClient(TestServer(app, host='127.0.0.1', port=port))
+            await client.start_server()
+            try:
+                hdr = {'Origin': f'http://{auth}'}
+                # Unauthenticated work status -> 401
+                self.assertEqual((await client.get('/api/work/status')).status, 401)
+                # Authenticate
+                sess = await client.post('/api/session', json={'token': 'smoke-tok'}, headers=hdr)
+                self.assertEqual(sess.status, 200)
+                self.assertEqual((await (await client.get('/api/rooms')).json()), {'rooms': []})
+                self.assertEqual((await (await client.get('/api/models')).json()), {'models': [model]})
+                # /api/work/status
+                work = await (await client.get('/api/work/status')).json()
+                self.assertTrue(work['browser_preview'])
+                self.assertIsNone(work['job'])
+                self.assertEqual(len(calls), 0)
+                wid = work['workspace']['id']
+                # /api/work/read allowed & sensitive blocked
+                r_read = await client.get(f'/api/work/read?workspace_id={wid}&path=sample.txt')
+                self.assertEqual(r_read.status, 200)
+                self.assertEqual((await r_read.json())['text'], 'Original\n')
+                r_tok = await client.get(f'/api/work/read?workspace_id={wid}&path=token.txt')
+                self.assertEqual(r_tok.status, 400)
+                # /api/work/pick -> 403
+                self.assertEqual((await client.post('/api/work/pick', json={}, headers=hdr)).status, 403)
+                # /api/work/run with confirm_write -> 403
+                body = dict(workspace_id=wid, client_id='platform-smoke-test', task='Review sample.', models=[model], files=['sample.txt'])
+                self.assertEqual((await client.post('/api/work/run', json=dict(body, permission='confirm_write'), headers=hdr)).status, 403)
+                # /api/work/run without permission -> 200, read_only, changes == []
+                r_run = await client.post('/api/work/run', json=body, headers=hdr)
+                self.assertEqual(r_run.status, 200)
+                job = await r_run.json()
+                for _ in range(200):
+                    if job['status'] not in {'queued', 'running'}:
+                        break
+                    await asyncio.sleep(0.02)
+                    job = await (await client.get(f'/api/work/jobs/{job["id"]}')).json()
+                self.assertEqual(job['status'], 'completed')
+                self.assertEqual(job['permission'], 'read_only')
+                self.assertEqual(job['changes'], [])
+                # /api/work/apply -> 403
+                self.assertEqual((await client.post('/api/work/apply', json=dict(workspace_id=wid, job_id=job['id'], change_id='fake'), headers=hdr)).status, 403)
+                self.assertEqual(sample.read_bytes(), b'Original\n')
+                self.assertEqual(len(calls), 1)
+            finally:
+                await client.close()
+                await gw_runner.cleanup()
 
 
 if __name__ == '__main__':
