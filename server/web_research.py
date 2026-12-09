@@ -416,6 +416,7 @@ def run_web_research_sync(
     fetch_fn=None,
     stop_event=None,
     timeout_s: float = RESEARCH_TIMEOUT_S,
+    on_step=None,
 ) -> dict:
     """Execute the complete pre-member research pipeline synchronously (intended for asyncio.to_thread)."""
     fetch = fetch_fn or safe_fetch
@@ -425,14 +426,31 @@ def run_web_research_sync(
         {'role': 'system', 'content': f'{RESEARCH_SYSTEM_PROMPT} Today (UTC) is {today_str}.'},
         {'role': 'user', 'content': str(task or '')[:2000]},
     ]
+
+    def _emit_step(sid: str, label: str, state: str, t0: float | None = None):
+        if callable(on_step):
+            try:
+                on_step({
+                    'type': 'step', 'id': sid, 'text': label, 'state': state,
+                    'started_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                    'elapsed_ms': int((time.monotonic() - t0) * 1000) if t0 is not None else 0,
+                })
+            except Exception:
+                pass
+
+    t_plan = time.monotonic()
+    _emit_step('web-plan', '联网：生成搜索词…', 'running')
     try:
         raw_plan = plan_fn(plan_messages)
     except Exception:
+        _emit_step('web-plan', '联网：未能生成搜索词', 'failed', t_plan)
         return {'queries': [], 'sources': [], 'notice': '未能生成搜索词', 'context_block': ''}
 
     plan = parse_research_plan(raw_plan)
     if plan is None:
+        _emit_step('web-plan', '联网：未能生成搜索词', 'failed', t_plan)
         return {'queries': [], 'sources': [], 'notice': '未能生成搜索词', 'context_block': ''}
+    _emit_step('web-plan', '联网：已生成搜索词', 'done', t_plan)
 
     def _redact(s: str) -> str:
         # Always redact standard PII/secrets before sending queries to external search services
@@ -449,16 +467,20 @@ def run_web_research_sync(
     notice = ''
 
     # 1. Weather lookups (built-in Open-Meteo)
-    for w in plan['weather']:
+    for idx_w, w in enumerate(plan['weather']):
         if (stop_event and stop_event.is_set()) or time.monotonic() >= deadline:
             break
         place = _redact(w['place'])
         executed_queries.append(f'天气：{place}')
+        tw = time.monotonic()
+        _emit_step(f'web-weather-{idx_w}', f'联网：查询天气「{place}」…', 'running')
         try:
             res = lookup_weather_by_place(place, w.get('start'), w.get('end'), active_http=active_http, fetch_fn=fetch)
             sources.append({'title': res['title'], 'url': res['url'], 'kind': 'weather', 'fetched_at': res['fetched_at']})
             blocks.append(f"【天气资料】{res['title']}\n来源：{res['url']}\n取得时间：{res['fetched_at']}\n{res['text']}")
+            _emit_step(f'web-weather-{idx_w}', f'联网：已查询天气「{place}」', 'done', tw)
         except Exception:
+            _emit_step(f'web-weather-{idx_w}', f'联网：天气查询失败「{place}」', 'failed', tw)
             continue
 
     # 2. Web searches (optional user-configured search provider)
@@ -467,14 +489,18 @@ def run_web_research_sync(
             notice = '配置网页搜索服务后可以查询更多内容'
         else:
             candidates = []
-            for raw_q in plan['queries']:
+            for idx_q, raw_q in enumerate(plan['queries']):
                 if (stop_event and stop_event.is_set()) or time.monotonic() >= deadline:
                     break
                 q = _redact(raw_q)[:MAX_QUERY_LEN]
                 executed_queries.append(q)
+                tq = time.monotonic()
+                _emit_step(f'web-q-{idx_q}', f'联网：搜索「{q}」…', 'running')
                 try:
                     hits = search_web_provider(search_provider, search_api_key, q, active_http=active_http, fetch_fn=fetch)
+                    _emit_step(f'web-q-{idx_q}', f'联网：搜索「{q}」（{len(hits)} 条）', 'done', tq)
                 except Exception:
+                    _emit_step(f'web-q-{idx_q}', f'联网：搜索失败「{q}」', 'failed', tq)
                     continue
                 for h in hits:
                     u = h.get('url', '')
@@ -483,14 +509,17 @@ def run_web_research_sync(
                         candidates.append(h)
 
             fetched_pages = 0
-            for hit in candidates:
+            for idx_p, hit in enumerate(candidates):
                 if fetched_pages >= MAX_FETCH_PAGES:
                     break
                 if (stop_event and stop_event.is_set()) or time.monotonic() >= deadline:
                     break
                 url = hit['url']
+                host = (urlparse(url).hostname or url)[:60]
                 title = hit.get('title') or url
                 snippet = hit.get('snippet') or ''
+                tp = time.monotonic()
+                _emit_step(f'web-page-{idx_p}', f'联网：读取网页 {host}…', 'running')
                 try:
                     rem = max(1.0, min(FETCH_TIMEOUT_S, deadline - time.monotonic()))
                     page = fetch(url, active_http=active_http, timeout=rem)
@@ -500,7 +529,9 @@ def run_web_research_sync(
                         f"【网页资料】{title}\n来源：{page['url']}\n取得时间：{page['fetched_at']}\n"
                         f"摘要：{snippet}\n正文：\n{page['text']}"
                     )
+                    _emit_step(f'web-page-{idx_p}', f'联网：已读取网页 {host}', 'done', tp)
                 except Exception:
+                    _emit_step(f'web-page-{idx_p}', f'联网：跳过网页 {host}', 'failed', tp)
                     if snippet:
                         now_iso = datetime.now(timezone.utc).isoformat(timespec='seconds')
                         sources.append({'title': title, 'url': url, 'kind': 'snippet', 'fetched_at': now_iso})

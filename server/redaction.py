@@ -199,6 +199,40 @@ def restore(text: str, mapping: dict[str, str]) -> str:
     return out
 
 
+class StreamRestorer:
+    """Streaming placeholder restorer that buffers incomplete '⟦...' tokens across chunk boundaries."""
+
+    _MAX_HOLD = 32
+
+    def __init__(self, mapping: dict[str, str]):
+        self._mapping = mapping or {}
+        self._buf = ''
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ''
+        if not self._mapping:
+            return chunk
+        self._buf += chunk
+        open_idx = self._buf.rfind('⟦')
+        if open_idx >= 0:
+            close_idx = self._buf.find('⟧', open_idx + 1)
+            if close_idx < 0 and len(self._buf) - open_idx <= self._MAX_HOLD:
+                safe = self._buf[:open_idx]
+                self._buf = self._buf[open_idx:]
+                return restore(safe, self._mapping) if safe else ''
+        out = restore(self._buf, self._mapping)
+        self._buf = ''
+        return out
+
+    def flush(self) -> str:
+        if not self._buf:
+            return ''
+        out = restore(self._buf, self._mapping) if self._mapping else self._buf
+        self._buf = ''
+        return out
+
+
 def has_residual_placeholder(text: str | None) -> bool:
     return bool(text and _PLACEHOLDER_RE.search(text))
 

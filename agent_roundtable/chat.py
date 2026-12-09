@@ -492,6 +492,7 @@ class ChatRoom(Room):
                     final_text = f'（主笔 {turn.fallback_from} 未完成，已由 {seat.label} 代为总结）\n{text}' if turn.fallback_from else text
                     self._append(
                         kind='ai', author=seat.label, seat_id=seat.id, text=final_text, tag='lead_summary',
+                        thinking=getattr(reply, 'thinking', ''),
                         tokens_in=reply.tokens_in, tokens_out=reply.tokens_out, estimated=reply.estimated,
                     )
                     self._lead_summary_pending = False
@@ -533,6 +534,7 @@ class ChatRoom(Room):
                     else:
                         msg = self._append(kind='ai', author=seat.label, seat_id=seat.id,
                                            text=text, tag='',
+                                           thinking=getattr(reply, 'thinking', ''),
                                            tokens_in=reply.tokens_in, tokens_out=reply.tokens_out, estimated=reply.estimated)
                         self._round_all_pass = False
                         self._round_replied += 1

@@ -1040,6 +1040,8 @@ function messageNode(message, packet) {
   const bubble = human ? element('p', content) : (window.roundtableMarkdown?.render(content, {highlights: preferences.chatHighlights !== false}) ?? element('div', content));
   bubble.classList.add('bubble');
   if (!human) linkSources(bubble, summary ? packet : packet - 1);
+  const thinkingBlock = message.thinking ? window.weaverStepTimeline?.createThinkingBlock(message.thinking) : null;
+  if (thinkingBlock) copy.append(thinkingBlock);
   if (['blind','盲答'].includes(message.tag)) {
     const details = element('details');
     details.append(element('summary', text('app.chat.openBlind')), bubble); copy.append(details);
@@ -1071,6 +1073,49 @@ function messageNode(message, packet) {
   node.append(avatar, copy);
   window.roundtableLibrary?.actions(copy, message, room);
   return node;
+}
+const chatStepsCtrl = window.weaverStepTimeline?.createController($('chat-step-timeline'));
+function resetChatStream() {
+  const live = $('chat-stream-live');
+  if (live) live.hidden = true;
+  const t = $('chat-stream-text'); if (t) t.textContent = '';
+  const tb = $('chat-stream-thinking-body'); if (tb) tb.textContent = '';
+  const td = $('chat-stream-thinking'); if (td) td.hidden = true;
+}
+function handleChatLiveEvent(data) {
+  if (!data || data.id !== selected) return;
+  if (data.step) {
+    chatStepsCtrl?.upsert(data.step);
+    return;
+  }
+  if (data.stream) {
+    const s = data.stream;
+    const live = $('chat-stream-live');
+    if (!live) return;
+    if (s.done) {
+      resetChatStream();
+      return;
+    }
+    live.hidden = false;
+    const authorEl = $('chat-stream-author');
+    if (authorEl && s.label) authorEl.textContent = identity(s.label).name;
+    if (s.delta) {
+      const textEl = $('chat-stream-text');
+      if (textEl) textEl.textContent += s.delta;
+    }
+    if (s.thinking_delta) {
+      const td = $('chat-stream-thinking');
+      const tb = $('chat-stream-thinking-body');
+      if (td && tb) {
+        td.hidden = false;
+        tb.textContent += s.thinking_delta;
+      }
+    }
+    const scroll = $('scroll');
+    if (scroll && scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop < 120) {
+      scroll.scrollTop = scroll.scrollHeight;
+    }
+  }
 }
 const tools = $('group-tools');
 let pendingAction = null;
@@ -1298,10 +1343,15 @@ function render() {
   const thinking = room?.thinking;
   $('reply-wait').hidden = !thinking || room.archived;
   if (thinking) $('thinker').textContent = text('app.chat.typing', {name:identity(thinking).name});
+  else resetChatStream();
+  if (room?.steps?.length) chatStepsCtrl?.render(room.steps, {active: Boolean(thinking)});
+  else if (!thinking) chatStepsCtrl?.clear();
   if (follow) scroll.scrollTop = scroll.scrollHeight;
   historyList();
 }
 function select(id) {
+  resetChatStream();
+  chatStepsCtrl?.clear();
   if (ready) void flushChatDraft();
   pendingAction = null; tools.open = false; showEmoji(false);
   $('conversation-search').close(); $('edit-message').close();
@@ -1488,7 +1538,16 @@ function connect() {
   const url = new URL('/ws', location.href); url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const socket = new WebSocket(url);
   socket.onopen = () => { connectionState = 'online'; renderConnection(); refresh(); };
-  socket.onmessage = () => refresh();
+  socket.onmessage = event => {
+    try {
+      const data = JSON.parse(event.data);
+      if (data && (data.stream || data.step)) {
+        handleChatLiveEvent(data);
+        return;
+      }
+    } catch { /* fall back to refresh */ }
+    refresh();
+  };
   socket.onerror = () => socket.close();
   socket.onclose = () => { connectionState = 'polling'; renderConnection(); setTimeout(connect, 3000); };
 }

@@ -7,7 +7,7 @@ from threading import Lock
 from time import monotonic
 
 from agent_roundtable.seats import SeatError
-from .redaction import redact, restore
+from .redaction import StreamRestorer, redact, restore
 
 
 class RecentCalls:
@@ -20,7 +20,7 @@ class RecentCalls:
         self._ids = count(1)
         self._lock = Lock()
 
-    def call_messages(self, kind, model, messages, send_fn, *, room_id=None, seat_id=None, provider_id=None):
+    def call_messages(self, kind, model, messages, send_fn, *, room_id=None, seat_id=None, provider_id=None, on_delta=None):
         rules = None
         if callable(self.redaction_rules):
             try:
@@ -35,14 +35,39 @@ class RecentCalls:
                 outbound, mapping, counts = redact(messages, rules)
             except Exception as exc:
                 raise SeatError('脱敏出错，未发送。') from exc
-        reply = self.call(kind, model, send_fn, outbound, room_id=room_id, seat_id=seat_id, provider_id=provider_id)
+        if callable(on_delta):
+            text_restorer = StreamRestorer(mapping)
+            think_restorer = StreamRestorer(mapping)
+
+            def wrapped_delta(text_chunk='', thinking_chunk=''):
+                t_out = text_restorer.feed(text_chunk) if text_chunk else ''
+                th_out = think_restorer.feed(thinking_chunk) if thinking_chunk else ''
+                if t_out or th_out:
+                    on_delta(t_out, th_out)
+
+            reply = self.call(kind, model, lambda ob: send_fn(ob, wrapped_delta), outbound,
+                              room_id=room_id, seat_id=seat_id, provider_id=provider_id)
+            tail_t = text_restorer.flush()
+            tail_th = think_restorer.flush()
+            if tail_t or tail_th:
+                on_delta(tail_t, tail_th)
+        else:
+            reply = self.call(kind, model, send_fn, outbound, room_id=room_id, seat_id=seat_id, provider_id=provider_id)
         if counts and self.redaction_stats is not None:
             prov_label = provider_id or kind
             self.redaction_stats.record(prov_label, counts)
-        if mapping and reply is not None and isinstance(getattr(reply, 'text', None), str):
-            restored = restore(reply.text, mapping)
-            if restored != reply.text:
-                reply = dc_replace(reply, text=restored)
+        if mapping and reply is not None:
+            updates = {}
+            if isinstance(getattr(reply, 'text', None), str):
+                restored = restore(reply.text, mapping)
+                if restored != reply.text:
+                    updates['text'] = restored
+            if isinstance(getattr(reply, 'thinking', None), str) and reply.thinking:
+                restored_th = restore(reply.thinking, mapping)
+                if restored_th != reply.thinking:
+                    updates['thinking'] = restored_th
+            if updates:
+                reply = dc_replace(reply, **updates)
         return reply
 
     def call(self, kind, model, operation, *args, room_id=None, seat_id=None, provider_id=None, **kwargs):

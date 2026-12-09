@@ -57,6 +57,7 @@ class Message:
     novelty: float | None = None
     tag: str = ""              # topic | blind | final | pass | ""
     raw_text: str = ""         # 原文折叠保存（例如高度重复被转为 PASS 时）
+    thinking: str = ""         # 服务商真实返回的推理摘要（仅展示，不进入其他成员上下文）
 
 
 @dataclass

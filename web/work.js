@@ -1481,6 +1481,18 @@
     if (av) author.append(av);
     author.append(element('strong',routeLabel(call.model)),element('span',phase.join(' · '),'work-meta'));
     reply.append(author);
+    if (call.thinking) {
+      const tb = window.weaverStepTimeline?.createThinkingBlock(call.thinking, {open: call.status === 'running'});
+      if (tb) reply.append(tb);
+    }
+    if (call.status === 'running' && (call.stream_chars || call.stream_summary)) {
+      const chars = Number(call.stream_chars) || 0;
+      const charText = chars >= 1000 ? `${(chars / 1000).toFixed(1)}k 字` : `${chars} 字`;
+      reply.append(element('p', `正在撰写方案…已生成 ${charText}`, 'work-stream-status'));
+      if (call.stream_summary) {
+        reply.append(element('p', call.stream_summary, 'work-stream-summary'));
+      }
+    }
     if (call.error || call.summary) {
       const answer = element('div',undefined,'work-answer');
       answer.append(call.error ? callError(call) : window.roundtableMarkdown.render(call.summary)); reply.append(answer);
@@ -1549,6 +1561,7 @@
     }
     return round;
   }
+  const workStepsCtrl = window.weaverStepTimeline?.createController($('work-step-timeline'));
   function showJob(next, localize = false) {
     const prior = job, changed = prior?.id !== next?.id;
     const scroll = $('work-scroll');
@@ -1557,6 +1570,7 @@
     job = next; $('work-results').hidden = !job; $('work-empty').hidden = !!job;
     $('work-title').textContent = job?.turns?.[0]?.task || job?.task || uiText('新工作对话');
     if (job) {
+      workStepsCtrl?.render(job.steps || [], {active: active()});
       if (changed || localize || JSON.stringify(prior?.turns) !== JSON.stringify(job.turns)) {
         const opened = new Set(Array.from($('work-turns').querySelectorAll('[data-prior-change][open]'), panel => panel.dataset.priorChange));
         $('work-turns').replaceChildren(...(job.turns || []).map(priorTurn));
@@ -1578,6 +1592,7 @@
       }
       if (changed || localize || prior?.status !== job.status || JSON.stringify(prior?.changes) !== JSON.stringify(job.changes)) changesView();
     } else {
+      workStepsCtrl?.clear();
       showWebResearch(null);
       syncWorkWebToggle();
       for (const id of ['work-turns','work-agents','work-changes']) $(id).replaceChildren();

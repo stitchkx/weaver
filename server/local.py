@@ -9,6 +9,8 @@ import json
 import re
 import secrets
 import sqlite3
+import time
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -22,8 +24,9 @@ from aiohttp import WSMsgType, web
 from agent_roundtable.budget import BudgetConfig
 from agent_roundtable.chat import ChatRoom, ChatTurn
 from agent_roundtable.room import Message, OPEN, Room, RoomConfig
-from agent_roundtable.seats import GatewaySeat, SeatError, UpstreamError
-from agent_roundtable.tokens import estimate_messages
+from agent_roundtable.seats import GatewaySeat, Reply, SeatError, UpstreamError
+from agent_roundtable.sse import extract_openai_delta, iter_sse_events
+from agent_roundtable.tokens import estimate, estimate_messages
 from web import asset
 
 from .intent_assist import register as register_intent_assist
@@ -31,7 +34,7 @@ from .artifacts import register_artifacts
 from .work_mode import register as register_work_mode
 from . import web_research
 from .error_log import ErrorLog
-from .inflight_http import ActiveConnections
+from .inflight_http import ActiveConnections, ShutdownAborted
 from .diagnostics import RecentCalls
 from .usage import UsageLedger
 from .redaction import RedactionStats
@@ -73,6 +76,7 @@ ASSETS = {'/': ('index.html', 'text/html'), '/index.html': ('index.html', 'text/
           '/work-discuss.js': ('work-discuss.js', 'text/javascript'),
           '/katex.min.js': ('katex.min.js', 'text/javascript'),
           '/markdown.js': ('markdown.js', 'text/javascript'), '/library.js': ('library.js', 'text/javascript'),
+          '/step-timeline.js': ('step-timeline.js', 'text/javascript'),
           '/plans.js': ('plans.js', 'text/javascript'), '/chatgpt.js': ('chatgpt.js', 'text/javascript'),
           '/codex-preview.mjs': ('codex-preview.mjs', 'text/javascript'),
           '/providers.css': ('providers.css', 'text/css'),
@@ -122,6 +126,7 @@ def gateway_json(method: str, path: str, payload: dict | None = None, *, port: i
         with (active_http.track(connection) if active_http is not None else nullcontext(connection)):
             connection.request(method, path, body=body, headers=headers)
             with connection.getresponse() as response:
+                connection._response = response
                 received_headers = True
                 if not 200 <= response.status < 300:
                     raise UpstreamError.http('Magpie 本机网关', response.status, response.getheader('Retry-After'))
@@ -136,10 +141,83 @@ def gateway_json(method: str, path: str, payload: dict | None = None, *, port: i
         failure = UpstreamError if received_headers else GatewayOffline
         raise failure('等待 Magpie 本机网关响应超时，请检查网关状态后重试。', 'timeout') from None
     except (OSError, http.client.HTTPException):
+        if active_http is not None and active_http.aborted:
+            raise ShutdownAborted('Application is shutting down') from None
         if not received_headers:
             raise GatewayOffline('无法连接 Magpie 本机网关，请检查 Magpie 是否运行。', 'upstream_unavailable') from None
         raise UpstreamError('Magpie 本机网关响应中断，请检查网关状态后重试。', 'upstream_unavailable') from None
     except (ValueError, RecursionError):
+        if active_http is not None and active_http.aborted:
+            raise ShutdownAborted('Application is shutting down') from None
+        raise UpstreamError('Magpie 本机网关返回无效数据，请检查网关和模型设置。', 'invalid_response') from None
+    finally:
+        connection.close()
+
+
+def gateway_stream(path: str, payload: dict, *, port: int | None = None,
+                   active_http: ActiveConnections | None = None, on_delta=None) -> tuple[str, str, tuple[int, int] | None] | dict:
+    """Stream /v1/chat/completions from local Magpie gateway.
+
+    Returns either (text, thinking, usage_tuple_or_None) for SSE, or a parsed dict if the gateway
+    returned a non-streaming application/json response.
+    """
+    connection = http.client.HTTPConnection(LOOPBACK, GATEWAY[1] if port is None else port, timeout=120)
+    headers = {'Authorization': 'Bearer magpie', 'Accept': 'text/event-stream, application/json',
+               'Content-Type': 'application/json'}
+    stream_payload = dict(payload, stream=True, stream_options={'include_usage': True})
+    body = json.dumps(stream_payload, ensure_ascii=False).encode('utf-8')
+    received_headers = False
+    chunks: list[str] = []
+    thinking_chunks: list[str] = []
+    usage_pair: tuple[int, int] | None = None
+    try:
+        with (active_http.track(connection) if active_http is not None else nullcontext(connection)):
+            connection.request('POST', path, body=body, headers=headers)
+            with connection.getresponse() as response:
+                connection._response = response
+                received_headers = True
+                if not 200 <= response.status < 300:
+                    raise UpstreamError.http('Magpie 本机网关', response.status, response.getheader('Retry-After'))
+                ctype = (response.getheader('Content-Type') or '').split(';', 1)[0].strip().lower()
+                if ctype != 'text/event-stream':
+                    raw = response.read(MAX_GATEWAY_BODY + 1)
+                    if len(raw) > MAX_GATEWAY_BODY:
+                        raise UpstreamError('Magpie 本机网关响应超出接收上限，请缩短请求后重试。', 'invalid_response')
+                    result = decode_json(raw)
+                    if not isinstance(result, dict):
+                        raise ValueError()
+                    return result
+                for _ev, data_str in iter_sse_events(response.readline):
+                    try:
+                        obj = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    if not isinstance(obj, dict):
+                        continue
+                    td, thd, u = extract_openai_delta(obj)
+                    if u is not None:
+                        usage_pair = u
+                    if td:
+                        chunks.append(td)
+                    if thd:
+                        thinking_chunks.append(thd)
+                    if (td or thd) and callable(on_delta):
+                        on_delta(td, thd)
+        return ''.join(chunks), ''.join(thinking_chunks), usage_pair
+    except (UpstreamError, ShutdownAborted):
+        raise
+    except TimeoutError:
+        failure = UpstreamError if received_headers else GatewayOffline
+        raise failure('等待 Magpie 本机网关响应超时，请检查网关状态后重试。', 'timeout') from None
+    except (OSError, http.client.HTTPException):
+        if active_http is not None and active_http.aborted:
+            raise ShutdownAborted('Application is shutting down') from None
+        if not received_headers:
+            raise GatewayOffline('无法连接 Magpie 本机网关，请检查 Magpie 是否运行。', 'upstream_unavailable') from None
+        raise UpstreamError('Magpie 本机网关响应中断，请检查网关状态后重试。', 'upstream_unavailable') from None
+    except (ValueError, RecursionError):
+        if active_http is not None and active_http.aborted:
+            raise ShutdownAborted('Application is shutting down') from None
         raise UpstreamError('Magpie 本机网关返回无效数据，请检查网关和模型设置。', 'invalid_response') from None
     finally:
         connection.close()
@@ -192,12 +270,73 @@ class LocalSeat(GatewaySeat):
     magpie: MagpieSettings | None = field(default=None, repr=False, compare=False, kw_only=True)
     active_http: ActiveConnections | None = field(default=None, repr=False, compare=False, kw_only=True)
 
-    def reply(self, messages, max_tokens):
+    def reply(self, messages, max_tokens, *, on_delta=None):
+        if callable(on_delta) and gateway_json is _DEFAULT_GATEWAY_JSON:
+            return self.calls.call_messages(
+                'magpie', self.model, messages,
+                lambda outbound, cb: self._reply_stream(outbound, max_tokens, cb),
+                on_delta=on_delta, room_id=self.room_id, seat_id=self.id,
+            )
         return self.calls.call_messages(
             'magpie', self.model, messages,
             lambda outbound: super(LocalSeat, self).reply(outbound, max_tokens),
             room_id=self.room_id, seat_id=self.id,
         )
+
+    def _reply_stream(self, messages, max_tokens, on_delta):
+        if MODEL.fullmatch(self.model) is None:
+            raise SeatError('请选择目录中已开放的纯聊天路由。')
+        port = self.magpie.selection()[0] if self.magpie is not None else None
+        payload = {
+            'model': self.model, 'messages': messages,
+            self.max_tokens_param: max_tokens, 'temperature': self.temperature, 'tool_choice': 'none',
+        }
+        emitted = False
+
+        def _track_delta(td, thd):
+            nonlocal emitted
+            if td or thd:
+                emitted = True
+            on_delta(td, thd)
+
+        try:
+            res = gateway_stream('/v1/chat/completions', payload, port=port,
+                                 active_http=self.active_http, on_delta=_track_delta)
+        except ShutdownAborted:
+            raise
+        except SeatError as exc:
+            if emitted or getattr(exc, 'status', None) not in (400, 422, 501):
+                raise
+            reply = super(LocalSeat, self).reply(messages, max_tokens)
+            on_delta(reply.text, getattr(reply, 'thinking', ''))
+            return reply
+
+        if isinstance(res, dict):
+            choices = res.get('choices')
+            first = choices[0] if isinstance(choices, list) and choices else None
+            message = first.get('message') if isinstance(first, dict) else None
+            if (not isinstance(message, dict) or not isinstance(message.get('content'), str)
+                    or not message['content'].strip() or message.get('tool_calls') or message.get('function_call')):
+                raise UpstreamError('Magpie 本机网关未返回纯文本回复，请检查所选模型。', 'invalid_response')
+            text = message['content']
+            thinking = message.get('reasoning_content') if isinstance(message.get('reasoning_content'), str) else ''
+            on_delta(text, thinking)
+            usage = res.get('usage')
+            if (isinstance(usage, dict) and all(type(usage.get(k)) is int and usage[k] >= 0
+                                                for k in ('prompt_tokens', 'completion_tokens'))):
+                return Reply(text, usage['prompt_tokens'], usage['completion_tokens'], False, self.model, thinking=thinking)
+            return Reply(text, estimate_messages(messages), estimate(text), True, self.model, thinking=thinking)
+
+        text, thinking, usage_pair = res
+        if not text.strip():
+            if not emitted:
+                reply = super(LocalSeat, self).reply(messages, max_tokens)
+                on_delta(reply.text, getattr(reply, 'thinking', ''))
+                return reply
+            raise UpstreamError('Magpie 本机网关未返回纯文本回复，请检查所选模型。', 'invalid_response')
+        if usage_pair is not None:
+            return Reply(text, usage_pair[0], usage_pair[1], False, self.model, thinking=thinking)
+        return Reply(text, estimate_messages(messages), estimate(text), True, self.model, thinking=thinking)
 
     def quota(self):
         return None  # Room status displays room accounting, not private subscription data.
@@ -332,6 +471,8 @@ def snapshot(room: Room) -> dict:
             entry.update(message_id=message['id'], pinned=message['id'] in room.pinned)
             if message.get('seat_id'):
                 entry['seat_id'] = message['seat_id']
+            if message.get('thinking'):
+                entry['thinking'] = message['thinking']
             messages.append(entry)
             continue
         if kind == 'hint':
@@ -362,7 +503,9 @@ def snapshot(room: Room) -> dict:
             'spent': budget.spent, 'limit': budget.limit, 'converge_at': budget.cfg.converge_at,
             'seats': [{'id': seat.id, 'label': seat.label, 'model': seat.model, 'spent': budget.by_seat[seat.id],
                        'cap': budget.seat_limit[seat.id], 'muted': seat.id in room.muted} for seat in room.seats],
-            'messages': messages, 'archived': False, 'user_archived': False}
+            'messages': messages,
+            **({'steps': list(getattr(room, '_steps', ()))} if getattr(room, '_steps', None) else {}),
+            'archived': False, 'user_archived': False}
 
 
 def validate_command_input(room: Room, text: str) -> None:
@@ -384,7 +527,7 @@ def validate_command_input(room: Room, text: str) -> None:
 
 
 class Service:
-    def __init__(self, store: Store, loop: asyncio.AbstractEventLoop, invalidate):
+    def __init__(self, store: Store, loop: asyncio.AbstractEventLoop, invalidate, emit_live=None):
         self.store = store
         self.active_http = ActiveConnections()
         self.ledger = UsageLedger(store)
@@ -399,6 +542,7 @@ class Service:
         self.magpie = MagpieSettings(store.path.parent)
         self.loop = loop
         self.invalidate = invalidate
+        self.emit_live = emit_live or (lambda _rid, _ev: None)
         self.quarantined: set[str] = set()
         self.rooms: dict[str, Room] = {}
         self.accepted_posts: dict[str, dict[str, str]] = {}
@@ -608,18 +752,65 @@ class Service:
         self.loop.call_soon_threadsafe(self.invalidate, room_id)
         return room_id
 
+    def _record_step(self, room: ChatRoom, step_id: str, text: str, state: str = 'running',
+                     *, started_mono: float | None = None) -> dict:
+        steps = getattr(room, '_steps', None)
+        if steps is None:
+            steps = []
+            room._steps = steps
+        now_iso = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        elapsed_ms = int((time.monotonic() - started_mono) * 1000) if started_mono is not None else 0
+        existing = next((s for s in steps if s['id'] == step_id), None)
+        if existing is not None:
+            existing.update(text=text, state=state, elapsed_ms=elapsed_ms)
+            ev = dict(existing)
+        else:
+            ev = {'type': 'step', 'id': step_id, 'text': text, 'state': state,
+                  'started_at': now_iso, 'elapsed_ms': elapsed_ms}
+            steps.append(ev)
+            if len(steps) > 40:
+                del steps[:-40]
+        self.loop.call_soon_threadsafe(self.emit_live, room.cfg.room_id, {'step': ev})
+        return ev
+
     def advance_chat(self, room: ChatRoom) -> dict:
         turn = None if self.stopping else room.next_turn()
+        step_id = None
+        started_mono = None
         if turn:
             room.reservation = dict(seat=turn.seat.id, input=turn.context.est_tokens, output=room.budget.cfg.reply_tokens)
+            started_mono = time.monotonic()
+            step_id = f'turn-{room.revision}-{turn.seat.id}-{len(room.messages)}'
+            step_text = (f'主笔 {turn.seat.label} 正在汇总…' if turn.lead_summary
+                         else f'第 {room.discussion_round} 轮 · {turn.seat.label} 正在发言…')
+            self._record_step(room, step_id, step_text, 'running')
         state = self.save_room(room)
         self.loop.call_soon_threadsafe(self.invalidate, room.cfg.room_id)
         if turn:
-            future = self.gateway_workers.submit(turn.seat.reply, turn.context.messages, room.budget.cfg.reply_tokens)
-            future.add_done_callback(lambda done: self.worker.submit(self.finish_chat, room, turn, done))
+            rid = room.cfg.room_id
+            seat = turn.seat
+            limit = room.budget.cfg.reply_tokens
+
+            def _on_delta(td, thd):
+                if td or thd:
+                    self.loop.call_soon_threadsafe(
+                        self.emit_live, rid,
+                        {'stream': {'seat_id': seat.id, 'label': seat.label, 'delta': td, 'thinking_delta': thd}},
+                    )
+
+            def _run_reply():
+                if isinstance(seat, (LocalSeat, DirectSeat)):
+                    return seat.reply(turn.context.messages, limit, on_delta=_on_delta)
+                return seat.reply(turn.context.messages, limit)
+
+            future = self.gateway_workers.submit(_run_reply)
+            future.add_done_callback(
+                lambda done: self.worker.submit(self.finish_chat, room, turn, done, step_id, started_mono)
+            )
         return state
 
-    def finish_chat(self, room: ChatRoom, turn: ChatTurn, future):
+    def finish_chat(self, room: ChatRoom, turn: ChatTurn, future, step_id: str | None = None,
+                    started_mono: float | None = None):
         if self.rooms.get(room.cfg.room_id) is not room:
             return
         try:
@@ -627,6 +818,14 @@ class Service:
                 reply = future.result()
             except SeatError:
                 reply = None
+            if step_id is not None:
+                done_text = (f'主笔 {turn.seat.label} 完成汇总' if turn.lead_summary
+                             else f'第 {room.discussion_round} 轮 · {turn.seat.label} 完成发言')
+                self._record_step(room, step_id, done_text if reply is not None else f'{turn.seat.label} 未能回复',
+                                  'done' if reply is not None else 'failed', started_mono=started_mono)
+            self.loop.call_soon_threadsafe(
+                self.emit_live, room.cfg.room_id, {'stream': {'seat_id': turn.seat.id, 'done': True}}
+            )
             room.reservation = None
             room.finish_turn(turn, reply)
             self.advance_chat(room)
@@ -773,6 +972,7 @@ class Service:
                 room.budget.charge(seat_id, tin, tout, est)
             room.post(user, text)
             if isinstance(room, ChatRoom):
+                room._steps = []
                 if web_context:
                     room._web_context = web_context
                 if web_hint:
@@ -877,15 +1077,21 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
         return data
 
     def invalidate(room_id: str) -> None:
-        for ready, pending in peers.values():
+        for ready, pending, _events in peers.values():
             pending.add(room_id)
+            ready.set()
+
+    def emit_live(room_id: str, payload: dict) -> None:
+        ev = {'id': room_id, **payload}
+        for ready, _pending, events in peers.values():
+            events.append(ev)
             ready.set()
 
     async def resources(app):
         nonlocal service
         store = await asyncio.to_thread(Store, data_dir)
         try:
-            service = Service(store, asyncio.get_running_loop(), invalidate)
+            service = Service(store, asyncio.get_running_loop(), invalidate, emit_live)
             try:
                 await service.command(service.recover)
                 yield
@@ -1190,6 +1396,7 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
                         search_provider=prov,
                         search_api_key=api_key,
                         active_http=service.active_http,
+                        on_step=lambda ev: service.loop.call_soon_threadsafe(service.emit_live, rid, {'step': ev}),
                     )
                 except Exception:
                     research_res = None
@@ -1220,7 +1427,8 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
         await ws.prepare(request)
         ready = asyncio.Event()
         pending: set[str] = set()
-        peers[ws] = (ready, pending)
+        events: deque[dict] = deque(maxlen=256)
+        peers[ws] = (ready, pending, events)
 
         async def send():
             try:
@@ -1231,6 +1439,8 @@ def create_app(authority: str, bootstrap_token: str, data_dir: Path, *,
                     pending.clear()
                     for rid in changes:
                         await ws.send_json({'id': rid})
+                    while events:
+                        await ws.send_json(events.popleft())
             except (OSError, RuntimeError):
                 await ws.close()
 

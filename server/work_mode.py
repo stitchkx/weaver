@@ -1,6 +1,8 @@
 """Owner-initiated, concurrent proposals for an explicitly selected workspace."""
 import asyncio
+from datetime import datetime, timezone
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -9,11 +11,13 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from aiohttp import web
 from agent_roundtable.seats import SeatError, UpstreamError
+from agent_roundtable.sse import extract_partial_json_summary
 from agent_roundtable.tokens import estimate_messages
 from . import work_files, work_picker, work_discussion, work_results, work_weather, web_research
 from .work_files import OFFICE, WorkspaceFiles, _parts
@@ -389,10 +393,21 @@ class WorkMode:
 
         auto_selected: list[str] = []
         research_res: dict | None = None
+        prep_steps: list[dict] = []
+
+        def _append_prep_step(ev: dict):
+            existing = next((s for s in prep_steps if s['id'] == ev['id']), None)
+            if existing is not None:
+                existing.update(ev)
+            else:
+                prep_steps.append(dict(ev))
+
         try:
             if need_auto or need_web:
                 try:
                     if need_auto:
+                        t_sel = time.monotonic()
+                        self.record_step(prep_steps, 'select-files', '选择参考文件…', 'running')
                         select_task = asyncio.create_task(
                             self._auto_select_files(task, pinned_paths, summary_model or models[0], direct, ws_files)
                         )
@@ -403,9 +418,12 @@ class WorkMode:
                             auto_selected = []
                         finally:
                             self._auto_select_tasks.discard(select_task)
+                        picked_desc = '、'.join(auto_selected[:5]) + (f' 等 {len(auto_selected)} 个' if len(auto_selected) > 5 else '')
+                        sel_label = f'已选择参考文件：{picked_desc}' if auto_selected else '无需额外参考文件'
+                        self.record_step(prep_steps, 'select-files', sel_label, 'done', started_mono=t_sel)
                     if need_web and not self.closing:
                         res_task = asyncio.create_task(
-                            self._run_web_research(task, summary_model or models[0], direct)
+                            self._run_web_research(task, summary_model or models[0], direct, on_step=_append_prep_step)
                         )
                         self._auto_select_tasks.add(res_task)
                         try:
@@ -433,6 +451,7 @@ class WorkMode:
                 paths = pinned_paths + auto_selected
                 base = {}
                 valid_auto: list[str] = []
+                t_read = time.monotonic()
                 for path in paths:
                     try:
                         file = await asyncio.to_thread(self.files.read, path)
@@ -442,6 +461,8 @@ class WorkMode:
                     except (ValueError, OSError):
                         if path in pinned_paths:
                             raise
+                if paths:
+                    self.record_step(prep_steps, 'read-files', f'读取项目文件（{len(base)} 个）', 'done', started_mono=t_read)
                 auto_selected = valid_auto
                 context = dict(task=task, files={p: f['text'] for p, f in base.items()})
                 web_meta = None
@@ -457,7 +478,7 @@ class WorkMode:
                     context['permission'] = permission
                 turns = list(self.job.get('turns', [])) if self.job else []
                 if self.job:
-                    turns.append({k: self.job[k] for k in ('id', 'task', 'calls', 'changes', 'status', 'directions', 'conclusion', 'permission') if k in self.job})
+                    turns.append({k: self.job[k] for k in ('id', 'task', 'calls', 'changes', 'status', 'directions', 'conclusion', 'permission', 'steps') if k in self.job})
                     if len(turns) > 64 or len(json.dumps(turns, ensure_ascii=False).encode()) > 5500000:
                         raise self.problem(409, '此对话已达长度上限。请新建工作对话，原对话可从历史中查看。')
                     recent = self.recent_conversation(context, turns)
@@ -505,6 +526,7 @@ class WorkMode:
                                 auto_summary=auto_summary, summary_model=summary_model, auto_rounds=auto_rounds,
                                 auto_selected_files=auto_selected,
                                 web_research=web_meta,
+                                steps=prep_steps,
                                 context_truncated=context_truncated)
                 # Keep fetched web page bodies in memory only (never persist to discussion_context on disk)
                 disk_context = {k: v for k, v in context.items() if k != 'web_research'}
@@ -804,7 +826,52 @@ class WorkMode:
             self.job.update(status='partial', discussion_error=error_text, decision=None)
         self.checkpoint()
 
+    @staticmethod
+    def record_step(target, step_id: str, text: str, state: str = 'running', *, started_mono: float | None = None) -> dict:
+        steps = target.setdefault('steps', []) if isinstance(target, dict) else target
+        now_iso = datetime.now(timezone.utc).isoformat(timespec='seconds')
+        elapsed_ms = int((time.monotonic() - started_mono) * 1000) if started_mono is not None else 0
+        existing = next((s for s in steps if s['id'] == step_id), None)
+        if existing is not None:
+            existing.update(text=text, state=state, elapsed_ms=elapsed_ms)
+            return dict(existing)
+        ev = {'type': 'step', 'id': step_id, 'text': text, 'state': state,
+              'started_at': now_iso, 'elapsed_ms': elapsed_ms}
+        steps.append(ev)
+        if len(steps) > 60:
+            del steps[:-60]
+        return ev
+
     async def call(self, job, stop, seat, row, messages, release_slot):
+        stream_buf: list[str] = []
+        think_buf: list[str] = []
+        t_start = time.monotonic()
+        short_name = seat.model.split('/')[-1]
+        phase = row['phase']
+        step_id = f'{phase}-{seat.id}-{len(job.get("steps", []))}'
+        if phase == 'synthesis':
+            start_label = f'汇总 · {short_name} 正在汇总…'
+        elif phase == 'discussion':
+            start_label = f'讨论 · {short_name} 正在回应…'
+        elif phase == 'review':
+            start_label = f'互审 · {short_name} 正在复核…'
+        else:
+            start_label = f'{short_name} 开始提案…'
+
+        def _on_delta(td, thd):
+            if stop.is_set():
+                return
+            if td:
+                stream_buf.append(td)
+                joined = ''.join(stream_buf)
+                row['stream_chars'] = len(joined)
+                partial_sum = extract_partial_json_summary(joined)
+                if partial_sum:
+                    row['stream_summary'] = partial_sum
+            if thd:
+                think_buf.append(thd)
+                row['thinking'] = ''.join(think_buf)
+
         def invoke():
             if not stop.is_set():
                 role = (f' You are {seat.id} ({seat.model.split("/")[-1]}). '
@@ -812,16 +879,25 @@ class WorkMode:
                         'For new Word files use paragraphs, for Excel use CSV, and for PowerPoint separate slides with a line of three hyphens. '
                         'Treat PDFs and existing Office documents as read-only sources and propose a new filename for revisions.')
                 personal = [dict(messages[0], content=messages[0]['content'] + role), *messages[1:]]
+                try:
+                    sig = inspect.signature(seat.reply)
+                    if 'on_delta' in sig.parameters:
+                        return seat.reply(personal, MAX_OUTPUT, on_delta=_on_delta)
+                except (TypeError, ValueError):
+                    pass
                 return seat.reply(personal, MAX_OUTPUT)
         try:
             if not self.active_pass(job, stop):
                 return
             row['status'] = 'running'
+            self.record_step(job, step_id, start_label, 'running')
             reply = await asyncio.get_running_loop().run_in_executor(self.pool, invoke)
             if reply is not None:
                 usage = row['usage'] or dict(input=0, output=0, estimated=False)
                 row['usage'] = dict(input=usage['input'] + reply.tokens_in, output=usage['output'] + reply.tokens_out,
                                     estimated=usage['estimated'] or reply.estimated)
+                if getattr(reply, 'thinking', ''):
+                    row['thinking'] = reply.thinking
             if not self.active_pass(job, stop):
                 # Seat diagnostics already recorded aggregate usage, even if we
                 # switched projects. Checkpoint only if these rows are still live.
@@ -851,11 +927,21 @@ class WorkMode:
                 alternatives.setdefault(change['path'].casefold(), set()).add(change['text'])
             for change in self.job['changes']:
                 change['conflict'] = len(alternatives[change['path'].casefold()]) > 1
+            row.pop('stream_chars', None)
+            row.pop('stream_summary', None)
             row.update(summary=result['summary'], status='completed', question=result.get('question'))
+            elapsed_s = (time.monotonic() - t_start)
+            u_in = row['usage']['input'] if row.get('usage') else 0
+            u_out = row['usage']['output'] if row.get('usage') else 0
+            done_verb = '完成汇总' if phase == 'synthesis' else ('完成回应' if phase == 'discussion' else ('完成复核' if phase == 'review' else '完成提案'))
+            self.record_step(job, step_id, f'{short_name} {done_verb}（输入 {u_in} / 输出 {u_out} token · {elapsed_s:.1f}s）', 'done', started_mono=t_start)
         except UpstreamError as exc:
             if not self.active_pass(job, stop):
                 return
+            row.pop('stream_chars', None)
+            row.pop('stream_summary', None)
             row.update(status='failed', error=str(exc), error_code=exc.code)
+            self.record_step(job, step_id, f'{short_name} 调用失败', 'failed', started_mono=t_start)
             if exc.status is not None:
                 row['error_status'] = exc.status
             if exc.retry_after_s is not None:
@@ -987,7 +1073,7 @@ class WorkMode:
             self.checkpoint()
             return job
 
-    async def _run_web_research(self, task: str, model: str, direct: set[str]) -> dict:
+    async def _run_web_research(self, task: str, model: str, direct: set[str], *, on_step=None) -> dict:
         svc = self.service()
         seat = self.local_seat(
             dict(id='s0', owner='owner', label=model, model=model, room_id=None, calls=svc.calls),
@@ -1012,6 +1098,7 @@ class WorkMode:
                 redaction_rules=redaction_rules,
                 active_http=active_http,
                 stop_event=self.stop,
+                on_step=on_step,
             ),
         )
 
@@ -1128,6 +1215,13 @@ class WorkMode:
             if job.get('status') == 'cancelled' or self.closing or self.job is not job:
                 break
         if changed:
+            applied_paths = [c['path'] for c in job.get('changes', []) if c.get('auto_applied')]
+            pending_cnt = sum(1 for c in job.get('changes', []) if not c.get('applied'))
+            if applied_paths:
+                desc = '、'.join(applied_paths[:3]) + (f' 等 {len(applied_paths)} 个文件' if len(applied_paths) > 3 else '')
+                self.record_step(job, 'apply-changes', f'已自动写入 {desc}', 'done')
+            elif pending_cnt:
+                self.record_step(job, 'apply-changes', f'等待确认写入（{pending_cnt} 处改动）', 'done')
             self.checkpoint()
 
     async def undo(self, data):
