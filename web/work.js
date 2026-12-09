@@ -1083,7 +1083,10 @@
       if (entry.is_dir) {
         const details = element('details', undefined, 'work-tree-folder');
         details.dataset.dirPath = entry.path;
-        details.open = savedOpen.has(entry.path);
+        if (savedOpen.has(entry.path)) {
+          details.dataset.programmaticToggle = '1';
+          details.open = true;
+        }
         const summary = element('summary', entry.name);
         summary.title = entry.path;
         attachContextTriggers(summary, entry);
@@ -1092,6 +1095,11 @@
           children.append(...buildLazyDirNodes(entry.path));
         }
         details.addEventListener('toggle', () => {
+          if (details.dataset.programmaticToggle === '1') {
+            delete details.dataset.programmaticToggle;
+            return;
+          }
+          if (!details.isConnected) return;
           setDirExpanded(workspace?.project_id, entry.path, details.open);
           if (details.open) {
             if (!dirCache.has(entry.path)) {
@@ -1179,7 +1187,12 @@
   $('work-explorer-refresh')?.addEventListener('click', () => action(async () => { await listFiles(); }));
   $('work-explorer-collapse')?.addEventListener('click', () => {
     if (!workspace) return;
-    for (const d of $('work-tree').querySelectorAll('details.work-tree-folder')) d.open = false;
+    for (const d of $('work-tree').querySelectorAll('details.work-tree-folder')) {
+      if (d.open) {
+        d.dataset.programmaticToggle = '1';
+        d.open = false;
+      }
+    }
     if (typeof preferences !== 'undefined' && workspace.project_id) {
       const next = Object.assign({}, (preferences.workExpandedDirs && typeof preferences.workExpandedDirs === 'object') ? preferences.workExpandedDirs : {});
       next[workspace.project_id] = [];

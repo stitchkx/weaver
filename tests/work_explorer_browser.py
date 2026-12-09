@@ -71,12 +71,13 @@ async def main():
                 await deep_btn.click()
                 await expect(page.locator('#work-tree-preview-text')).to_contain_text('deep content')
 
-                await page.locator('#work-explorer-collapse').click()
-                await expect(page.locator('#work-tree details.work-tree-folder').first).not_to_have_attribute('open', '')
+                for _ in range(5):
+                    await page.locator('#work-explorer-collapse').click()
+                    await expect(page.locator('#work-tree details.work-tree-folder').first).not_to_have_attribute('open', '')
 
-                await page.locator('#work-explorer-locate').click()
-                await expect(page.locator('#work-tree details.work-tree-folder').first).to_have_attribute('open', '')
-                await expect(page.locator('#work-tree .work-tree-name[data-path="sub/deep.txt"].is-located')).to_be_visible()
+                    await page.locator('#work-explorer-locate').click()
+                    await expect(page.locator('#work-tree details.work-tree-folder').first).to_have_attribute('open', '')
+                    await expect(page.locator('#work-tree .work-tree-name[data-path="sub/deep.txt"].is-located')).to_be_visible()
 
                 # Refresh picks up newly added file on disk
                 (ws_dir / 'fresh.txt').write_text('fresh\n', encoding='utf-8')
