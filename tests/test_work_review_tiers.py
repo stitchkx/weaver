@@ -182,7 +182,7 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
                 r_af_bad = await client.post('/api/work/run', json={
                     'workspace_id': wid, 'client_id': uuid.uuid4().hex,
                     'models': ['deepseek/deepseek-chat'], 'task': 'fallback test',
-                    'files': ['existing.txt'], 'auto_files': True,
+                    'files': ['existing.txt'], 'auto_files': True, 'reselect_files': True,
                 }, headers=hdr)
                 job_af_bad = await wait_done((await r_af_bad.json())['id'])
                 self.assertEqual(job_af_bad['auto_selected_files'], [])
@@ -407,6 +407,8 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
             proj = root / 'proj'
             proj.mkdir()
             (proj / 'a.txt').write_text('hello', encoding='utf-8')
+            for i in range(15):
+                (proj / f'pad_{i}.txt').write_text('p' * 5000, encoding='utf-8')
             store = Store(root / 'data')
             loop = asyncio.get_running_loop()
             svc = Service(store, loop, lambda _rid=None: None)
@@ -446,7 +448,7 @@ class WorkReviewTiersUnitTests(unittest.IsolatedAsyncioTestCase):
                 t3 = asyncio.create_task(mode.start({
                     'workspace_id': wid, 'client_id': uuid.uuid4().hex,
                     'models': ['deepseek/deepseek-chat'], 'task': 'close test',
-                    'files': [], 'auto_files': True,
+                    'files': [], 'auto_files': True, 'reselect_files': True,
                 }))
                 await asyncio.wait_for(started_ev.wait(), timeout=5)
                 t0 = time.monotonic()

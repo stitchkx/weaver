@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 import http.client
@@ -417,6 +418,7 @@ def run_web_research_sync(
     stop_event=None,
     timeout_s: float = RESEARCH_TIMEOUT_S,
     on_step=None,
+    precomputed_plan: dict | None = None,
 ) -> dict:
     """Execute the complete pre-member research pipeline synchronously (intended for asyncio.to_thread)."""
     fetch = fetch_fn or safe_fetch
@@ -438,19 +440,22 @@ def run_web_research_sync(
             except Exception:
                 pass
 
-    t_plan = time.monotonic()
-    _emit_step('web-plan', '联网：生成搜索词…', 'running')
-    try:
-        raw_plan = plan_fn(plan_messages)
-    except Exception:
-        _emit_step('web-plan', '联网：未能生成搜索词', 'failed', t_plan)
-        return {'queries': [], 'sources': [], 'notice': '未能生成搜索词', 'context_block': ''}
+    if precomputed_plan is not None:
+        plan = precomputed_plan
+    else:
+        t_plan = time.monotonic()
+        _emit_step('web-plan', '联网：生成搜索词…', 'running')
+        try:
+            raw_plan = plan_fn(plan_messages)
+        except Exception:
+            _emit_step('web-plan', '联网：未能生成搜索词', 'failed', t_plan)
+            return {'queries': [], 'sources': [], 'notice': '未能生成搜索词', 'context_block': ''}
 
-    plan = parse_research_plan(raw_plan)
-    if plan is None:
-        _emit_step('web-plan', '联网：未能生成搜索词', 'failed', t_plan)
-        return {'queries': [], 'sources': [], 'notice': '未能生成搜索词', 'context_block': ''}
-    _emit_step('web-plan', '联网：已生成搜索词', 'done', t_plan)
+        plan = parse_research_plan(raw_plan)
+        if plan is None:
+            _emit_step('web-plan', '联网：未能生成搜索词', 'failed', t_plan)
+            return {'queries': [], 'sources': [], 'notice': '未能生成搜索词', 'context_block': ''}
+        _emit_step('web-plan', '联网：已生成搜索词', 'done', t_plan)
 
     def _redact(s: str) -> str:
         # Always redact standard PII/secrets before sending queries to external search services
@@ -483,37 +488,54 @@ def run_web_research_sync(
             _emit_step(f'web-weather-{idx_w}', f'联网：天气查询失败「{place}」', 'failed', tw)
             continue
 
-    # 2. Web searches (optional user-configured search provider)
+    # 2. Web searches (optional user-configured search provider) — parallel queries & parallel page fetches
     if plan['queries']:
         if not search_provider:
             notice = '配置网页搜索服务后可以查询更多内容'
         else:
-            candidates = []
-            for idx_q, raw_q in enumerate(plan['queries']):
+            redacted_queries = [_redact(raw_q)[:MAX_QUERY_LEN] for raw_q in plan['queries']]
+            executed_queries.extend(redacted_queries)
+
+            def _do_search(idx_q: int, q: str):
                 if (stop_event and stop_event.is_set()) or time.monotonic() >= deadline:
-                    break
-                q = _redact(raw_q)[:MAX_QUERY_LEN]
-                executed_queries.append(q)
+                    return idx_q, []
                 tq = time.monotonic()
                 _emit_step(f'web-q-{idx_q}', f'联网：搜索「{q}」…', 'running')
                 try:
                     hits = search_web_provider(search_provider, search_api_key, q, active_http=active_http, fetch_fn=fetch)
                     _emit_step(f'web-q-{idx_q}', f'联网：搜索「{q}」（{len(hits)} 条）', 'done', tq)
+                    return idx_q, hits
                 except Exception:
                     _emit_step(f'web-q-{idx_q}', f'联网：搜索失败「{q}」', 'failed', tq)
-                    continue
-                for h in hits:
+                    return idx_q, []
+
+            search_results_by_idx: dict[int, list[dict]] = {}
+            if len(redacted_queries) == 1:
+                i0, h0 = _do_search(0, redacted_queries[0])
+                search_results_by_idx[i0] = h0
+            else:
+                with ThreadPoolExecutor(max_workers=min(3, len(redacted_queries)), thread_name_prefix='web-q') as pool:
+                    futs = [pool.submit(_do_search, idx_q, q) for idx_q, q in enumerate(redacted_queries)]
+                    for fut in as_completed(futs):
+                        try:
+                            iq, hits = fut.result()
+                            search_results_by_idx[iq] = hits
+                        except Exception:
+                            pass
+
+            candidates = []
+            for idx_q in range(len(redacted_queries)):
+                for h in search_results_by_idx.get(idx_q, ()):
                     u = h.get('url', '')
                     if u and u not in seen_urls:
                         seen_urls.add(u)
                         candidates.append(h)
 
-            fetched_pages = 0
-            for idx_p, hit in enumerate(candidates):
-                if fetched_pages >= MAX_FETCH_PAGES:
-                    break
+            to_fetch = candidates[:MAX_FETCH_PAGES]
+
+            def _do_fetch(idx_p: int, hit: dict):
                 if (stop_event and stop_event.is_set()) or time.monotonic() >= deadline:
-                    break
+                    return idx_p, None, None
                 url = hit['url']
                 host = (urlparse(url).hostname or url)[:60]
                 title = hit.get('title') or url
@@ -523,19 +545,40 @@ def run_web_research_sync(
                 try:
                     rem = max(1.0, min(FETCH_TIMEOUT_S, deadline - time.monotonic()))
                     page = fetch(url, active_http=active_http, timeout=rem)
-                    fetched_pages += 1
-                    sources.append({'title': title, 'url': page['url'], 'kind': 'web', 'fetched_at': page['fetched_at']})
-                    blocks.append(
+                    _emit_step(f'web-page-{idx_p}', f'联网：已读取网页 {host}', 'done', tp)
+                    src = {'title': title, 'url': page['url'], 'kind': 'web', 'fetched_at': page['fetched_at']}
+                    blk = (
                         f"【网页资料】{title}\n来源：{page['url']}\n取得时间：{page['fetched_at']}\n"
                         f"摘要：{snippet}\n正文：\n{page['text']}"
                     )
-                    _emit_step(f'web-page-{idx_p}', f'联网：已读取网页 {host}', 'done', tp)
+                    return idx_p, src, blk
                 except Exception:
                     _emit_step(f'web-page-{idx_p}', f'联网：跳过网页 {host}', 'failed', tp)
                     if snippet:
                         now_iso = datetime.now(timezone.utc).isoformat(timespec='seconds')
-                        sources.append({'title': title, 'url': url, 'kind': 'snippet', 'fetched_at': now_iso})
-                        blocks.append(f"【搜索摘要】{title}\n来源：{url}\n取得时间：{now_iso}\n{snippet}")
+                        src = {'title': title, 'url': url, 'kind': 'snippet', 'fetched_at': now_iso}
+                        blk = f"【搜索摘要】{title}\n来源：{url}\n取得时间：{now_iso}\n{snippet}"
+                        return idx_p, src, blk
+                    return idx_p, None, None
+
+            fetched_by_idx: dict[int, tuple[dict | None, str | None]] = {}
+            if len(to_fetch) == 1:
+                ip0, s0, b0 = _do_fetch(0, to_fetch[0])
+                fetched_by_idx[ip0] = (s0, b0)
+            elif len(to_fetch) > 1:
+                with ThreadPoolExecutor(max_workers=min(3, len(to_fetch)), thread_name_prefix='web-p') as pool:
+                    futs = [pool.submit(_do_fetch, idx_p, hit) for idx_p, hit in enumerate(to_fetch)]
+                    for fut in as_completed(futs):
+                        try:
+                            ip, src, blk = fut.result()
+                            fetched_by_idx[ip] = (src, blk)
+                        except Exception:
+                            pass
+            for idx_p in range(len(to_fetch)):
+                src, blk = fetched_by_idx.get(idx_p, (None, None))
+                if src and blk:
+                    sources.append(src)
+                    blocks.append(blk)
 
     context_block = f'{UNTRUSTED_DATA_HEADER}\n\n' + '\n\n---\n\n'.join(blocks) if blocks else ''
     return {

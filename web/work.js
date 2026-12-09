@@ -1814,6 +1814,12 @@
     event.preventDefault();
     if (!event.repeat && !$('work-run').disabled) $('work-form').requestSubmit();
   };
+  let forceReselectFiles = false;
+  $('work-reselect-files')?.addEventListener('click', () => {
+    forceReselectFiles = true;
+    closeWorkMenus();
+    message(uiText('下次发送时将重新选择参考文件。'));
+  });
   $('work-form').onsubmit = event => {
     event.preventDefault(); if ($('work-run').disabled) return;
     const draft = $('work-task').value;
@@ -1833,7 +1839,9 @@
                     include_file_list:false,permission,auto_summary:autoSummary,auto_rounds:autoRounds,
                     auto_files:autoFiles,
                     web_search:isWorkWebOn(),
+                    ...(forceReselectFiles ? {reselect_files:true} : {}),
                     ...(summaryModel ? {summary_model:summaryModel} : {})};
+      forceReselectFiles = false;
       const signature = JSON.stringify(body);
       if (lastSubmission?.signature !== signature) lastSubmission = {signature,id:crypto.randomUUID()};
       const next = await work('run',{...body,client_id:lastSubmission.id});
