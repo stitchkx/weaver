@@ -12,22 +12,18 @@
   border-radius: var(--radius, 12px);
   box-shadow: var(--shadow);
   overflow: hidden;
-  animation: mp-pop-in 170ms cubic-bezier(.2, .8, .2, 1) both;
-}
-@keyframes mp-pop-in {
-  from { opacity: 0; transform: translateY(6px) scale(.985); }
-  to { opacity: 1; transform: none; }
+  animation: panel-enter var(--motion-base) var(--ease-standard);
 }
 .mp-search-wrap { display: flex; align-items: center; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); background: var(--paper); }
-.mp-search { flex: 1 1 0; min-width: 0; width: 100%; padding: 6px 10px; font-size: 13px; border: 1px solid var(--line); border-radius: var(--radius, 8px); background: var(--surface); }
+.mp-search { flex: 1 1 0; min-width: 0; width: 100%; padding: calc(8px * var(--density)) 12px; font-size: 13px; border: 1px solid var(--line); border-radius: var(--radius, 8px); background: var(--surface); }
 .mp-unmask-btn { flex: none; width: 32px; height: 32px; padding: 0; display: grid; place-items: center; border: 1px solid var(--line); border-radius: var(--radius, 8px); background: var(--surface); color: var(--muted); cursor: pointer; font-size: 15px; line-height: 1; }
 .mp-unmask-btn:hover { background: var(--quiet); color: var(--ink); }
 .mp-unmask-btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--surface)); }
 .mp-body { display: grid; grid-template-columns: 104px minmax(0, 1fr); min-height: 0; flex: 1; }
-.mp-nav { display: flex; flex-direction: column; gap: 2px; padding: 6px; border-right: 1px solid var(--line); background: var(--rail); overflow: auto; }
-.mp-nav-btn { width: 100%; padding: 6px 8px; text-align: start; font-size: 12px; border-radius: var(--radius, 6px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color .14s ease; }
+.mp-nav { display: flex; flex-direction: column; gap: 2px; padding: 8px; border-right: 1px solid color-mix(in srgb, var(--line) 70%, transparent); background: var(--rail); overflow: auto; }
+.mp-nav-btn { width: 100%; padding: 6px 8px; text-align: start; font-size: 12px; border-radius: var(--radius, 6px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color var(--motion-fast) var(--ease-standard); }
 .mp-nav-btn[aria-selected="true"] { background: var(--surface); color: var(--accent); font-weight: 600; }
-.mp-list { overflow: auto; padding: 6px; min-width: 0; }
+.mp-list { overflow: auto; padding: 8px; min-width: 0; }
 .mp-group-title { padding: 6px 8px 3px; font-size: 11px; font-weight: 600; color: var(--muted); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .mp-group-err { font-size: 10.5px; font-weight: 500; color: #b91c1c; margin-left: auto; }
 .mp-footer { flex: none; border-top: 1px solid var(--line); background: var(--paper); padding: 4px 6px; display: flex; flex-direction: column; gap: 2px; }
@@ -37,7 +33,7 @@
 .mp-spin-icon { display: inline-block; width: 14px; text-align: center; }
 .mp-spin-icon.is-spinning { animation: mp-spin 0.8s linear infinite; }
 @keyframes mp-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-.mp-item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: var(--radius, 8px); cursor: pointer; transition: background-color .14s ease; min-width: 0; }
+.mp-item { display: flex; align-items: center; gap: 8px; padding: calc(8px * var(--density)); border-radius: var(--radius); cursor: pointer; transition: background-color var(--motion-fast) var(--ease-standard); min-width: 0; }
 .mp-item:hover, .mp-item.is-focused { background: var(--quiet); }
 .mp-item[aria-selected="true"] { background: color-mix(in srgb, var(--tint) 45%, var(--surface)); }
 .mp-item .ai-avatar { width: 28px; height: 28px; flex: none; }
