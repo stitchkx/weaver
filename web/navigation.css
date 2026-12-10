@@ -1,39 +1,39 @@
 /* Chat navigation and the full-window settings workspace. */
-#sidebar { padding: 17px 12px 10px; }
-.brand { margin-bottom: 17px; }
+#sidebar { padding: calc(16px * var(--density)) 12px 12px; }
+.brand { margin-bottom: 16px; }
 #new-chat { background: var(--quiet); color: var(--ink); }
 #new-chat:hover { background: var(--tint); }
 #history-search, #settings-search, #archive-search { width: 100%; min-width: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: var(--paper); }
 #history-search { margin-top: 8px; font-size: 13px; }
 .section-label { margin: 21px 10px 7px; letter-spacing: 0; }
-.history-row { display: flex; align-items: center; border-radius: 9px; }
+.history-row { display: flex; align-items: center; border-radius: var(--radius); }
 .history-row:has([aria-current="true"]), .history-row:hover, .history-row:focus-within { background: var(--quiet); }
 #history .history-row button { margin: 0; }
-#history .history-row > :first-child { min-width: 0; flex: 1; padding-block: 7px; }
+#history .history-row > :first-child { min-width: 0; flex: 1; padding-block: calc(8px * var(--density)); }
 #history [aria-current="true"] { box-shadow: none; }
 #history .history-more { flex: none; width: 34px; padding: 4px; text-align: center; font: 19px/1 var(--sans); color: var(--muted); }
 #history .history-inline-action { flex: none; width: auto; padding: 3px 6px; font-size: 11px; color: var(--muted); border-radius: 6px; }
 #history .history-inline-action:hover { color: var(--accent); background: var(--surface); }
 @media (hover:hover) { .history-row:not(:hover,:focus-within,:has([aria-current="true"])) :is(.history-more, .history-inline-action) { opacity: 0; } }
-.history-menu { position: fixed; inset: auto; margin: 0; min-width: 140px; padding: 5px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
+.history-menu { position: fixed; inset: auto; margin: 0; min-width: 140px; padding: 4px; background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
 .history-menu button { width: 100%; padding: 9px 12px; text-align: start; }
 .side-tool { margin-top: 2px; }
 .topbar { min-height: 52px; }
 .column { width: min(92%, calc(960px * var(--ui-scale))); }
-.message { margin-bottom: clamp(20px, 3vh, 30px); }
+.message { margin-bottom: calc(24px * var(--density)); }
 .author { margin-bottom: 5px; }
 .bubble { line-height: 1.72; }
 #preferences { inset: 0; width: 100%; height: 100dvh; max-width: none; max-height: none; border: 0; border-radius: 0; margin: 0; background: var(--paper); }
 #preferences[open] { display: flex; flex-direction: column; }
-#preferences .dialog-head { padding: 10px clamp(14px, 2vw, 32px); min-height: 54px; }
+#preferences .dialog-head { padding: calc(12px * var(--density)) clamp(16px, 2vw, 24px); min-height: 54px; }
 #preferences .dialog-head button { width: auto; padding: 6px 12px; font: inherit; }
 .settings-layout { display: grid; grid-template-columns: clamp(calc(200px * var(--ui-scale)), 19vw, calc(310px * var(--ui-scale))) minmax(0,1fr); flex: 1; height: auto; min-height: 0; }
-.settings-nav { display: block; padding: 18px 14px; overflow: auto; }
+.settings-nav { display: block; padding: calc(16px * var(--density)) 12px; overflow: auto; }
 .settings-group { margin-top: 21px; }
 .settings-group h3 { font: 550 12px/1.4 var(--sans); color: var(--muted); padding-inline: 10px; margin: 0 0 5px; }
 .settings-nav button { width: 100%; margin: 1px 0; padding: 8px 11px; text-align: start; }
 .settings-nav button[aria-current] { background: var(--quiet); color: var(--ink); }
-.settings-content { padding: clamp(24px, 4vw, 60px) clamp(22px, 5vw, 84px); }
+.settings-content { padding: calc(24px * var(--density)) clamp(16px, 4vw, 64px); }
 .settings-content > * { max-width: min(94%, calc(1080px * var(--ui-scale))); margin-inline: auto; }
 #preferences [data-page] > h3, .settings-heading h3 { font-size: clamp(21px, 2vw, 30px); }
 #archive-search { margin: 20px 0 8px; }
@@ -43,7 +43,7 @@
 @media (max-width:720px) {
   .column { width: calc(100% - 26px); }
   .settings-layout { display: block; overflow: hidden; }
-  .settings-nav, .settings-content { height: 100%; padding: 16px; }
+  .settings-nav, .settings-content { height: 100%; padding: calc(16px * var(--density)); }
   #preferences.browse .settings-content, #preferences:not(.browse) .settings-nav { display: none; }
   .settings-nav button, .archive-row button { min-height: 44px; }
   #history .history-more { width: 44px; }
