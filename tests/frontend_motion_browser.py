@@ -67,6 +67,26 @@ async def main():
                   document.documentElement.dataset.uiAnimations = 'true';
                 }''')
                 await check_motion(page, disabled=False)
+                step_motion = await page.evaluate('''async () => {
+                  const host = document.createElement('div');
+                  document.body.append(host);
+                  const controller = window.weaverStepTimeline.createController(host);
+                  const first = { id: 'one', state: 'running', text: '一' };
+                  controller.upsert(first);
+                  const original = host.querySelector('.step-item');
+                  const entry = row => row.getAnimations().find(a => a.animationName === 'content-enter');
+                  await entry(original).finished;
+                  controller.upsert({ ...first, text: '二' });
+                  const repeatedOnUpdate = Boolean(entry(original));
+                  controller.upsert({ id: 'two', state: 'running', text: '三' });
+                  const rows = host.querySelectorAll('.step-item');
+                  const result = [rows.length, rows[0] === original, repeatedOnUpdate,
+                    Boolean(entry(original)), Boolean(entry(rows[1]))];
+                  controller.clear();
+                  host.remove();
+                  return result;
+                }''')
+                assert step_motion == [2, True, False, False, True], step_motion
                 await page.evaluate("document.documentElement.dataset.uiAnimations = 'false'")
                 await check_motion(page, disabled=True)
                 await page.evaluate("document.documentElement.dataset.uiAnimations = 'true'")

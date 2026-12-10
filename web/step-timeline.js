@@ -141,7 +141,15 @@ window.weaverStepTimeline = (() => {
         }
         nextNodes.push(li);
       }
-      list.replaceChildren(...nextNodes);
+      const retained = new Set(nextNodes);
+      for (const li of Array.from(list.children)) {
+        if (!retained.has(li)) li.remove();
+      }
+      // Keep rows already in place mounted so updating a step cannot replay its entry animation.
+      for (const [index, li] of nextNodes.entries()) {
+        const current = list.children[index];
+        if (current !== li) list.insertBefore(li, current || null);
+      }
     }
 
     function upsert(ev) {
