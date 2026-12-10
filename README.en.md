@@ -8,15 +8,16 @@ English · [简体中文](README.md) · [Security](SECURITY.md)
 
 | Mode | What you can do |
 | --- | --- |
-| **Chat** | Talk with multiple models in a shared conversation. Mention a specific model, mute a participant, or resume a previous chat. |
-| **Work** | Group threads by local project, pin conversations, and set a default project. Ask models for proposals, compare file changes, and preview or download the files you approve. |
+| **Chat** | Talk with 1–8 models across 1–5 discussion rounds per message, with Lead Writer summaries, mentions, muting, and resumable history. |
+| **Work** | Group threads by local project, browse files in the right-hand Explorer (`Ctrl+Shift+E`), auto-select or pin references, and use 4 write tiers: Read only, Confirm writes (default), Auto-write new files, or Auto-write all (writes Windows only; browser preview is read-only). |
+| **Web research (optional)** | Built-in weather, Wikipedia, and pasted HTTPS URLs; web search when configured with Brave, Tavily, or SearXNG. External services are contacted only when web research is enabled. |
 
 ## Get started
 
 1. Download the Windows x64 or ARM64 desktop ZIP for your computer from [GitHub Releases](https://github.com/stitchkx/weaver/releases). Extract the whole folder and launch `Weaver.exe`. Weaver uses Microsoft Edge WebView2. The ARM64 build also needs Microsoft .NET Desktop Runtime 8.0 or later for ARM64.
 2. From **Settings → Appearance**, choose **English** or **简体中文**. Some advanced panels and provider errors may still appear in Chinese. User content and model replies keep their original language.
 3. Connect a model. Start [Magpie](https://github.com/yetone/magpie) on the same computer or configure a provider under **Settings → Providers**. By default, Weaver checks for a Magpie-compatible gateway at `127.0.0.1:3425`. If the gateway uses another port, set it in the Magpie settings panel. Installing Magpie and signing in are separate steps. Weaver does not import its account files.
-4. To work with files, switch to **Work**, add a project folder, and pick one to three models. The menu above the composer can save that folder as the default. The permissions menu offers **Read only** and **Confirm writes**. In the latter mode, select a proposal, review its diff, and approve it to write the file.
+4. To work with files, switch to **Work**, add a project folder, browse files in the right-hand **Explorer** (`Ctrl+Shift+E`), and pick one to five models. The menu above the composer can save that folder as the default. Permissions support four tiers: **Read only**, **Confirm writes** (default), **Auto-write new files**, and **Auto-write all**. Auto-write tiers are off by default; deletions, sensitive files (`.env`, keys, certificates), and files over 1 MB always require confirmation, and auto-applied writes can be undone (writes Windows only; browser preview is read-only).
 
 If you are upgrading from v0.1.0, close the old app, download the new ZIP from GitHub Releases, and extract it into a new folder. `Weaver.exe` opens with your existing local records.
 
@@ -28,7 +29,7 @@ In a test project, choose **Reference files → Fetch weather to draft**, then e
 
 ## Your data and model accounts
 
-Weaver ships without API keys, subscription sessions, chat history, or workspace files. Your application records are stored on your computer. Model providers receive the messages and context you send them. In Work mode, selected files supply their contents. Use the composer’s directory-list control to opt in to sharing a list of relative paths and see how many paths will be sent.
+Weaver ships without API keys, subscription sessions, chat history, or workspace files. Your application records are stored on your computer. Model providers receive the messages and context you send them. By default, Weaver does not send the project's filename list; it automatically selects relevant reference files and includes any files you pin.
 
 See [Model providers and subscriptions](docs/SUBSCRIPTIONS.en.md) for supported subscription keys, official API presets, and custom endpoints. The app is free to download. Providers bill under their own account terms.
 
@@ -59,4 +60,4 @@ Visit GitHub Issues to suggest a feature or report a reproducible problem. Use a
 
 ## License
 
-Weaver is free to use under the [PolyForm Noncommercial 1.0.0 license](LICENSE.md). See [NOTICE](NOTICE) for the required copyright notice.
+Weaver is free to use under the [PolyForm Noncommercial 1.0.0 license](LICENSE.md). See [NOTICE](NOTICE) for the required copyright notice. Built-in AI character avatars and provider brand icons are not covered by this license; see [NOTICE](NOTICE), [web/avatars/ai-girls/CREDITS.md](web/avatars/ai-girls/CREDITS.md), and [web/brands/CREDITS.md](web/brands/CREDITS.md).
