@@ -444,8 +444,8 @@ class WorkMode:
                 reselect_files = data.get('reselect_files', False)
                 if permission not in VALID_PERMISSIONS:
                     raise self.problem(400, '工作权限无效。')
-                if self.browser_preview:
-                    permission = READ_ONLY
+                if self.browser_preview and permission != READ_ONLY:
+                    raise self.problem(403, '浏览器预览版的工作目录为只读。')
                 if isinstance(models, list) and len(models) > 5:
                     raise self.problem(400, '最多选择 5 位成员。')
                 if (type(include_file_list) is not bool or type(auto_summary) is not bool
