@@ -96,7 +96,7 @@ async def exercise(page, output, calls, allow_plan):
     async def verify_running_step():
         try:
             preparing = page.locator('#work-prep-timeline [data-step-id="split-task"]')
-            await expect(preparing).to_be_visible()
+            await expect(preparing).to_be_in_viewport()
             await expect(preparing).to_have_attribute('data-state', 'running')
             await expect(preparing.locator('.step-text')).to_have_text('正在规划分工…')
         finally:
@@ -147,9 +147,10 @@ async def exercise(page, output, calls, allow_plan):
     await page.keyboard.press('Escape')
 
     await page.evaluate("window.weaverI18n.setLanguage('zh-CN')")
-    await page.locator('#work-new').click()
-    await expect(page.locator('#work-job-task')).to_be_hidden()
-    await submit_task(page, SKIP_TASK)
+    await page.locator('#work-scroll').evaluate('(chat) => { chat.scrollTop = chat.scrollHeight; }')
+    allow_plan.clear()
+    await submit_task(page, SKIP_TASK, verify_running_step)
+    await expect(page.locator('#work-prep-timeline')).to_be_hidden()
     await open_timeline(page)
     await expect(split_step.locator('.step-text')).to_have_text('未生成分工，按原任务进行')
     await page.evaluate("window.weaverI18n.setLanguage('en')")
