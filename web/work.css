@@ -68,6 +68,23 @@ body.work-mode .topbar { position:absolute; inset:0 0 auto auto; padding:0 14px;
 .work-side-section { margin:22px 0 0; }
 .work-side-section h2, .work-side-section > summary { margin:0 0 5px; padding:4px 6px; font-size:13px; font-weight:600; color:var(--muted); }
 #work-routes, #work-files { max-height:min(32dvh,265px); overflow:auto; overscroll-behavior:contain; padding:3px; color:var(--muted); font-size:13px; }
+#work-groups { padding-bottom:8px; margin-bottom:8px; border-bottom:1px solid var(--line); font-size:13px; }
+#work-groups h3 { margin:0 0 4px; font-size:14px; }
+#work-group-list { display:grid; gap:4px; margin-bottom:6px; }
+#work-group-status:empty { margin:0; }
+.work-group-row, .work-route-choice, .work-group-actions { display:flex; align-items:center; flex-wrap:wrap; gap:4px; }
+.work-group-apply, .work-route-choice > label { flex:1 1 12ch; min-width:0; text-align:start; overflow-wrap:anywhere; }
+.work-group-apply small, .work-route-role-label { display:block; color:var(--muted); }
+.work-route-role-label:empty { display:none; }
+.work-group-actions button, #work-group-save, .work-group-row button, .work-route-choice button { border:1px solid var(--line); }
+#work-group-editor { margin-top:8px; }
+#work-group-fields { min-width:0; margin:0; padding:8px; border:1px solid var(--line); border-radius:7px; }
+#work-group-members { display:grid; gap:8px; margin-block:8px; }
+.work-group-member { display:grid; gap:5px; min-width:0; margin:0; border:1px solid var(--line); border-radius:7px; }
+.work-member-field { display:grid; gap:3px; min-width:0; color:var(--muted); }
+.work-member-field :is(input, textarea, select) { width:100%; min-width:0; padding:5px 7px; border:1px solid var(--line); border-radius:7px; background:var(--paper); color:var(--ink); font:inherit; }
+.work-member-field textarea { resize:vertical; }
+.work-route-role { display:grid; gap:4px; padding:4px 8px 8px; }
 .work-auto-settings { margin-top:10px; padding-top:10px; border-top:1px solid var(--line); display:grid; gap:8px; font-size:13px; }
 .work-auto-field { display:grid; gap:4px; color:var(--muted); }
 .work-auto-field select { width:100%; min-width:0; padding:6px 8px; border:1px solid var(--line); border-radius:7px; background:var(--paper); color:var(--ink); }

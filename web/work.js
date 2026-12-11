@@ -3,6 +3,36 @@
   const work = (path, body) => json(`/api/work/${path}`, body);
   const uiText = window.weaverI18n.t;
   window.weaverI18n.addMessages({en:{
+    '我的群组': 'My groups',
+    '暂无已保存的群组。': 'No saved groups yet.',
+    '保存当前选择为群组': 'Save current selection as a group',
+    '新建群组': 'New group',
+    '编辑群组': 'Edit group',
+    '群组名称': 'Group name',
+    '添加成员': 'Add member',
+    '保存群组': 'Save group',
+    '应用 {name}': 'Apply {name}',
+    '编辑': 'Edit',
+    '{count} 位成员': 'Members: {count}',
+    '成员 {number}': 'Member {number}',
+    '模型': 'Model',
+    '模型不可用：{model}': 'Model unavailable: {model}',
+    '上移': 'Move up',
+    '下移': 'Move down',
+    '移除成员': 'Remove member',
+    '设置角色': 'Set role',
+    '设置 {model} 的角色': 'Set role for {model}',
+    '角色标签': 'Role label',
+    '角色提示词': 'Role prompt',
+    '角色提示词最多 2000 个字符，且不能含空字符。': 'Role prompts can contain up to 2,000 characters and cannot contain null characters.',
+    '群组名称须为 1–80 个字符，且不能含换行或空字符。': 'Enter a group name of 1–80 characters without line breaks or null characters.',
+    '角色标签最多 40 个字符，提示词最多 2000 个字符，两者均不能含空字符。': 'Role labels can contain up to 40 characters and prompts up to 2,000. Neither can contain null characters.',
+    '无法加载群组。': 'Could not load groups.',
+    '无法保存群组。': 'Could not save the group.',
+    '无法删除群组。': 'Could not delete the group.',
+    '删除群组「{name}」？': 'Delete group “{name}”?',
+    '群组中模型 {models} 有多个不同角色，本次只能使用首个角色。': 'These models have conflicting group roles. Only the first role for each will be used: {models}.',
+    '已跳过不可用的模型：{models}。': 'Skipped unavailable models: {models}.',
     '可附 {count} 个相对路径': '{count} relative paths available to share',
     '可附 {count} 个相对路径，共 {total} 个（清单已截断）': '{count} of {total} relative paths available to share (list truncated)',
     '目录清单不可用': 'File listing unavailable',
@@ -197,6 +227,10 @@
   let busy = false, timer, pollVersion = 0, previewVersion = 0;
   let lastSubmission = null;
   const files = new Set(), participants = new Set(), picks = new Map();
+  const participantRoles = new Map();
+  const workGroups = new Map();
+  let groupEditor = null, groupRequest = null, groupSaving = false, groupLoadFailed = false;
+  let groupStatus = [];
   let filePaths = null, draftScope = null;
   const pendingDrafts = new Map(), draftWrites = new Map();
   const declinedProjects = new Set();
@@ -770,10 +804,17 @@
       button.disabled = busy || active();
     }
     for (const [id,set,max] of [['work-files',files,12],['work-tree',files,12],['work-routes',participants,5]]) {
-      for (const input of $(id).querySelectorAll('input')) {
+      for (const input of $(id).querySelectorAll('input[type="checkbox"]')) {
         if (set === files) input.checked = set.has(input.value);
         input.disabled = busy || (!input.checked && set.size >= max);
       }
+    }
+    syncGroupControls();
+    for (const row of $('work-routes').querySelectorAll('[data-work-route]')) {
+      const roleButton = row.querySelector('[data-work-role-edit]');
+      roleButton.hidden = !participants.has(row.dataset.workRoute);
+      roleButton.disabled = busy;
+      for (const input of row.querySelectorAll('[data-work-role-field]')) input.disabled = busy;
     }
     syncAutoSummaryControls();
     document.dispatchEvent(new CustomEvent('work:file-selection',{detail:{selected:new Set(files), busy}}));
@@ -784,9 +825,242 @@
     input.onchange = () => change(input.checked);
     label.append(input,element('span',text)); return label;
   }
+  function emptyMember(model) {
+    return {model,role_label:'',role_prompt:''};
+  }
+  function groupButton(label, handler, accessibleName) {
+    const button = element('button',uiText(label));
+    button.type = 'button';
+    button.onclick = handler;
+    if (accessibleName) button.setAttribute('aria-label',accessibleName);
+    return button;
+  }
+  function memberField(label, input) {
+    const field = element('label',undefined,'work-member-field');
+    field.append(element('span',uiText(label)),input);
+    return field;
+  }
+  function roleFields(member, onChange) {
+    return [['role_label','角色标签','input'],['role_prompt','角色提示词','textarea']].map(([key,label,tag]) => {
+      const input = element(tag);
+      if (tag === 'textarea') input.rows = 3;
+      input.value = member[key];
+      input.dataset.workRoleField = key;
+      input.oninput = () => {
+        member[key] = input.value;
+        onChange?.();
+      };
+      return memberField(label,input);
+    });
+  }
+  function validRoleText(value, limit) {
+    return !value.includes('\0') && [...value].length <= limit;
+  }
+  function showGroupStatus() {
+    const notices = groupLoadFailed ? [['无法加载群组。'],...groupStatus] : groupStatus;
+    $('work-group-status').textContent = notices.map(([key,values]) => uiText(key,values)).join(' ');
+  }
+  function setGroupStatus(...notices) {
+    groupStatus = notices;
+    showGroupStatus();
+  }
+  function syncGroupControls() {
+    const locked = busy || groupSaving;
+    $('work-group-save').disabled = locked || !participants.size;
+    $('work-group-fields').disabled = locked;
+    $('work-group-add').disabled = !routes.length || (groupEditor?.members.length ?? 0) >= 5;
+    for (const button of $('work-group-list').querySelectorAll('button')) button.disabled = locked;
+  }
+  function showGroups() {
+    const list = $('work-group-list');
+    list.replaceChildren(...Array.from(workGroups,([id,group]) => {
+      const row = element('div',undefined,'work-group-row');
+      row.dataset.workGroupId = id;
+      row.setAttribute('role','group');
+      row.setAttribute('aria-label',group.name);
+      const preview = group.members.map(member => member.role_label || routeLabel(member.model)).join(' · ');
+      const apply = groupButton('',() => applyGroup(group),uiText('应用 {name}',{name:group.name}));
+      apply.className = 'work-group-apply';
+      apply.append(element('strong',group.name),' ',element('small',`${uiText('{count} 位成员',{count:group.members.length})} · ${preview}`));
+      const edit = groupButton('编辑',() => openGroupEditor(id));
+      const remove = groupButton('删除',() => void removeGroup(id,group.name));
+      apply.dataset.workGroupAction = 'apply';
+      edit.dataset.workGroupAction = 'edit';
+      remove.dataset.workGroupAction = 'remove';
+      row.append(apply,edit,remove);
+      return row;
+    }));
+    if (!workGroups.size && !groupLoadFailed) list.append(element('p',uiText('暂无已保存的群组。')));
+    syncGroupControls();
+  }
+  function refreshGroups() {
+    if (groupSaving || groupRequest) return groupRequest;
+    groupRequest = work('groups').then(({groups}) => {
+      workGroups.clear();
+      for (const [id,group] of Object.entries(groups)) workGroups.set(id,group);
+      groupLoadFailed = false;
+    }).catch(() => {
+      groupLoadFailed = true;
+    }).finally(() => {
+      groupRequest = null;
+      showGroups();
+      showGroupStatus();
+    });
+    return groupRequest;
+  }
+  function applyGroup(group) {
+    const unavailable = new Set(), conflicts = new Set();
+    participants.clear();
+    participantRoles.clear();
+    for (const member of group.members) {
+      const {model,role_label,role_prompt} = member;
+      if (!routes.includes(model)) {
+        unavailable.add(model);
+        continue;
+      }
+      const first = participantRoles.get(model);
+      if (first) {
+        if (role_label !== first.role_label || role_prompt !== first.role_prompt) conflicts.add(model);
+        continue;
+      }
+      participants.add(model);
+      participantRoles.set(model,{...member});
+    }
+    const notices = [];
+    if (conflicts.size) notices.push(['群组中模型 {models} 有多个不同角色，本次只能使用首个角色。',{models:[...conflicts].join(', ')}]);
+    if (unavailable.size) notices.push(['已跳过不可用的模型：{models}。',{models:[...unavailable].join(', ')}]);
+    setGroupStatus(...notices);
+    showRoutes();
+    controls();
+    if (notices.length) $('work-group-status').scrollIntoView({block:'nearest'});
+  }
+  function showGroupEditor() {
+    $('work-group-editor').hidden = !groupEditor;
+    const container = $('work-group-members');
+    container.replaceChildren();
+    if (!groupEditor) return;
+    const {id,members} = groupEditor;
+    $('work-group-editor-title').textContent = uiText(id ? '编辑群组' : '新建群组');
+    container.append(...members.map((member,index) => {
+      const row = element('fieldset',undefined,'work-group-member');
+      row.dataset.workGroupMember = String(index);
+      const model = element('select');
+      model.dataset.workGroupModel = '';
+      for (const route of routes) model.add(new Option(routeLabel(route),route));
+      if (!routes.includes(member.model)) model.add(new Option(uiText('模型不可用：{model}',{model:member.model}),member.model));
+      model.value = member.model;
+      model.onchange = () => { member.model = model.value; };
+      const move = (offset,action) => {
+        const neighbor = index + offset;
+        [members[index],members[neighbor]] = [members[neighbor],members[index]];
+        showGroupEditor();
+        const row = container.children[neighbor];
+        (row.querySelector(`[data-work-group-member-action="${action}"]:not(:disabled)`) || row.querySelector('select')).focus();
+      };
+      const actions = element('div',undefined,'work-group-actions');
+      const up = groupButton('上移',() => move(-1,'up'));
+      const down = groupButton('下移',() => move(1,'down'));
+      const remove = groupButton('移除成员',() => {
+        members.splice(index,1);
+        showGroupEditor();
+        container.children[Math.min(index,members.length - 1)].querySelector('select').focus();
+      });
+      up.dataset.workGroupMemberAction = 'up';
+      down.dataset.workGroupMemberAction = 'down';
+      remove.dataset.workGroupMemberAction = 'remove';
+      up.disabled = index === 0;
+      down.disabled = index === members.length - 1;
+      remove.disabled = members.length === 1;
+      actions.append(up,down,remove);
+      row.append(element('legend',uiText('成员 {number}',{number:index + 1})),memberField('模型',model),...roleFields(member),actions);
+      return row;
+    }));
+    syncGroupControls();
+  }
+  function openGroupEditor(id = null) {
+    const group = id ? workGroups.get(id) : null;
+    const members = group?.members ?? Array.from(participants,model => participantRoles.get(model) ?? emptyMember(model));
+    groupEditor = {id,members:members.map(member => ({...member}))};
+    $('work-group-name').value = group?.name ?? '';
+    showGroupEditor();
+    $('work-group-name').focus();
+  }
+  function closeGroupEditor(id = groupEditor?.id, action = 'edit') {
+    groupEditor = null;
+    showGroupEditor();
+    const button = id && $('work-group-list').querySelector(`[data-work-group-id="${CSS.escape(id)}"] [data-work-group-action="${action}"]`);
+    (button || $('work-group-save')).focus();
+  }
+  async function saveGroup(event) {
+    event.preventDefault();
+    if (!groupEditor || busy || groupSaving) return;
+    const name = $('work-group-name').value;
+    const {id,members} = groupEditor;
+    if (!name.trim() || /[\r\n\0]/.test(name) || [...name.trim()].length > 80) {
+      setGroupStatus(['群组名称须为 1–80 个字符，且不能含换行或空字符。']);
+      $('work-group-name').focus();
+      return;
+    }
+    const invalid = members.findIndex(member => !validRoleText(member.role_label,40) || !validRoleText(member.role_prompt,2000));
+    if (invalid !== -1) {
+      setGroupStatus(['角色标签最多 40 个字符，提示词最多 2000 个字符，两者均不能含空字符。']);
+      const field = validRoleText(members[invalid].role_label,40) ? 'role_prompt' : 'role_label';
+      $('work-group-members').children[invalid].querySelector(`[data-work-role-field="${field}"]`).focus();
+      return;
+    }
+    groupSaving = true;
+    syncGroupControls();
+    let savedId;
+    try {
+      await groupRequest;
+      const result = await (id ? work('group/update',{group_id:id,name,members}) : work('group/create',{name,members}));
+      savedId = result.group_id;
+      workGroups.set(savedId,result.group);
+      setGroupStatus();
+    } catch {
+      setGroupStatus(['无法保存群组。']);
+    } finally {
+      groupSaving = false;
+      showGroups();
+    }
+    if (savedId) closeGroupEditor(savedId,'apply');
+  }
+  async function removeGroup(id, name) {
+    if (!confirm(uiText('删除群组「{name}」？',{name}))) return;
+    groupSaving = true;
+    syncGroupControls();
+    let removed = false;
+    try {
+      await groupRequest;
+      await work('group/remove',{group_id:id});
+      workGroups.delete(id);
+      removed = true;
+      setGroupStatus();
+    } catch {
+      setGroupStatus(['无法删除群组。']);
+    } finally {
+      groupSaving = false;
+      showGroups();
+    }
+    if (removed && groupEditor?.id === id) closeGroupEditor();
+    if ($('work-members-panel').matches(':popover-open')) {
+      ($('work-group-list').querySelector('button') || $('work-model-picker-btn')).focus();
+    }
+  }
   function toggleSet(set,key,checked) {
     if (checked) set.add(key); else set.delete(key);
     if (set === files) draftChanged('files');
+    if (set === participants && !checked) {
+      participantRoles.delete(key);
+      const row = $('work-routes').querySelector(`[data-work-route="${CSS.escape(key)}"]`);
+      if (row) {
+        row.querySelector('[data-work-role-edit]').setAttribute('aria-expanded','false');
+        const fields = row.querySelector('.work-route-role');
+        fields.replaceChildren();
+        fields.hidden = true;
+        row.querySelector('.work-route-role-label').textContent = '';
+      }
+    }
     controls();
   }
   function workAvatar(model, sizePx, badgeInfo = null) {
@@ -827,12 +1101,45 @@
     const badges = window.weaverAvatars?.computeFamilyBadges
       ? window.weaverAvatars.computeFamilyBadges(selectedArr.map((m, i) => ({id: m, model: m, idx: i})))
       : new Map();
-    $('work-routes').replaceChildren(...routes.map(route => {
+    $('work-routes').replaceChildren(...routes.map((route,index) => {
       const label = checkbox(routeLabel(route), participants.has(route), on => toggleSet(participants,route,on));
       label.querySelector('input').value = route;
       const av = workAvatar(route, 40, participants.has(route) ? badges.get(route) : null);
       if (av) label.insertBefore(av, label.querySelector('span'));
-      return label;
+      const row = element('div');
+      row.dataset.workRoute = route;
+      const choice = element('div',undefined,'work-route-choice');
+      const roleLabel = element('small',participantRoles.get(route)?.role_label,'work-route-role-label');
+      roleLabel.id = `work-route-role-label-${index}`;
+      const routeInput = label.querySelector('input');
+      routeInput.setAttribute('aria-label',routeLabel(route));
+      routeInput.setAttribute('aria-describedby',roleLabel.id);
+      label.querySelector('span').append(roleLabel);
+      const fields = element('div',undefined,'work-route-role');
+      fields.id = `work-route-role-${index}`;
+      fields.hidden = true;
+      const edit = groupButton('设置角色',() => {
+        fields.hidden = !fields.hidden;
+        edit.setAttribute('aria-expanded',String(!fields.hidden));
+        if (fields.hidden) return;
+        if (!fields.childElementCount) {
+          const member = participantRoles.get(route) || emptyMember(route);
+          fields.append(...roleFields(member,() => {
+            participantRoles.set(route,member);
+            roleLabel.textContent = member.role_label;
+          }));
+        }
+        fields.querySelector('input').focus();
+      });
+      edit.dataset.workRoleEdit = '';
+      edit.hidden = !participants.has(route);
+      edit.disabled = busy;
+      edit.setAttribute('aria-label',uiText('设置 {model} 的角色',{model:routeLabel(route)}));
+      edit.setAttribute('aria-controls',fields.id);
+      edit.setAttribute('aria-expanded','false');
+      choice.append(label,edit);
+      row.append(choice,fields);
+      return row;
     }));
     if (!routes.length) {
       const settings = element('button',uiText('配置模型供应商')); settings.type = 'button';
@@ -1312,6 +1619,7 @@
   }
   function showJobModels(record) {
     participants.clear();
+    participantRoles.clear();
     for (const call of record.calls) if (call.phase === 'proposal' && routes.includes(call.model)) participants.add(call.model);
     showRoutes();
   }
@@ -1759,9 +2067,15 @@
     const wasUnavailable = catalogUnavailable;
     catalogUnavailable = catalog.status === 'rejected';
     routes = catalogUnavailable ? [] : catalog.value.models;
-    for (const route of participants) if (!routes.includes(route)) participants.delete(route);
+    for (const route of participants) {
+      if (!routes.includes(route)) {
+        participants.delete(route);
+        participantRoles.delete(route);
+      }
+    }
     if (job && (wasUnavailable || workspace?.id !== previousWorkspace || threadId(job) !== previousThread)) showJobModels(job);
     else showRoutes();
+    if (groupEditor) showGroupEditor();
     if (navigation.status === 'rejected') throw navigation.reason;
   }
   function placeModeSwitch() {
@@ -1820,9 +2134,19 @@
   $('work-members-panel').addEventListener('toggle',event => {
     if (event.newState === 'open') {
       void ensurePreferencesLoaded().then(syncAutoSummaryControls);
-      $('work-routes').querySelector('input:not(:disabled),button')?.focus();
+      void refreshGroups();
+      $('work-groups-title').focus({preventScroll:true});
     }
   });
+  $('work-group-save').onclick = () => openGroupEditor();
+  $('work-group-editor').onsubmit = saveGroup;
+  $('work-group-cancel').onclick = () => closeGroupEditor();
+  $('work-group-add').onclick = () => {
+    const model = routes.find(route => !groupEditor.members.some(member => member.model === route)) ?? routes[0];
+    groupEditor.members.push(emptyMember(model));
+    showGroupEditor();
+    $('work-group-members').lastElementChild.querySelector('select').focus();
+  };
   $('work-model-picker-btn')?.addEventListener('click', () => {
     if (!window.weaverModelPicker) return;
     window.weaverModelPicker.open({
@@ -1907,6 +2231,9 @@
   window.addEventListener('weaver:send-shortcut-change',controls);
   window.addEventListener('weaver:languagechange',() => {
     showProjects(); showRoutes(); showFiles(); showFolder(); showJob(job,true);
+    if (!groupRequest) showGroups();
+    showGroupEditor();
+    showGroupStatus();
   });
   $('work-task').oninput = () => { draftChanged('text'); sizeDraft(); controls(); };
   $('work-task').addEventListener('compositionstart',() => { composing = true; });
@@ -1929,9 +2256,20 @@
       submitDiscussion(draft,draft);
       return;
     }
+    const models = [...participants];
+    const roles = Object.fromEntries(models.flatMap(model => {
+      const prompt = participantRoles.get(model)?.role_prompt;
+      return prompt ? [[model,prompt]] : [];
+    }));
+    if (Object.values(roles).some(prompt => !validRoleText(prompt,2000))) {
+      const reason = '角色提示词最多 2000 个字符，且不能含空字符。';
+      setGroupStatus([reason]);
+      message(uiText(reason));
+      $('work-members-panel').showPopover();
+      return;
+    }
     void action(async () => {
       await ensurePreferencesLoaded();
-      const models = [...participants];
       const autoSummary = getAutoSummaryPref();
       const autoRounds = getAutoRoundsPref();
       const chosenSummary = $('work-summary-model')?.value;
@@ -1941,6 +2279,7 @@
                     include_file_list:false,permission,auto_summary:autoSummary,auto_rounds:autoRounds,
                     auto_files:autoFiles,
                     web_search:isWorkWebOn(),
+                    ...(Object.keys(roles).length ? {roles} : {}),
                     ...(forceReselectFiles ? {reselect_files:true} : {}),
                     ...(summaryModel ? {summary_model:summaryModel} : {})};
       forceReselectFiles = false;
@@ -2041,6 +2380,7 @@
       onConfirm: async chosen => {
         const next = await work('fork', {workspace_id: workspace.id, models: chosen, client_id: crypto.randomUUID()});
         participants.clear();
+        participantRoles.clear();
         for (const m of chosen) participants.add(m);
         showRoutes();
         files.clear();

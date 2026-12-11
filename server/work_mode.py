@@ -27,6 +27,7 @@ from . import work_read_tools
 from .work_search import search_files
 from .work_history import WorkProjects, thread_record, workspace_binding
 from .redaction import has_residual_placeholder
+from .agent_groups import AgentGroups, valid_role_prompt
 
 READ_ONLY = 'read_only'
 CONFIRM_WRITE = 'confirm_write'
@@ -223,6 +224,7 @@ class WorkMode:
         self.closing = False
         self.history = None
         self.projects = None
+        self.groups = None
         self.receipts = {}
         self.pending_starts = {}
         self._auto_select_tasks = set()
@@ -272,6 +274,11 @@ class WorkMode:
         if self.projects is None:
             self.projects = WorkProjects(self.service().store.path.parent)
         return self.projects
+
+    def group_registry(self):
+        if self.groups is None:
+            self.groups = AgentGroups(self.service().store.path.parent)
+        return self.groups
 
     def activate_project(self, files, project_id, project):
         if self.job:
@@ -465,6 +472,12 @@ class WorkMode:
                         or not isinstance(paths, list) or len(paths) > 12 or any(not safe_path(p) for p in paths)
                         or len({p.casefold() for p in paths}) != len(paths)):
                     raise self.problem(400, '任务、模型或文件选择无效。')
+                roles = data.get('roles', {})
+                if (not isinstance(roles, dict)
+                        or any(model not in models or not valid_role_prompt(prompt) for model, prompt in roles.items())):
+                    raise self.problem(400, '角色提示词必须对应所选模型，且不超过 2000 字符。')
+                for prompt in roles.values():
+                    prompt.encode('utf8')
                 task.encode('utf8')
                 service = self.service()
                 direct = await self.authorized(models)
@@ -634,6 +647,13 @@ class WorkMode:
                     or any(any(c.get('text_omitted') for c in t.get('changes', [])) for t in context.get('conversation', []))
                     or context.get('workspace_file_list', {}).get('truncated')
                 )
+                active_roles = {model: roles[model] for model in active_models if roles.get(model)}
+                if active_roles:
+                    context_limit = self.max_input()
+                    for i, model in enumerate(active_models, 1):
+                        seat_messages = self.seat_messages(messages, f's{i}', model, active_roles.get(model, ''))
+                        if estimate_messages(seat_messages) > context_limit:
+                            raise self.problem(413, '任务上下文过长，请缩短角色提示词或减少参考资料。')
                 self.ensure_capacity(len(active_models))
                 jid = secrets.token_hex(16)
                 tid = self.job.get('thread_id', self.job['id']) if self.job else jid
@@ -650,6 +670,8 @@ class WorkMode:
                                 steps=prep_steps,
                                 pinned_messages=list(self.job.get('pinned_messages', [])) if self.job else [],
                                 context_truncated=context_truncated)
+                if active_roles:
+                    self.job['roles'] = active_roles
                 # Keep fetched web page bodies in memory only (never persist to discussion_context on disk)
                 disk_context = {k: v for k, v in context.items() if k not in ('web_research', 'web_research_data', 'web_research_notice')}
                 self.job['discussion_context'] = dict(base=base, context=disk_context)
@@ -984,6 +1006,16 @@ class WorkMode:
             del steps[:-60]
         return ev
 
+    @staticmethod
+    def seat_messages(messages, seat_id, model, role_prompt):
+        role = (f' You are {seat_id} ({model.split("/")[-1]}). '
+                'Follow assignments in the task directed to your seat or model. '
+                'For new Word files use paragraphs, for Excel use CSV, and for PowerPoint separate slides with a line of three hyphens. '
+                'Treat PDFs and existing Office documents as read-only sources and propose a new filename for revisions.')
+        if role_prompt:
+            role += f'\n\n{role_prompt}'
+        return [dict(messages[0], content=messages[0]['content'] + role), *messages[1:]]
+
     async def call(self, job, stop, seat, row, messages, release_slot):
         stream_buf: list[str] = []
         think_buf: list[str] = []
@@ -1014,11 +1046,8 @@ class WorkMode:
                 think_buf.append(thd)
                 row['thinking'] = ''.join(think_buf)
 
-        role = (f' You are {seat.id} ({short_name}). '
-                'Follow assignments in the task directed to your seat or model. '
-                'For new Word files use paragraphs, for Excel use CSV, and for PowerPoint separate slides with a line of three hyphens. '
-                'Treat PDFs and existing Office documents as read-only sources and propose a new filename for revisions.')
-        messages = [dict(messages[0], content=messages[0]['content'] + role), *messages[1:]]
+        role_prompt = job.get('roles', {}).get(seat.model, '')
+        messages = self.seat_messages(messages, seat.id, seat.model, role_prompt)
 
         def invoke(outbound):
             if not stop.is_set() and not self.closing:
@@ -1845,6 +1874,38 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
         async with mode.lock:
             return mode.project_list()
 
+    async def groups(request):
+        async with mode.lock:
+            return {'groups': await asyncio.to_thread(mode.group_registry().records)}
+
+    async def create_group(request):
+        data = await body(request, ('name', 'members'))
+        async with mode.lock:
+            group_id, group = await asyncio.to_thread(mode.group_registry().register, data['name'], data['members'])
+        return {'group_id': group_id, 'group': group}
+
+    async def change_group(request, *, remove=False):
+        fields = await body(request, ('group_id',), optional=() if remove else ('name', 'members'))
+        group_id = fields.pop('group_id')
+        if not isinstance(group_id, str) or not re.fullmatch('[a-f0-9]{32}', group_id):
+            raise problem(400, '群组标识无效。')
+        async with mode.lock:
+            registry = mode.group_registry()
+            try:
+                if remove:
+                    await asyncio.to_thread(registry.remove, group_id)
+                    return {'group_id': group_id}
+                group = await asyncio.to_thread(registry.update, group_id, **fields)
+            except KeyError:
+                raise problem(404, '找不到群组。') from None
+        return {'group_id': group_id, 'group': group}
+
+    async def update_group(request):
+        return await change_group(request)
+
+    async def remove_group(request):
+        return await change_group(request, remove=True)
+
     async def project(request):
         return await mode.select_project(await body(request, ('project_id',), optional=('restore',)))
 
@@ -1917,7 +1978,7 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
 
     async def run(request):
         return await mode.start(await body(request, ('workspace_id', 'client_id', 'models', 'task', 'files'),
-                                           optional=('include_file_list', 'permission', 'auto_summary', 'summary_model', 'auto_rounds', 'auto_files', 'web_search', 'reselect_files')))
+                                           optional=('include_file_list', 'permission', 'auto_summary', 'summary_model', 'auto_rounds', 'auto_files', 'web_search', 'reselect_files', 'roles')))
 
     async def job(request):
         return mode.current(request.match_info['id'])
@@ -1976,12 +2037,13 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
                 raise problem(400, str(exc)) from None
         return handle
 
-    for route, handler in [('status', status), ('projects', projects), ('threads', threads), ('files', files),
+    for route, handler in [('status', status), ('projects', projects), ('groups', groups), ('threads', threads), ('files', files),
                            ('dir', list_dir), ('search', search), ('history/search', history_search), ('read', read), ('jobs/{id}', job)]:
         app.router.add_get('/api/work/' + route, endpoint(handler), allow_head=False)
     app.router.add_get('/api/work/export', export_work, allow_head=False)
     for route, handler in [('pick', pick), ('project', project), ('default-project', default_project),
                            ('project/rename', rename_project), ('project/archive', archive_project), ('project/remove', remove_project),
+                           ('group/create', create_group), ('group/update', update_group), ('group/remove', remove_group),
                            ('new', new_thread), ('open', open_thread),
                            ('pin', pin), ('pin-message', pin_message), ('fork', fork_thread),
                            ('archive', archive_thread), ('delete', delete_thread),
