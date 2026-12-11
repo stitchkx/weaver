@@ -29,6 +29,7 @@ from .work_history import WorkProjects, thread_record, workspace_binding
 from .redaction import has_residual_placeholder
 from .agent_groups import AgentGroups, valid_role_prompt
 
+ROLE_CONTEXT_TOO_LONG = '任务上下文过长，请缩短角色提示词或减少参考资料。'
 READ_ONLY = 'read_only'
 CONFIRM_WRITE = 'confirm_write'
 AUTO_NEW = 'auto_new'
@@ -480,11 +481,11 @@ class WorkMode:
                     prompt.encode('utf8')
                 task.encode('utf8')
                 service = self.service()
-                direct = await self.authorized(models)
                 prefs_map = service.preferences.read() if hasattr(service, 'preferences') else {}
                 aliases = prefs_map.get('modelAliases') if isinstance(prefs_map, dict) and isinstance(prefs_map.get('modelAliases'), dict) else {}
                 mentioned_models = extract_mentioned_models(task, models, aliases)
                 active_models = mentioned_models or list(models)
+                active_roles = {model: roles[model] for model in active_models if roles.get(model)}
                 effective_summary_model = summary_model if (summary_model in active_models) else (active_models[0] if summary_model is not None else None)
                 pinned_paths = list(paths)
                 ws_id = self.workspace['id']
@@ -494,12 +495,14 @@ class WorkMode:
                     if (self.job and not reselect_files and self.job.get('auto_selected_files'))
                     else None
                 )
-                need_web = bool(web_search)
-                if (auto_files and len(pinned_paths) < 12) or need_web:
+                need_web = web_search
+                need_auto = auto_files and len(pinned_paths) < 12
+                # Manual references can be checked before accessing the model catalog.
+                direct = None if active_roles and not (need_auto or need_web) else await self.authorized(models)
+                if need_auto or need_web:
                     self.ensure_capacity(1)
                     self.inflight_calls += 1
                     slot_reserved = True
-                    need_auto = bool(auto_files and len(pinned_paths) < 12)
                     pending_fut = loop.create_future()
                     pending_fut.add_done_callback(lambda f: f.exception() if not f.cancelled() else None)
                     self.pending_starts[cid] = (signature, pending_fut)
@@ -647,13 +650,14 @@ class WorkMode:
                     or any(any(c.get('text_omitted') for c in t.get('changes', [])) for t in context.get('conversation', []))
                     or context.get('workspace_file_list', {}).get('truncated')
                 )
-                active_roles = {model: roles[model] for model in active_models if roles.get(model)}
                 if active_roles:
                     context_limit = self.max_input()
                     for i, model in enumerate(active_models, 1):
                         seat_messages = self.seat_messages(messages, f's{i}', model, active_roles.get(model, ''))
                         if estimate_messages(seat_messages) > context_limit:
-                            raise self.problem(413, '任务上下文过长，请缩短角色提示词或减少参考资料。')
+                            raise self.problem(413, ROLE_CONTEXT_TOO_LONG)
+                if direct is None:
+                    direct = await self.authorized(models)
                 self.ensure_capacity(len(active_models))
                 jid = secrets.token_hex(16)
                 tid = self.job.get('thread_id', self.job['id']) if self.job else jid
@@ -1060,6 +1064,10 @@ class WorkMode:
                 return seat.reply(outbound, MAX_OUTPUT)
         try:
             if not self.active_pass(job, stop):
+                return
+            if role_prompt and estimate_messages(messages) > self.max_input():
+                row.update(status='failed', error=ROLE_CONTEXT_TOO_LONG)
+                self.record_step(job, step_id, f'{short_name} 调用失败', 'failed', started_mono=t_start)
                 return
             row['status'] = 'running'
             self.record_step(job, step_id, start_label, 'running')

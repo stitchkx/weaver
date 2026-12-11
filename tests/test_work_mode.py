@@ -41,6 +41,7 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         self.doc = self.root / 'note.md'
         self.doc.write_bytes(b'original')
         self.requests = []
+        self.catalog_requests = []
         self.opencode_sessions = []
         self.both = asyncio.Event()
         self.release = asyncio.Event()
@@ -87,6 +88,7 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
                                           usage=dict(prompt_tokens=7, completion_tokens=5)))
         fake = web.Application()
         async def catalog(request):
+            self.catalog_requests.append(request.path)
             return web.json_response({'data': [{'id': 'codex/gpt-work-test'}]})
         fake.router.add_get('/v1/models', catalog)
         fake.router.add_post('/v1/chat/completions', model)
@@ -201,6 +203,34 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         await self.post('run', dict(self.params, roles={self.routes[1]: '角' * 2000}), status=413)
         self.assertEqual(self.requests, [])
         self.assertIsNone((await self.get('status'))['job'])
+
+    async def test_role_overflow_does_not_fetch_gateway_catalog(self):
+        from server import local
+
+        self.doc.write_text('文' * 63000, encoding='utf-8')
+        model = 'codex/gpt-work-test'
+        with patch.object(local, 'GATEWAY', self.gateway):
+            await self.post('run', dict(self.params, models=[model], roles={model: '角' * 2000}), status=413)
+        self.assertEqual(self.catalog_requests, [])
+        self.assertEqual(self.requests, [])
+
+    async def test_role_overflow_in_automatic_synthesis_fails_before_calling_gateway(self):
+        self.doc.write_text('文' * 62500, encoding='utf-8')
+        self.release.set()
+        model = self.routes[0]
+        started = await self.post('run', dict(self.params, auto_summary=True, summary_model=model,
+                                              roles={model: '角' * 1000}))
+        job = await self.finish(started['id'])
+        proposals = [row for row in job['calls'] if row['phase'] == 'proposal']
+        self.assertEqual([row['status'] for row in proposals], ['completed', 'completed'])
+        self.assertEqual(len(self.requests), 3)
+        account, payload = self.requests[-1]
+        self.assertTrue(account.endswith('b'))
+        self.assertEqual(json.loads(payload['messages'][1]['content'])['phase'], 'synthesis')
+        syntheses = [row for row in job['calls'] if row['phase'] == 'synthesis']
+        self.assertEqual([(row['model'], row['status']) for row in syntheses],
+                         [(model, 'failed'), (self.routes[1], 'completed')])
+        self.assertIn('角色提示词', syntheses[0]['error'])
 
     async def test_role_keeps_proposal_when_only_tool_instructions_exceed_context(self):
         from agent_roundtable.tokens import estimate_messages
