@@ -5,9 +5,11 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from agent_roundtable.seats import Reply
 from server import work_read_tools as tools
+from server.redaction import DEFAULT_RULES
 from server.work_files import MAX_TEXT, WorkspaceFiles
 from server.work_mode import READ_ONLY, WorkMode
 
@@ -158,6 +160,30 @@ class ReadToolsTests(unittest.IsolatedAsyncioTestCase):
         for page, query in ((dict(page, content_type='text/html'), 'wrong-format'), (dict(page, truncated=True), 'oversize')):
             with patch.object(tools.web_research, 'safe_fetch', return_value=page):
                 self.assertFalse(state.execute('需要查询', 'github ' + query, **opts)[1])
+
+    def test_github_and_wikipedia_force_outbound_query_redaction(self):
+        email = 'fixture@example.test'
+        token = 'sk-' + 'fixture' * 4
+        query = f'fixture {email} {token}'
+        expected = 'fixture ⟦邮箱1⟧ ⟦密钥1⟧'
+
+        def fake_fetch(url, **_kwargs):
+            if urlsplit(url).hostname == 'api.github.com':
+                return dict(content_type='application/json', truncated=False, raw_text='{"items": []}')
+            return dict(raw_text='{"query": {"search": []}}')
+
+        for rules in (None, DEFAULT_RULES):
+            with self.subTest(rules=rules), patch.object(tools.web_research, 'safe_fetch', side_effect=fake_fetch) as fetch:
+                state = tools.MemberTools('', self.mode.files, web_enabled=True)
+                stop = threading.Event()
+                for prefix in ('', 'github '):
+                    self.assertTrue(state.search_web(prefix + query, None, rules, stop)[1])
+                requests = [urlsplit(call.args[0]) for call in fetch.call_args_list]
+                wiki_queries = [parse_qs(url.query)['srsearch'][0] for url in requests if url.hostname != 'api.github.com']
+                github_queries = [parse_qs(url.query)['q'][0] for url in requests if url.hostname == 'api.github.com']
+                self.assertTrue(wiki_queries)
+                self.assertTrue(all(outbound == expected for outbound in wiki_queries))
+                self.assertEqual(github_queries, [expected])
 
     def test_marker_requires_entire_response(self):
         self.assertEqual(tools.request(' 【需要查文件： fixture 】 '), ('需要查文件', 'fixture'))

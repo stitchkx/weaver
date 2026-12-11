@@ -216,10 +216,7 @@ class MemberTools:
         return self.with_links(data['web_data'] or data['system_notice'], sorted(self.links - known)), True
 
     def search_github(self, query, redaction, active, fetch):
-        if redaction and redaction.get('enabled'):
-            from .redaction import redact
-            messages, _, _ = redact([{'role': 'user', 'content': query}], redaction)
-            query = messages[0]['content']
+        query = web_research.redact_outbound_query(query, redaction)
         try:
             page = fetch('https://api.github.com/search/repositories?per_page=5&q=' + quote(query), active_http=active)
         except OSError as exc:

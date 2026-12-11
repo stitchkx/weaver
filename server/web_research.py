@@ -641,6 +641,15 @@ def parse_research_plan(raw: str) -> dict | None:
     return {'weather': weather, 'queries': queries}
 
 
+def redact_outbound_query(query: str, redaction_rules: dict | None) -> str:
+    """Apply the search service's redaction policy even if chat redaction is off."""
+    rules = redaction_rules if isinstance(redaction_rules, dict) else {'enabled': True, 'categories': {
+        'email': True, 'phone': True, 'api_key': True, 'ipv4': True, 'id_card': True, 'bank_card': True,
+    }}
+    redacted, _, _ = redact_messages([{'role': 'user', 'content': query}], {**rules, 'enabled': True})
+    return str(redacted[0]['content'])
+
+
 def run_web_research_sync(
     task: str,
     plan_fn,
@@ -697,12 +706,7 @@ def run_web_research_sync(
             _emit_step('web-plan', '联网：已生成搜索词', 'done', t_plan)
 
     def _redact(s: str) -> str:
-        # Always redact standard PII/secrets before sending queries to external search services
-        rules = redaction_rules if isinstance(redaction_rules, dict) else {'enabled': True, 'categories': {
-            'email': True, 'phone': True, 'api_key': True, 'ipv4': True, 'id_card': True, 'bank_card': True,
-        }}
-        redacted_msgs, _, _ = redact_messages([{'role': 'user', 'content': s}], {**rules, 'enabled': True})
-        return str(redacted_msgs[0]['content'])
+        return redact_outbound_query(s, redaction_rules)
 
     executed_queries: list[str] = []
     sources: list[dict] = []
