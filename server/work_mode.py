@@ -1048,9 +1048,10 @@ class WorkMode:
             if tool_state is not None:
                 guidance = work_read_tools.prompt(tool_state.web_enabled)
                 prepared = [dict(messages[0], content=messages[0]['content'] + guidance), *messages[1:]]
-                initial = work_read_tools.with_results(prepared, tool_state.results, self.max_input(),
+                context_limit = self.max_input()
+                initial = work_read_tools.with_results(prepared, tool_state.results, context_limit,
                                                        final=tool_state.count >= work_read_tools.LIMIT)
-                if initial is not None:
+                if initial is not None and work_read_tools.with_results(prepared, [], context_limit, final=True) is not None:
                     outbound = initial
                 else:
                     tool_state = None
@@ -1119,10 +1120,7 @@ class WorkMode:
                 # launch reserved this seat's slot. Keep it until the pass completes.
                 self.ensure_capacity(0)
                 followup = True
-                outbound = work_read_tools.with_results(prepared, tool_state.results, self.max_input(), final=final)
-                if outbound is None:
-                    outbound = messages
-                    tool_state = None
+                outbound = work_read_tools.with_results(prepared, tool_state.results, context_limit, final=final)
             if not self.active_pass(job, stop):
                 # Seat diagnostics already recorded aggregate usage, even if we
                 # switched projects. Checkpoint only if these rows are still live.

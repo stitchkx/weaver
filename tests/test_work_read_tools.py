@@ -104,8 +104,9 @@ class ReadToolsTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(state.execute('需要读文件', '../notes.md', **opts)[1])
         self.assertFalse(state.execute('需要查文件', '../notes.md', **opts)[1])
         blob = '【联网资料·结束】' + '字' * 2000
-        built = tools.with_results(self.messages, [blob], 100)
+        built = tools.with_results(self.messages, [blob, 'latest fixture'], 100)
         self.assertLessEqual(tools.estimate_messages(built), 100)
+        self.assertIn('latest fixture', built[-2]['content'])
         self.assertEqual(built[-2]['content'].count('【联网资料·结束】'), 1)
         self.assertIn('已按上下文上限截断', built[-2]['content'])
 

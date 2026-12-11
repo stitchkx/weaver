@@ -43,7 +43,8 @@ def with_results(messages, results, limit, *, final=False):
     remaining = limit - estimate_messages(base)
     if remaining < 0:
         return None
-    data = truncate_web_data('\n\n'.join(results), remaining)
+    # Keep the newest tool response visible when an earlier result fills the context.
+    data = truncate_web_data('\n\n'.join(reversed(results)), remaining)
     return inject_web_context(base, web_data=data)
 
 
