@@ -151,6 +151,7 @@ async def exercise(page, output, calls, allow_plan):
     allow_plan.clear()
     await submit_task(page, SKIP_TASK, verify_running_step)
     await expect(page.locator('#work-prep-timeline')).to_be_hidden()
+    await expect(page.locator('#work-prep-timeline [data-step-id]')).to_have_count(0)
     await open_timeline(page)
     await expect(split_step.locator('.step-text')).to_have_text('未生成分工，按原任务进行')
     await page.evaluate("window.weaverI18n.setLanguage('en')")

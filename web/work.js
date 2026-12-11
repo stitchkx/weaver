@@ -2340,7 +2340,7 @@
       } finally {
         waiting = false;
         clearTimeout(preparationTimer);
-        preparationCtrl?.render([]);
+        preparationCtrl?.clear();
       }
       lastSubmission = null;
       completeDraft(next,draft);
