@@ -77,6 +77,7 @@ PROMPT = ('You are a workspace collaborator. Return a JSON object with a string 
           'Read current file contents from the files object; ask the user to attach any other file needed.')
 ACTIVE = {'running', 'cancelling'}
 MAX_INPUT = 64000
+SPLIT_PREP_TIMEOUT = 20.0
 MAX_INPUT_CEILING = 128000
 VALID_CONTEXT_LIMITS = {16000, 32000, 64000, 128000}
 MAX_OUTPUT = 4096
@@ -228,6 +229,7 @@ class WorkMode:
         self.groups = None
         self.receipts = {}
         self.pending_starts = {}
+        self.split_preparations = {}
         self._auto_select_tasks = set()
         self._tool_job = None
         self._tool_members = {}
@@ -570,17 +572,24 @@ class WorkMode:
                             self._auto_select_tasks.discard(res_task)
                     if need_split and not self.closing:
                         split_started = time.monotonic()
-                        self.record_step(prep_steps, 'split-task', '正在规划分工…', 'running')
+                        self.split_preparations[cid] = self.record_step(
+                            prep_steps, 'split-task', '正在规划分工…', 'running', started_mono=split_started,
+                        )
                         split_task = asyncio.create_task(self._prepare_task_split(
                             task, active_models, active_roles, role_labels, summary_model or models[0], direct,
                         ))
                         self._auto_select_tasks.add(split_task)
                         try:
-                            split_assignments = await asyncio.wait_for(split_task, timeout=20.0)
+                            split_assignments = await asyncio.wait_for(asyncio.shield(split_task), timeout=SPLIT_PREP_TIMEOUT)
                         except (asyncio.CancelledError, Exception):
                             split_assignments = {}
                         finally:
-                            self._auto_select_tasks.discard(split_task)
+                            if split_task.done():
+                                self._auto_select_tasks.discard(split_task)
+                            else:
+                                # Timing out the wait cannot stop a running seat thread.
+                                slot_reserved = False
+                                split_task.add_done_callback(self._finish_detached_split)
                 finally:
                     if slot_reserved:
                         self.inflight_calls -= 1
@@ -740,6 +749,13 @@ class WorkMode:
                 self.inflight_calls -= 1
             if pending_fut is not None:
                 self.pending_starts.pop(cid, None)
+                self.split_preparations.pop(cid, None)
+
+    def _finish_detached_split(self, task):
+        self._auto_select_tasks.discard(task)
+        self.inflight_calls -= 1
+        if not task.cancelled():
+            task.exception()
 
     def _read_prefs(self):
         try:
@@ -1967,6 +1983,9 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
         return data
 
     async def status(request):
+        client_id = request.query.get('preparing')
+        if client_id is not None:
+            return {'preparation': mode.split_preparations.get(client_id)}
         return mode.status()
 
     async def pick(request):

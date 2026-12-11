@@ -55,6 +55,9 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             self.requests.append((account, payload))
             context = json.loads(payload['messages'][1]['content'])
             if 'members' in context:
+                if gate := getattr(self, 'split_gateway_gate', None):
+                    self.split_gateway_started.set()
+                    await gate.wait()
                 assignments = {member['model']: f'Fixture assignment {index}.'
                                for index, member in enumerate(context['members'], 1)}
                 assignments.update(getattr(self, 'split_overrides', {}))
@@ -302,6 +305,37 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(self.requests), 2)
                 self.assertNotIn('splits', job)
                 self.assertTrue(any(step['text'] == '未生成分工，按原任务进行' for step in job['steps']))
+
+    async def test_split_timeout_holds_worker_slot_until_gateway_returns(self):
+        self.release.set()
+        self.split_gateway_gate = asyncio.Event()
+        self.split_gateway_started = asyncio.Event()
+        modes = []
+        prepare = WorkMode._prepare_task_split
+
+        async def capture_mode(mode, *args):
+            modes.append(mode)
+            return await prepare(mode, *args)
+
+        params = dict(self.params, auto_split=True)
+        try:
+            with patch.object(WorkMode, '_prepare_task_split', capture_mode), \
+                    patch('server.work_mode.SPLIT_PREP_TIMEOUT', 0.4):
+                submission = asyncio.create_task(self.post('run', params))
+                await asyncio.wait_for(self.split_gateway_started.wait(), 3)
+                started = await submission
+                job = await self.finish(started['id'])
+            [mode] = modes
+            self.assertEqual(job['status'], 'completed')
+            self.assertNotIn('splits', job)
+            self.assertEqual(mode.inflight_calls, 1)
+            self.assertIsNone((await self.get(f"status?preparing={params['client_id']}"))['preparation'])
+            [planner] = mode._auto_select_tasks
+            self.split_gateway_gate.set()
+            await asyncio.wait_for(asyncio.shield(planner), 3)
+            self.assertEqual(mode.inflight_calls, 0)
+        finally:
+            self.split_gateway_gate.set()
 
     async def test_split_overflow_skips_only_affected_seat(self):
         self.doc.write_text('文' * 62000, encoding='utf-8')

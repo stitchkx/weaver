@@ -30,11 +30,13 @@ OUTPUT_FILE = 'proposal.md'
 SKIP_TASK = 'Continue with the original fixture plan'
 
 
-async def submit_task(page, task):
+async def submit_task(page, task, while_starting=None):
     await page.locator('#work-task').fill(task)
     async with page.expect_response(lambda response: response.url.endswith('/api/work/run')
                                     and response.request.method == 'POST') as started:
         await page.locator('#work-run').click()
+        if while_starting:
+            await while_starting()
     response = await started.value
     assert response.ok, await response.text()
     await expect(page.locator('#work-progress')).to_have_text('提案 · 已完成', timeout=15000)
@@ -51,7 +53,7 @@ async def open_timeline(page):
         await timeline.locator('summary').click()
 
 
-async def exercise(page, output, calls):
+async def exercise(page, output, calls, allow_plan):
     await expect(page.locator('#connection.online')).to_be_visible(timeout=10000)
     await page.locator('#mode-work').click()
     await page.locator('#work-trust-confirm').click()
@@ -91,7 +93,16 @@ async def exercise(page, output, calls):
     await auto_split.check()
     await page.keyboard.press('Escape')
 
-    request = await submit_task(page, 'Review the fixture plan with assignments')
+    async def verify_running_step():
+        try:
+            preparing = page.locator('#work-prep-timeline [data-step-id="split-task"]')
+            await expect(preparing).to_be_visible()
+            await expect(preparing).to_have_attribute('data-state', 'running')
+            await expect(preparing.locator('.step-text')).to_have_text('正在规划分工…')
+        finally:
+            allow_plan.set()
+
+    request = await submit_task(page, 'Review the fixture plan with assignments', verify_running_step)
     assert request['auto_split'] is True, request
     assert request['models'] == list(MODELS), request
     assert request['role_labels'] == {MODELS[0]: ROLE_LABEL}, request
@@ -147,6 +158,7 @@ async def exercise(page, output, calls):
 
 async def main():
     calls = []
+    allow_plan = asyncio.Event()
 
     async def catalog(_request):
         return web.json_response({'data': [{'id': model} for model in MODELS]})
@@ -164,6 +176,7 @@ async def main():
                      'changes': [{'path': OUTPUT_FILE, 'text': f'Proposed by {model}\n'}]}
         else:
             phase = 'split'
+            await asyncio.wait_for(allow_plan.wait(), timeout=12)
             reply = {'assignments': {} if SKIP_TASK in text else ASSIGNMENTS}
         calls.append((phase, model, text))
         return web.json_response({'choices': [{'message': {'content': json.dumps(reply)}}],
@@ -200,7 +213,7 @@ async def main():
 
                         await page.route('**/*', loopback_only)
                         await page.goto(f'{origin}/#token=fixture')
-                        await exercise(page, project / OUTPUT_FILE, calls)
+                        await exercise(page, project / OUTPUT_FILE, calls, allow_plan)
                     finally:
                         await browser.close()
                 finally:

@@ -1978,6 +1978,7 @@
     el.hidden = false;
   }
   const workStepsCtrl = window.weaverStepTimeline?.createController($('work-step-timeline'));
+  const preparationCtrl = window.weaverStepTimeline?.createController($('work-prep-timeline'));
   function localizeWorkStep(step) {
     if (step.id !== 'split-task') return step;
     const generated = /^已为 (\d+) 位成员规划分工(?:，其中 (\d+) 位因上下文超限未应用分工)?$/.exec(step.text);
@@ -2319,7 +2320,28 @@
       forceReselectFiles = false;
       const signature = JSON.stringify(body);
       if (lastSubmission?.signature !== signature) lastSubmission = {signature,id:crypto.randomUUID()};
-      const next = await work('run',{...body,client_id:lastSubmission.id});
+      const clientId = lastSubmission.id;
+      let preparationTimer, waiting = autoSplit && models.length >= 2;
+      const checkPreparation = async () => {
+        try {
+          const {preparation} = await work(`status?preparing=${encodeURIComponent(clientId)}`);
+          if (waiting && preparation) {
+            preparationCtrl?.render([localizeWorkStep(preparation)], {active:true});
+          }
+        } catch {
+          // A transient status failure does not affect the submission.
+        }
+        if (waiting) preparationTimer = setTimeout(checkPreparation,350);
+      };
+      if (waiting) preparationTimer = setTimeout(checkPreparation,150);
+      let next;
+      try {
+        next = await work('run',{...body,client_id:clientId});
+      } finally {
+        waiting = false;
+        clearTimeout(preparationTimer);
+        preparationCtrl?.render([]);
+      }
       lastSubmission = null;
       completeDraft(next,draft);
       showJob(next); $('work-task').focus(); await refreshProjects();
