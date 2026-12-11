@@ -74,12 +74,17 @@ class MemberTools:
         self.count = 0
 
     def remember(self, urls):
+        accepted = []
         for url in urls:
+            if not isinstance(url, str) or any(c.isspace() or not c.isprintable() for c in url):
+                continue
             try:
                 web_research.validate_https_url(url)
             except (ValueError, OSError):
                 continue
             self.links.add(url)
+            accepted.append(url)
+        return list(dict.fromkeys(accepted))
 
     def execute(self, kind, arg, *, sensitive, skip_dirs, service, redaction, stop):
         if stop.is_set():
@@ -148,7 +153,6 @@ class MemberTools:
         # A redirect is a new URL. Do not let a read request authorize it.
         page = web_research.safe_fetch(url, max_redirects=0, timeout=1,
                                        active_http=getattr(service, 'active_http', None))
-        self.remember_page(page, url)
         parsed = urlsplit(url)
         if parsed.hostname == 'api.github.com':
             if page['content_type'] != 'application/json' or page.get('body_truncated', page['truncated']):
@@ -158,14 +162,21 @@ class MemberTools:
                 if isinstance(data, dict) and data.get('encoding') == 'base64' and isinstance(data.get('content'), str):
                     raw = base64.b64decode(''.join(data['content'].split()), validate=True)
                     return raw.decode('utf-8', errors='replace')[:web_research.MAX_PAGE_CHARS], True
-        return page['text'], True
+        links = self.remember_page(page, url)
+        return self.with_links(page['text'], links), True
+
+    @staticmethod
+    def with_links(text, links):
+        if not links:
+            return text
+        return '可继续读取的链接：\n' + '\n'.join(links[:20]) + '\n\n' + text
 
     def remember_page(self, page, url):
         if page['content_type'] != 'text/html':
-            return
+            return []
         parser = Links(url)
         parser.feed(page['raw_text'])
-        self.remember(parser.urls)
+        return self.remember(parser.urls)
 
     def search_web(self, query, service, redaction, stop):
         if len(query) > web_research.MAX_QUERY_LEN or web_research._HAS_URL_RE.search(query):
@@ -193,6 +204,7 @@ class MemberTools:
                 return '天气查询需要地点和起止日期', False
             place, start, end = weather.groups()
             plan = {'weather': [{'place': place.strip(), 'start': start, 'end': end}], 'queries': []}
+        known = self.links.copy()
         data = web_research.run_web_research_sync(
             query, lambda _: '', search_provider=provider, search_api_key=key,
             redaction_rules=redaction, active_http=active, fetch_fn=fetch, stop_event=stop,
@@ -200,7 +212,7 @@ class MemberTools:
             on_search_link=lambda url: self.remember([url]),
         )
         self.remember(s['url'] for s in data['sources'])
-        return data['web_data'] or data['system_notice'], True
+        return self.with_links(data['web_data'] or data['system_notice'], sorted(self.links - known)), True
 
     def search_github(self, query, redaction, active, fetch):
         if redaction and redaction.get('enabled'):

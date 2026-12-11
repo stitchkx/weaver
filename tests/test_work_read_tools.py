@@ -118,7 +118,9 @@ class ReadToolsTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(tools.web_research, 'safe_fetch', return_value=dict(content_type='text/html', raw_text=html, text='next')) as fetch:
             self.assertFalse(state.execute('需要读网页', discovered, **opts)[1])
             fetch.assert_not_called()
-            self.assertTrue(state.execute('需要读网页', start, **opts)[1])
+            text, allowed = state.execute('需要读网页', start, **opts)
+            self.assertTrue(allowed)
+            self.assertIn(discovered, text)
             self.assertTrue(state.execute('需要读网页', discovered, **opts)[1])
             self.assertEqual(fetch.call_count, 2)
             self.assertEqual(fetch.call_args.kwargs['max_redirects'], 0)
