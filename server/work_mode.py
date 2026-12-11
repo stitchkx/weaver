@@ -1,5 +1,6 @@
 """Owner-initiated, concurrent proposals for an explicitly selected workspace."""
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timezone
 import hashlib
 import inspect
@@ -22,6 +23,7 @@ from agent_roundtable.context import inject_web_context
 from agent_roundtable.tokens import estimate_messages
 from . import work_files, work_picker, work_discussion, work_results, work_weather, web_research
 from .work_files import OFFICE, WorkspaceFiles, _parts
+from . import work_read_tools
 from .work_search import search_files
 from .work_history import WorkProjects, thread_record, workspace_binding
 from .redaction import has_residual_placeholder
@@ -105,7 +107,7 @@ def compute_thread_usage(job) -> dict:
             if isinstance(usage, dict) and (usage.get('input') or usage.get('output')):
                 total_in += int(usage.get('input') or 0)
                 total_out += int(usage.get('output') or 0)
-                total_calls += 1
+                total_calls += 1 + int(call.get('tool_followups') or 0)
                 if usage.get('estimated'):
                     estimated = True
     return {'input': total_in, 'output': total_out, 'calls': total_calls, 'estimated': estimated}
@@ -224,6 +226,8 @@ class WorkMode:
         self.receipts = {}
         self.pending_starts = {}
         self._auto_select_tasks = set()
+        self._tool_job = None
+        self._tool_members = {}
         self.stop = threading.Event()
 
     def ensure_capacity(self, needed: int):
@@ -282,6 +286,8 @@ class WorkMode:
             job = None
             workspace['warning'] = '上次工作记录无法读取。'
         self.files, self.workspace, self.history, self.job = files, workspace, history, job
+        self._tool_job = None
+        self._tool_members.clear()
         self.base, self.context, self.seats = {}, {}, []
         self.receipts.clear()
         return self.status()
@@ -640,7 +646,7 @@ class WorkMode:
                                 mentioned_models=list(mentioned_models),
                                 auto_summary=auto_summary, summary_model=effective_summary_model, auto_rounds=auto_rounds,
                                 auto_selected_files=auto_selected,
-                                web_research=web_meta,
+                                web_research=web_meta, web_search=web_search,
                                 steps=prep_steps,
                                 pinned_messages=list(self.job.get('pinned_messages', [])) if self.job else [],
                                 context_truncated=context_truncated)
@@ -914,6 +920,8 @@ class WorkMode:
                 else:
                     previous = retry_rows[seat.id]
                     row['usage'] = previous['usage']
+                    if 'tool_followups' in previous:
+                        row['tool_followups'] = previous['tool_followups']
                     previous.clear()
                     previous.update(row)
                     row = previous
@@ -1006,32 +1014,106 @@ class WorkMode:
                 think_buf.append(thd)
                 row['thinking'] = ''.join(think_buf)
 
-        def invoke():
-            if not stop.is_set():
-                role = (f' You are {seat.id} ({seat.model.split("/")[-1]}). '
-                        'Follow assignments in the task directed to your seat or model. '
-                        'For new Word files use paragraphs, for Excel use CSV, and for PowerPoint separate slides with a line of three hyphens. '
-                        'Treat PDFs and existing Office documents as read-only sources and propose a new filename for revisions.')
-                personal = [dict(messages[0], content=messages[0]['content'] + role), *messages[1:]]
+        role = (f' You are {seat.id} ({short_name}). '
+                'Follow assignments in the task directed to your seat or model. '
+                'For new Word files use paragraphs, for Excel use CSV, and for PowerPoint separate slides with a line of three hyphens. '
+                'Treat PDFs and existing Office documents as read-only sources and propose a new filename for revisions.')
+        messages = [dict(messages[0], content=messages[0]['content'] + role), *messages[1:]]
+
+        def invoke(outbound):
+            if not stop.is_set() and not self.closing:
                 try:
-                    sig = inspect.signature(seat.reply)
-                    if 'on_delta' in sig.parameters:
-                        return seat.reply(personal, MAX_OUTPUT, on_delta=_on_delta)
+                    streaming = 'on_delta' in inspect.signature(seat.reply).parameters
                 except (TypeError, ValueError):
-                    pass
-                return seat.reply(personal, MAX_OUTPUT)
+                    streaming = False
+                if streaming:
+                    return seat.reply(outbound, MAX_OUTPUT, on_delta=_on_delta)
+                return seat.reply(outbound, MAX_OUTPUT)
         try:
             if not self.active_pass(job, stop):
                 return
             row['status'] = 'running'
             self.record_step(job, step_id, start_label, 'running')
-            reply = await asyncio.get_running_loop().run_in_executor(self.pool, invoke)
-            if reply is not None:
+            tool_state = None
+            if phase in ('proposal', 'discussion') and self.files is not None:
+                if self._tool_job != job['id']:
+                    self._tool_job = job['id']
+                    self._tool_members = {}
+                tool_state = self._tool_members.get(seat.id)
+                if tool_state is None:
+                    tool_state = work_read_tools.MemberTools(job['task'], self.files, web_enabled=job.get('web_search', False))
+                    tool_state.count = job.get('read_tool_counts', {}).get(seat.id, 0)
+                    self._tool_members[seat.id] = tool_state
+            outbound = messages
+            if tool_state is not None:
+                guidance = work_read_tools.prompt(tool_state.web_enabled)
+                prepared = [dict(messages[0], content=messages[0]['content'] + guidance), *messages[1:]]
+                initial = work_read_tools.with_results(prepared, tool_state.results, self.max_input(),
+                                                       final=tool_state.count >= work_read_tools.LIMIT)
+                if initial is not None:
+                    outbound = initial
+                else:
+                    tool_state = None
+            loop = asyncio.get_running_loop()
+            followup = False
+            while True:
+                reply = await loop.run_in_executor(self.pool, invoke, outbound)
+                if reply is None:
+                    break
+                if followup:
+                    row['tool_followups'] = row.get('tool_followups', 0) + 1
                 usage = row['usage'] or dict(input=0, output=0, estimated=False)
                 row['usage'] = dict(input=usage['input'] + reply.tokens_in, output=usage['output'] + reply.tokens_out,
                                     estimated=usage['estimated'] or reply.estimated)
                 if getattr(reply, 'thinking', ''):
                     row['thinking'] = reply.thinking
+                if not self.active_pass(job, stop) or self.closing or tool_state is None:
+                    break
+                req = work_read_tools.request(reply.text)
+                if req is None:
+                    break
+                if tool_state.count >= work_read_tools.LIMIT:
+                    # A model may ignore the final-answer instruction. Never run another tool.
+                    reply = replace(reply, text=json.dumps({'summary': '工具调用次数已用完，模型未返回最终回答。', 'changes': []}, ensure_ascii=False))
+                    break
+                kind, arg = req
+                tool_state.count += 1
+                job.setdefault('read_tool_counts', {})[seat.id] = tool_state.count
+                tool_step = f'tool-{seat.id}-{tool_state.count}'
+                label = f'{work_read_tools.LABELS[kind]}：{arg[:160]}'
+                tool_started = time.monotonic()
+                stream_buf.clear()
+                think_buf.clear()
+                for field in ('stream_chars', 'stream_summary', 'thinking'):
+                    row.pop(field, None)
+                row['stream_reset'] = label
+                self.record_step(job, tool_step, f'{label}…', 'running')
+                prefs = self._read_prefs()
+                redaction = prefs.get('redaction')
+                def sensitive(path):
+                    name = Path(path).name.casefold()
+                    return (name == _SENSITIVE_NAMES[0] or name.startswith(_SENSITIVE_NAMES[1:])
+                            or name.endswith(_SENSITIVE_EXTS))
+                result_text, ok = await loop.run_in_executor(
+                    self.pool, lambda: tool_state.execute(kind, arg, sensitive=sensitive, skip_dirs=self.skip_dirs(),
+                                                         service=self.service(), redaction=redaction if isinstance(redaction, dict) else None,
+                                                         stop=stop))
+                row.pop('stream_reset', None)
+                if not self.active_pass(job, stop) or self.closing:
+                    break
+                tool_state.results.append(f'{label}\n{result_text}')
+                done = ('已复用上次结果' if result_text.startswith('复用上次结果\n') else '完成') if ok else result_text.split('\n')[-1]
+                self.record_step(job, tool_step, f'{label} · {done}', 'done' if ok else 'failed', started_mono=tool_started)
+                final = tool_state.count >= work_read_tools.LIMIT
+                if final:
+                    self.record_step(job, f'tool-limit-{seat.id}', work_read_tools.FINAL, 'done')
+                # launch reserved this seat's slot. Keep it until the pass completes.
+                self.ensure_capacity(0)
+                followup = True
+                outbound = work_read_tools.with_results(prepared, tool_state.results, self.max_input(), final=final)
+                if outbound is None:
+                    outbound = messages
+                    tool_state = None
             if not self.active_pass(job, stop):
                 # Seat diagnostics already recorded aggregate usage, even if we
                 # switched projects. Checkpoint only if these rows are still live.
@@ -1039,6 +1121,8 @@ class WorkMode:
                         turn['calls'] is job['calls'] for turn in self.job.get('turns', ()))):
                     self.checkpoint()
                 return
+            if reply is None:
+                raise SeatError('模型未返回回答。')
             result = parse_reply(reply.text, read_only=self.job.get('permission') == READ_ONLY)
             if row['phase'] == 'synthesis' and not result['summary'].strip():
                 raise ValueError()
@@ -1092,6 +1176,7 @@ class WorkMode:
             if self.active_pass(job, stop):
                 row.update(status='failed', error='模型调用失败。')
         finally:
+            row.pop('stream_reset', None)
             release_slot()
             if self.active_pass(job, stop):
                 self.checkpoint()

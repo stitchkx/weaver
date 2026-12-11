@@ -1553,7 +1553,9 @@
       const tb = window.weaverStepTimeline?.createThinkingBlock(call.thinking, {open: call.status === 'running'});
       if (tb) reply.append(tb);
     }
-    if (call.status === 'running' && (call.stream_chars || call.stream_summary)) {
+    if (call.status === 'running' && call.stream_reset) {
+      reply.append(element('p', `${call.stream_reset}…`, 'work-stream-status'));
+    } else if (call.status === 'running' && (call.stream_chars || call.stream_summary)) {
       const chars = Number(call.stream_chars) || 0;
       const charText = chars >= 1000 ? `${(chars / 1000).toFixed(1)}k 字` : `${chars} 字`;
       reply.append(element('p', `正在撰写方案…已生成 ${charText}`, 'work-stream-status'));

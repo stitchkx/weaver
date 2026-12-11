@@ -255,6 +255,7 @@ def safe_fetch(
             'raw_text': decoded,
             'text': text,
             'truncated': truncated or len(decoded) > MAX_PAGE_CHARS,
+            'body_truncated': truncated,
             'fetched_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
         }
 
@@ -654,6 +655,7 @@ def run_web_research_sync(
     on_step=None,
     precomputed_plan: dict | None = None,
     allow_pasted_urls: bool = True,
+    on_search_link=None,
 ) -> dict:
     """Execute the complete pre-member research pipeline synchronously (intended for asyncio.to_thread)."""
     fetch = fetch_fn or safe_fetch
@@ -813,6 +815,8 @@ def run_web_research_sync(
                     if u and u not in seen_urls:
                         seen_urls.add(u)
                         candidates.append(h)
+                        if on_search_link is not None:
+                            on_search_link(u)
 
             to_fetch = candidates[:MAX_FETCH_PAGES]
 
