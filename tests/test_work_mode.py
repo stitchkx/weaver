@@ -41,6 +41,7 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         self.doc = self.root / 'note.md'
         self.doc.write_bytes(b'original')
         self.requests = []
+        self.catalog_requests = []
         self.opencode_sessions = []
         self.both = asyncio.Event()
         self.release = asyncio.Event()
@@ -87,6 +88,7 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
                                           usage=dict(prompt_tokens=7, completion_tokens=5)))
         fake = web.Application()
         async def catalog(request):
+            self.catalog_requests.append(request.path)
             return web.json_response({'data': [{'id': 'codex/gpt-work-test'}]})
         fake.router.add_get('/v1/models', catalog)
         fake.router.add_post('/v1/chat/completions', model)
@@ -151,6 +153,108 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         self.release.set()
         if hasattr(self, 'followup_release'):
             self.followup_release.set()
+
+    async def test_group_management_routes_validate_and_apply_atomic_updates(self):
+        self.assertEqual(await self.get('groups'), {'groups': {}})
+        members = [{'model': self.routes[0], 'role_label': '设计', 'role_prompt': '核对设计。'},
+                   {'model': self.routes[0], 'role_label': '审查', 'role_prompt': '核对实现。'}]
+        created = await self.post('group/create', {'name': '夹具组', 'members': members})
+        group_id = created['group_id']
+        self.assertEqual(created['group']['members'], members)
+        await self.post('group/update', {'group_id': group_id, 'name': '不应保存', 'members': []}, status=400)
+        self.assertEqual(await self.get('groups'), {'groups': {group_id: created['group']}})
+        result = await self.post('group/update', {'group_id': group_id, 'name': '新名称', 'members': members[:1]})
+        self.assertEqual(result['group']['name'], '新名称')
+        self.assertEqual(result['group']['members'], members[:1])
+        self.assertEqual(await self.post('group/remove', {'group_id': group_id}), {'group_id': group_id})
+        self.assertEqual(await self.get('groups'), {'groups': {}})
+        await self.post('group/remove', {'group_id': group_id}, status=404)
+        self.assertEqual((await self.get('status'))['workspace']['id'], self.workspace)
+
+    async def test_work_run_rejects_invalid_role_mapping_before_model_calls(self):
+        for roles in (None, [], {'unknown/model': 'fixture'}, {self.routes[0]: 'x' * 2001},
+                      {self.routes[0]: 7}, {self.routes[0]: 'a\x00b'}):
+            with self.subTest(roles=repr(roles)[:100]):
+                await self.post('run', dict(self.params, roles=roles), status=400)
+        self.assertEqual(self.requests, [])
+
+    async def test_work_role_prompt_is_appended_only_for_its_seat(self):
+        self.release.set()
+        unconfigured = await self.finish((await self.post('run', self.params))['id'])
+        self.assertEqual(unconfigured['status'], 'completed')
+        original = {account: payload['messages'][0]['content'] for account, payload in self.requests}
+        self.requests.clear()
+        prompt = '本席专用身份夹具，只评价设计。'
+        configured = await self.post('run', dict(self.params, client_id=uuid.uuid4().hex, roles={self.routes[0]: prompt}))
+        self.assertEqual((await self.finish(configured['id']))['status'], 'completed')
+        self.assertEqual(len(self.requests), 2)
+        for account, payload in self.requests:
+            system = payload['messages'][0]['content']
+            fixed = 'Treat PDFs and existing Office documents as read-only sources and propose a new filename for revisions.'
+            if account.endswith('a'):
+                self.assertEqual(system, original[account].replace(fixed, f'{fixed}\n\n{prompt}', 1))
+            else:
+                self.assertEqual(system, original[account])
+            self.assertNotIn(prompt, '\n'.join(m['content'] for m in payload['messages'][1:]))
+
+    async def test_role_context_overflow_rejects_entire_proposal_before_model_calls(self):
+        self.doc.write_text('文' * 63000, encoding='utf-8')
+        self.release.set()
+        await self.post('run', dict(self.params, roles={self.routes[1]: '角' * 2000}), status=413)
+        self.assertEqual(self.requests, [])
+        self.assertIsNone((await self.get('status'))['job'])
+
+    async def test_role_overflow_does_not_fetch_gateway_catalog(self):
+        from server import local
+
+        self.doc.write_text('文' * 63000, encoding='utf-8')
+        model = 'codex/gpt-work-test'
+        with patch.object(local, 'GATEWAY', self.gateway):
+            await self.post('run', dict(self.params, models=[model], roles={model: '角' * 2000}), status=413)
+        self.assertEqual(self.catalog_requests, [])
+        self.assertEqual(self.requests, [])
+
+    async def test_role_overflow_in_automatic_synthesis_fails_before_calling_gateway(self):
+        self.doc.write_text('文' * 62500, encoding='utf-8')
+        self.release.set()
+        model = self.routes[0]
+        started = await self.post('run', dict(self.params, auto_summary=True, summary_model=model,
+                                              roles={model: '角' * 1000}))
+        job = await self.finish(started['id'])
+        proposals = [row for row in job['calls'] if row['phase'] == 'proposal']
+        self.assertEqual([row['status'] for row in proposals], ['completed', 'completed'])
+        self.assertEqual(len(self.requests), 3)
+        account, payload = self.requests[-1]
+        self.assertTrue(account.endswith('b'))
+        self.assertEqual(json.loads(payload['messages'][1]['content'])['phase'], 'synthesis')
+        syntheses = [row for row in job['calls'] if row['phase'] == 'synthesis']
+        self.assertEqual([(row['model'], row['status']) for row in syntheses],
+                         [(model, 'failed'), (self.routes[1], 'completed')])
+        self.assertIn('角色提示词', syntheses[0]['error'])
+
+    async def test_role_keeps_proposal_when_only_tool_instructions_exceed_context(self):
+        from agent_roundtable.tokens import estimate_messages
+        from server import work_read_tools
+
+        self.doc.write_text('文' * 63000, encoding='utf-8')
+        self.release.set()
+        role = '角' * 540
+        params = dict(self.params, models=self.routes[:1])
+        baseline = await self.finish((await self.post('run', params))['id'])
+        self.assertEqual(baseline['status'], 'completed')
+        self.assertIn('standalone marker', self.requests[0][1]['messages'][0]['content'])
+        self.requests.clear()
+        await self.post('new', {'workspace_id': self.workspace})
+        started = await self.post('run', dict(params, client_id=uuid.uuid4().hex, roles={self.routes[0]: role}))
+        self.assertEqual((await self.finish(started['id']))['status'], 'completed')
+        self.assertEqual(len(self.requests), 1)
+        messages = self.requests[0][1]['messages']
+        system = messages[0]['content']
+        self.assertIn(role, system)
+        self.assertNotIn('standalone marker', system)
+        self.assertLessEqual(estimate_messages(messages), 64000)
+        with_tools = [dict(messages[0], content=system + work_read_tools.prompt(False)), *messages[1:]]
+        self.assertGreater(estimate_messages(with_tools), 64000)
 
     async def test_upstream_http_failures_report_safe_classifications(self):
         self.release.set()
