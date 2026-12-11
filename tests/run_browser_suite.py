@@ -53,6 +53,7 @@ CASES = (
     ('streaming_steps_browser.py', (), False),
     ('work_parity_browser.py', (), False),
     ('frontend_motion_browser.py', (), False),
+    ('work_read_tools_browser.py', (), False),
 )
 
 

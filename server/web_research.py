@@ -255,6 +255,7 @@ def safe_fetch(
             'raw_text': decoded,
             'text': text,
             'truncated': truncated or len(decoded) > MAX_PAGE_CHARS,
+            'body_truncated': truncated,
             'fetched_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
         }
 
@@ -640,6 +641,15 @@ def parse_research_plan(raw: str) -> dict | None:
     return {'weather': weather, 'queries': queries}
 
 
+def redact_outbound_query(query: str, redaction_rules: dict | None) -> str:
+    """Apply the search service's redaction policy even if chat redaction is off."""
+    rules = redaction_rules if isinstance(redaction_rules, dict) else {'enabled': True, 'categories': {
+        'email': True, 'phone': True, 'api_key': True, 'ipv4': True, 'id_card': True, 'bank_card': True,
+    }}
+    redacted, _, _ = redact_messages([{'role': 'user', 'content': query}], {**rules, 'enabled': True})
+    return str(redacted[0]['content'])
+
+
 def run_web_research_sync(
     task: str,
     plan_fn,
@@ -654,6 +664,7 @@ def run_web_research_sync(
     on_step=None,
     precomputed_plan: dict | None = None,
     allow_pasted_urls: bool = True,
+    on_search_link=None,
 ) -> dict:
     """Execute the complete pre-member research pipeline synchronously (intended for asyncio.to_thread)."""
     fetch = fetch_fn or safe_fetch
@@ -695,12 +706,7 @@ def run_web_research_sync(
             _emit_step('web-plan', '联网：已生成搜索词', 'done', t_plan)
 
     def _redact(s: str) -> str:
-        # Always redact standard PII/secrets before sending queries to external search services
-        rules = redaction_rules if isinstance(redaction_rules, dict) else {'enabled': True, 'categories': {
-            'email': True, 'phone': True, 'api_key': True, 'ipv4': True, 'id_card': True, 'bank_card': True,
-        }}
-        redacted_msgs, _, _ = redact_messages([{'role': 'user', 'content': s}], {**rules, 'enabled': True})
-        return str(redacted_msgs[0]['content'])
+        return redact_outbound_query(s, redaction_rules)
 
     executed_queries: list[str] = []
     sources: list[dict] = []
@@ -813,6 +819,8 @@ def run_web_research_sync(
                     if u and u not in seen_urls:
                         seen_urls.add(u)
                         candidates.append(h)
+                        if on_search_link is not None:
+                            on_search_link(u)
 
             to_fetch = candidates[:MAX_FETCH_PAGES]
 
