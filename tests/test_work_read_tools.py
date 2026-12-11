@@ -136,7 +136,7 @@ class ReadToolsTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(state.execute('需要查询', 'fixture', **opts)[1])
             self.assertIn(url, state.links)
         with patch.object(tools.web_research, 'run_web_research_sync', return_value={'sources': [], 'web_data': 'weather'}) as research:
-            self.assertEqual(state.execute('需要查询', 'weather: Taipei | 2026-12-01 | 2026-12-02', **opts), ('weather', True))
+            self.assertEqual(state.execute('需要查询', '天气：Taipei | 2026-12-01 | 2026-12-02', **opts), ('weather', True))
             self.assertEqual(research.call_args.kwargs['precomputed_plan'], {
                 'weather': [{'place': 'Taipei', 'start': '2026-12-01', 'end': '2026-12-02'}], 'queries': [],
             })
