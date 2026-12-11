@@ -796,7 +796,9 @@
     $('work-stop').hidden = !active();
     $('work-stop').disabled = busy || job?.status === 'cancelling';
     if ($('work-fork')) $('work-fork').disabled = busy || active();
-    $('work-review').hidden = !job || job.restored || job.decision || job.directions?.length || !['completed','partial'].includes(job.status) || job.reviewed || job.changes.some(c => c.applied) || job.calls.filter(c => c.phase === 'proposal' && c.status === 'completed').length < 2;
+    $('work-review').hidden = !job || job.restored || job.directions?.length || job.conclusion ||
+      !['completed','partial'].includes(job.status) || job.reviewed || job.changes.some(c => c.applied) ||
+      job.calls.filter(c => c.phase === 'proposal' && c.status === 'completed').length < 2;
     $('work-review').disabled = busy;
     $('work-apply').hidden = job?.permission === READ_ONLY || !job?.changes.length;
     $('work-apply').disabled = busy || active() || !picks.size;
@@ -1856,6 +1858,17 @@
     const av = workAvatar(call.model, 32, badgeInfo);
     if (av) author.append(av);
     author.append(element('strong',routeLabel(call.model)),element('span',phase.join(' · '),'work-meta'));
+    if (call.phase === 'review' && (call.vote?.stance === 'approve' || call.vote?.stance === 'revise')) {
+      const target = turnMeta?.calls.find(candidate => candidate.phase === 'proposal' && candidate.seat === call.vote.seat);
+      if (target) {
+        const vote = uiText(`work.reviewVote.${call.vote.stance}`, {model:routeLabel(target.model)});
+        author.append(element('span',vote,'work-meta work-review-vote'));
+      }
+    }
+    if (call.phase === 'proposal' && call.status === 'completed' && Object.keys(turnMeta?.vote_summary || {}).length) {
+      const {approve = 0, revise = 0} = turnMeta.vote_summary[call.seat] || {};
+      author.append(element('span',uiText('work.voteSummary',{approve,revise}),'work-meta work-vote-summary'));
+    }
     reply.append(author);
     if (call.thinking) {
       const tb = window.weaverStepTimeline?.createThinkingBlock(call.thinking, {open: call.status === 'running'});
@@ -1965,6 +1978,17 @@
     el.hidden = false;
   }
   const workStepsCtrl = window.weaverStepTimeline?.createController($('work-step-timeline'));
+  function localizeWorkStep(step) {
+    if (step.id !== 'split-task') return step;
+    const generated = /^已为 (\d+) 位成员规划分工(?:，其中 (\d+) 位因上下文超限未应用分工)?$/.exec(step.text);
+    if (generated) {
+      const [,count,skipped] = generated;
+      return {...step,text:uiText(skipped ? 'work.splitStep.limit' : 'work.splitStep.generated',{count,skipped})};
+    }
+    if (step.text === '正在规划分工…') return {...step,text:uiText('work.splitStep.running')};
+    if (step.text === '未生成分工，按原任务进行') return {...step,text:uiText('work.splitStep.skipped')};
+    return step;
+  }
   function showJob(next, localize = false) {
     const prior = job, changed = prior?.id !== next?.id;
     const scroll = $('work-scroll');
@@ -1979,7 +2003,7 @@
     }
     showThreadUsage(job);
     if (job) {
-      workStepsCtrl?.render(job.steps || [], {active: active()});
+      workStepsCtrl?.render((job.steps || []).map(localizeWorkStep), {active: active()});
       if (changed || localize || JSON.stringify(prior?.turns) !== JSON.stringify(job.turns)) {
         const opened = new Set(Array.from($('work-turns').querySelectorAll('[data-prior-change][open]'), panel => panel.dataset.priorChange));
         $('work-turns').replaceChildren(...(job.turns || []).map(priorTurn));
@@ -1997,7 +2021,8 @@
       $('work-progress').textContent = progress.join(' · ');
       if (changed || localize || prior?.decision?.id !== job.decision?.id || Boolean(prior?.conclusion) !== Boolean(job.conclusion) ||
           JSON.stringify(prior?.calls) !== JSON.stringify(job.calls) || JSON.stringify(prior?.retryable_seats) !== JSON.stringify(job.retryable_seats) ||
-          JSON.stringify(prior?.pinned_messages) !== JSON.stringify(job.pinned_messages)) {
+          JSON.stringify(prior?.pinned_messages) !== JSON.stringify(job.pinned_messages) ||
+          JSON.stringify(prior?.vote_summary) !== JSON.stringify(job.vote_summary)) {
         $('work-agents').replaceChildren(); appendExchanges($('work-agents'),job,job.retryable_seats);
       }
       if (changed || localize || prior?.status !== job.status || JSON.stringify(prior?.changes) !== JSON.stringify(job.changes)) changesView();
@@ -2257,12 +2282,20 @@
       return;
     }
     const models = [...participants];
+    const autoSplit = $('work-auto-split').checked;
     const roles = Object.fromEntries(models.flatMap(model => {
       const prompt = participantRoles.get(model)?.role_prompt;
       return prompt ? [[model,prompt]] : [];
     }));
-    if (Object.values(roles).some(prompt => !validRoleText(prompt,2000))) {
-      const reason = '角色提示词最多 2000 个字符，且不能含空字符。';
+    const roleLabels = autoSplit ? Object.fromEntries(models.flatMap(model => {
+      const label = participantRoles.get(model)?.role_label;
+      return label ? [[model,label]] : [];
+    })) : {};
+    const invalidRoleLabels = Object.values(roleLabels).some(label => !validRoleText(label,40));
+    if (invalidRoleLabels || Object.values(roles).some(prompt => !validRoleText(prompt,2000))) {
+      const reason = invalidRoleLabels
+        ? '角色标签最多 40 个字符，提示词最多 2000 个字符，两者均不能含空字符。'
+        : '角色提示词最多 2000 个字符，且不能含空字符。';
       setGroupStatus([reason]);
       message(uiText(reason));
       $('work-members-panel').showPopover();
@@ -2277,9 +2310,10 @@
       const autoFiles = getAutoFilesPref();
       const body = {workspace_id:workspace.id,task:draft.trim(),models,files:[...files],
                     include_file_list:false,permission,auto_summary:autoSummary,auto_rounds:autoRounds,
-                    auto_files:autoFiles,
+                    auto_files:autoFiles,auto_split:autoSplit,
                     web_search:isWorkWebOn(),
                     ...(Object.keys(roles).length ? {roles} : {}),
+                    ...(Object.keys(roleLabels).length ? {role_labels:roleLabels} : {}),
                     ...(forceReselectFiles ? {reselect_files:true} : {}),
                     ...(summaryModel ? {summary_model:summaryModel} : {})};
       forceReselectFiles = false;
