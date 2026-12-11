@@ -1094,6 +1094,7 @@ class WorkMode:
                     name = Path(path).name.casefold()
                     return (name == _SENSITIVE_NAMES[0] or name.startswith(_SENSITIVE_NAMES[1:])
                             or name.endswith(_SENSITIVE_EXTS))
+                cached = (kind, arg.casefold()) in tool_state.cache
                 result_text, ok = await loop.run_in_executor(
                     self.pool, lambda: tool_state.execute(kind, arg, sensitive=sensitive, skip_dirs=self.skip_dirs(),
                                                          service=self.service(), redaction=redaction if isinstance(redaction, dict) else None,
@@ -1102,7 +1103,15 @@ class WorkMode:
                 if not self.active_pass(job, stop) or self.closing:
                     break
                 tool_state.results.append(f'{label}\n{result_text}')
-                done = ('已复用上次结果' if result_text.startswith('复用上次结果\n') else '完成') if ok else result_text.split('\n')[-1]
+                if cached and result_text.startswith('复用上次结果\n'):
+                    done = '已复用上次结果' if ok else result_text.split('\n')[-1]
+                elif ok and kind == '需要查文件':
+                    matches = json.loads(result_text)
+                    done = f'找到 {len(matches["paths"])} 个文件'
+                    if matches['truncated']:
+                        done += '（仅显示部分结果）'
+                else:
+                    done = '完成' if ok else result_text
                 self.record_step(job, tool_step, f'{label} · {done}', 'done' if ok else 'failed', started_mono=tool_started)
                 final = tool_state.count >= work_read_tools.LIMIT
                 if final:

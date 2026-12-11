@@ -135,6 +135,11 @@ class ReadToolsTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(tools.web_research, 'run_web_research_sync', return_value={'sources': [{'url': url}], 'web_data': 'fixture'}):
             self.assertTrue(state.execute('需要查询', 'fixture', **opts)[1])
             self.assertIn(url, state.links)
+        with patch.object(tools.web_research, 'run_web_research_sync', return_value={'sources': [], 'web_data': 'weather'}) as research:
+            self.assertEqual(state.execute('需要查询', 'weather: Taipei | 2026-12-01 | 2026-12-02', **opts), ('weather', True))
+            self.assertEqual(research.call_args.kwargs['precomputed_plan'], {
+                'weather': [{'place': 'Taipei', 'start': '2026-12-01', 'end': '2026-12-02'}], 'queries': [],
+            })
         with patch.object(tools.web_research, 'safe_fetch', return_value=page) as fetch:
             self.assertTrue(state.execute('需要查询', 'github synthetic', **opts)[1])
             self.assertTrue(fetch.call_args.args[0].startswith('https://api.github.com/search/repositories?'))
