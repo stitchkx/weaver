@@ -1,6 +1,7 @@
 """Exercise assignment planning and peer-review votes through a loopback browser fixture."""
 import asyncio
 import json
+import re
 from pathlib import Path
 import socket
 from tempfile import TemporaryDirectory
@@ -39,7 +40,9 @@ async def submit_task(page, task, while_starting=None):
             await while_starting()
     response = await started.value
     assert response.ok, await response.text()
-    await expect(page.locator('#work-progress')).to_have_text('提案 · 已完成', timeout=15000)
+    await expect(page.locator('#work-progress')).to_have_text(
+        re.compile(r'^提案 · 已完成(?: · 仅本次可用)?$'), timeout=15000,
+    )
     return response.request.post_data_json
 
 
@@ -124,7 +127,9 @@ async def exercise(page, output, calls, allow_plan):
         await page.locator('#work-review').click()
     response = await reviewed.value
     assert response.ok, await response.text()
-    await expect(page.locator('#work-progress')).to_have_text('互审 · 已完成', timeout=15000)
+    await expect(page.locator('#work-progress')).to_have_text(
+        re.compile(r'^互审 · 已完成(?: · 仅本次可用)?$'), timeout=15000,
+    )
     proposals = [reply_for(page, f'Fixture proposal by {model}') for model in MODELS]
     labels = [await proposal.locator('.work-byline strong').inner_text() for proposal in proposals]
     reviews = [reply_for(page, f'Fixture review by {model}') for model in MODELS]
