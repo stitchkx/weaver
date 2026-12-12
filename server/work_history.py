@@ -156,8 +156,14 @@ class WorkHistory(_ProtectedRecords):
         self.archive = self.directory / binding.hex()
 
     def save(self, job):
-        self._write(self.file, job)
+        self._write(self.file, self._persistent_job(job))
         return os.name == 'nt'
+
+    @staticmethod
+    def _persistent_job(job):
+        if job is None or 'splits' not in job:
+            return job
+        return {key: value for key, value in job.items() if key != 'splits'}
 
     def clear_current(self):
         if os.name == 'nt':
@@ -180,7 +186,7 @@ class WorkHistory(_ProtectedRecords):
         if existing and existing.get('archived'):
             record['archived'] = True
         path = self.archive / (tid + '.dpapi')
-        self._write(path, job)
+        self._write(path, self._persistent_job(job))
         rows = [record] + [r for r in rows if r['id'] != tid]
         active_rows = [r for r in rows if not r.get('archived')]
         archived_rows = [r for r in rows if r.get('archived')]

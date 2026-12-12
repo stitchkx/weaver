@@ -99,6 +99,13 @@ async def after_pass(mode, rows):
     good = [r for r in rows if r['status'] == 'completed']
     phase = job['phase']
     if phase in ('proposal', 'review'):
+        if phase == 'review':
+            vote_summary = {}
+            for row in good:
+                if vote := row.get('vote'):
+                    counts = vote_summary.setdefault(vote['seat'], dict(approve=0, revise=0))
+                    counts[vote['stance']] += 1
+            job['vote_summary'] = vote_summary
         if len(good) >= 2:
             if (phase == 'proposal' and job.get('auto_summary')
                     and len(good) == len(rows)

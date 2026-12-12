@@ -53,11 +53,19 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             payload = await request.json()
             account = request.headers['Authorization']
             self.requests.append((account, payload))
+            context = json.loads(payload['messages'][1]['content'])
+            if 'members' in context:
+                if gate := getattr(self, 'split_gateway_gate', None):
+                    self.split_gateway_started.set()
+                    await gate.wait()
+                assignments = {member['model']: f'Fixture assignment {index}.'
+                               for index, member in enumerate(context['members'], 1)}
+                assignments.update(getattr(self, 'split_overrides', {}))
+                return web.json_response({'choices': [{'message': {'content': json.dumps({'assignments': assignments})}}]})
             if session := request.headers.get('x-opencode-session'):
                 self.opencode_sessions.append(session)
             if len(self.requests) >= 2:
                 self.both.set()
-            context = json.loads(payload['messages'][1]['content'])
             gate = getattr(self, 'followup_release', None) if context['task'] == 'Follow-up' else None
             await asyncio.wait_for((self.release if gate is None else gate).wait(), 5)
             if account in self.upstream_errors:
@@ -231,6 +239,128 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(row['model'], row['status']) for row in syntheses],
                          [(model, 'failed'), (self.routes[1], 'completed')])
         self.assertIn('角色提示词', syntheses[0]['error'])
+
+    async def test_split_prepares_once_and_only_proposals_receive_their_assignment(self):
+        self.release.set()
+        first, second = self.routes
+        role = 'Only consider fixture scope.'
+        started = await self.post('run', dict(self.params, auto_split=True, roles={first: role},
+                                              role_labels={first: 'Fixture reviewer'}))
+        job = await self.finish(started['id'])
+        self.assertEqual(job['status'], 'completed')
+        self.assertEqual(len(self.requests), 3)
+        prep = json.loads(self.requests[0][1]['messages'][1]['content'])
+        self.assertEqual(prep['task'], self.params['task'])
+        self.assertEqual(prep['members'], [
+            dict(model=first, role_label='Fixture reviewer', role_prompt=role),
+            dict(model=second, role_label='', role_prompt=''),
+        ])
+        for account, payload in self.requests[1:]:
+            system = payload['messages'][0]['content']
+            if account.endswith('a'):
+                self.assertIn(f'revisions.\n\n{role}\n\nFixture assignment 1.', system)
+                self.assertNotIn('Fixture assignment 2.', system)
+            else:
+                self.assertIn('Fixture assignment 2.', system)
+                self.assertNotIn('Fixture assignment 1.', system)
+        await self.post(f"jobs/{job['id']}/review", {})
+        await self.finish(job['id'])
+        self.assertEqual(len(self.requests), 5)
+        for _, payload in self.requests[3:]:
+            self.assertNotIn('Fixture assignment', json.dumps(payload['messages']))
+        await self.post('new', {'workspace_id': self.workspace})
+        restored = await self.post('open', {'workspace_id': self.workspace, 'thread_id': job['thread_id']})
+        self.assertNotIn('splits', restored['job'])
+
+    async def test_split_skipped_for_single_member(self):
+        self.release.set()
+        started = await self.post('run', dict(self.params, auto_split=True, models=self.routes[:1]))
+        job = await self.finish(started['id'])
+        self.assertEqual(job['status'], 'completed')
+        self.assertEqual(len(self.requests), 1)
+        self.assertFalse(any(step['id'] == 'split-task' for step in job['steps']))
+
+    async def test_split_rejects_oversized_assignment_and_continues(self):
+        self.release.set()
+        self.split_overrides = {self.routes[0]: '工' * 801}
+        started = await self.post('run', dict(self.params, auto_split=True))
+        job = await self.finish(started['id'])
+        self.assertEqual(job['status'], 'completed')
+        self.assertEqual(len(self.requests), 3)
+        self.assertNotIn('splits', job)
+        self.assertTrue(any(step['text'] == '未生成分工，按原任务进行' for step in job['steps']))
+        for _, payload in self.requests[1:]:
+            self.assertEqual(json.loads(payload['messages'][1]['content'])['task'], self.params['task'])
+
+    async def test_split_timeout_or_failure_keeps_proposals(self):
+        from server.work_mode import WorkMode
+
+        self.release.set()
+        for failure in (asyncio.TimeoutError, ValueError):
+            with self.subTest(failure=failure), patch.object(WorkMode, '_prepare_task_split', side_effect=failure):
+                self.requests.clear()
+                started = await self.post('run', dict(self.params, auto_split=True, client_id=uuid.uuid4().hex))
+                job = await self.finish(started['id'])
+                self.assertEqual(job['status'], 'completed')
+                self.assertEqual(len(self.requests), 2)
+                self.assertNotIn('splits', job)
+                self.assertTrue(any(step['text'] == '未生成分工，按原任务进行' for step in job['steps']))
+
+    async def test_split_timeout_holds_worker_slot_until_gateway_returns(self):
+        self.release.set()
+        self.split_gateway_gate = asyncio.Event()
+        self.split_gateway_started = asyncio.Event()
+        modes = []
+        prepare = WorkMode._prepare_task_split
+
+        async def capture_mode(mode, *args):
+            modes.append(mode)
+            return await prepare(mode, *args)
+
+        params = dict(self.params, auto_split=True)
+        try:
+            with patch.object(WorkMode, '_prepare_task_split', capture_mode), \
+                    patch('server.work_mode.SPLIT_PREP_TIMEOUT', 0.4):
+                submission = asyncio.create_task(self.post('run', params))
+                await asyncio.wait_for(self.split_gateway_started.wait(), 3)
+                started = await submission
+                job = await self.finish(started['id'])
+            [mode] = modes
+            self.assertEqual(job['status'], 'completed')
+            self.assertNotIn('splits', job)
+            self.assertEqual(mode.inflight_calls, 1)
+            self.assertIsNone((await self.get(f"status?preparing={params['client_id']}"))['preparation'])
+            [planner] = mode._auto_select_tasks
+            self.split_gateway_gate.set()
+            await asyncio.wait_for(asyncio.shield(planner), 3)
+            self.assertEqual(mode.inflight_calls, 0)
+        finally:
+            self.split_gateway_gate.set()
+
+    async def test_split_overflow_skips_only_affected_seat(self):
+        self.doc.write_text('文' * 62000, encoding='utf-8')
+        self.release.set()
+        first, second = self.routes
+        split = {first: '工' * 800, second: 'Focus on the second fixture.'}
+        self.split_overrides = split
+        role = '角' * 1000
+        started = await self.post('run', dict(self.params, auto_split=True, roles={first: role}))
+        job = await self.finish(started['id'])
+        self.assertEqual(job['status'], 'completed')
+        self.assertEqual(job['splits'], {second: split[second]})
+        self.assertEqual(len(self.requests), 3)
+        self.assertIn('members', json.loads(self.requests[0][1]['messages'][1]['content']))
+        for account, payload in self.requests[1:]:
+            system = payload['messages'][0]['content']
+            if account.endswith('a'):
+                self.assertIn(role, system)
+                self.assertNotIn(split[first], system)
+                self.assertNotIn(split[second], system)
+            else:
+                self.assertIn(split[second], system)
+                self.assertNotIn(role, system)
+        [step] = [step for step in job['steps'] if step['id'] == 'split-task']
+        self.assertIn('1 位因上下文超限', step['text'])
 
     async def test_role_keeps_proposal_when_only_tool_instructions_exceed_context(self):
         from agent_roundtable.tokens import estimate_messages

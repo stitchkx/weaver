@@ -363,6 +363,14 @@
     'app.connection.polling': ['轮询同步', 'Polling for updates'],
     'app.connection.failed': ['连接失败', 'Connection failed'],
     'app.update.description': ['版本 {version} 已可下载。解压新版后启动，原有房间记录会保留。', 'Version {version} is available. Extract and launch the new version to keep using your existing chats.'],
+    'work.autoSplit': ['自动规划分工', 'Automatically plan assignments'],
+    'work.splitStep.running': ['正在规划分工…', 'Planning assignments…'],
+    'work.splitStep.generated': ['已为 {count} 位成员规划分工', 'Planned assignments for {count} members'],
+    'work.splitStep.limit': ['已为 {count} 位成员规划分工，其中 {skipped} 位因上下文超限未应用分工', 'Planned assignments for {count} members. Skipped {skipped} due to the context limit.'],
+    'work.splitStep.skipped': ['未生成分工，按原任务进行', 'No assignments were generated. Continuing with the original task.'],
+    'work.reviewVote.approve': ['投给 {model} · 赞成', 'Voted for {model} · Approve'],
+    'work.reviewVote.revise': ['投给 {model} · 建议修改', 'Voted for {model} · Suggest revisions'],
+    'work.voteSummary': ['获得 {approve} 票赞成、{revise} 票建议修改', 'Approval votes: {approve} · Revision votes: {revise}'],
   };
   for (const [key, [zh, en]] of Object.entries(app)) {
     catalogs['zh-CN'][key] = zh;
