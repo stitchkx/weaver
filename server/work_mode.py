@@ -1407,7 +1407,8 @@ class WorkMode:
                                                              stop=stop))
                 row.pop('stream_reset', None)
                 if not self.active_pass(job, stop) or self.closing:
-                    self.record_step(job, tool_step, f'{label} · 已取消', 'failed', started_mono=tool_started)
+                    if job.get('status') != 'cancelled':
+                        self.record_step(job, tool_step, f'{label} · 已取消', 'failed', started_mono=tool_started)
                     break
                 tool_state.results.append(f'{label}\n{result_text}')
                 if done is None:
@@ -1563,6 +1564,12 @@ class WorkMode:
             self.stop.set()
             self.command_processes.terminate(jid)
             job.update(status='cancelled', decision=None)
+            # The client stops polling at cancellation and can archive this job
+            # before the tool returns, so settle its visible step now.
+            for step in job.get('steps', ()):
+                if step['state'] == 'running' and step['id'].startswith('tool-'):
+                    label = step['text'].removesuffix('…')
+                    step.update(text=f'{label} · 已取消', state='failed')
             for row in job['calls']:
                 if row['status'] in ('running', 'queued'):
                     row['status'] = 'cancelled'

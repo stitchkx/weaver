@@ -1177,6 +1177,44 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             await self.post('run', first, 409)
             self.assertEqual(len(self.requests), 2)
 
+    async def test_cancelled_tool_is_terminal_in_response_and_reopened_thread(self):
+        self.release.set()
+        entered = asyncio.Event()
+        release_tool = asyncio.Event()
+        finished = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        call = WorkMode.call
+
+        async def tracked_call(mode, *args):
+            try:
+                await call(mode, *args)
+            finally:
+                finished.set()
+
+        def execute(*_args, **_kwargs):
+            loop.call_soon_threadsafe(entered.set)
+            asyncio.run_coroutine_threadsafe(release_tool.wait(), loop).result(timeout=5)
+            return 'fixture result', True
+
+        def tool_step(job):
+            return next(step for step in job['steps'] if step['id'] == 'tool-s1-1')
+
+        with (patch('server.work_mode.work_read_tools.request', return_value=('需要读文件', 'note.md')),
+              patch('server.work_mode.work_read_tools.MemberTools.execute', execute),
+              patch.object(WorkMode, 'call', tracked_call)):
+            job = await self.post('run', dict(self.params, models=self.routes[:1]))
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                cancelled = await self.post(f"jobs/{job['id']}/cancel", {})
+                self.assertEqual(cancelled['status'], 'cancelled')
+                await self.post('new', dict(workspace_id=self.workspace))
+            finally:
+                release_tool.set()
+                await asyncio.wait_for(finished.wait(), 5)
+            reopened = await self.post('open', dict(workspace_id=self.workspace, thread_id=job['thread_id']))
+        self.assertEqual([tool_step(snapshot)['state'] for snapshot in (cancelled, reopened['job'])], ['failed', 'failed'])
+        self.assertIn('已取消', tool_step(reopened['job'])['text'])
+
     async def test_cancel_drains_and_does_not_replay(self):
         self.addAsyncCleanup(self.unblock_model_calls)
         jid = (await self.post('run', self.params))['id']
