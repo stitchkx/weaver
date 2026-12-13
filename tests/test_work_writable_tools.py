@@ -197,6 +197,40 @@ class WritableToolTests(unittest.IsolatedAsyncioTestCase):
                 self.mode.stop.clear()
                 self.mode._tool_members.clear()
 
+    async def test_tool_step_settles_when_cancelled_or_closed_before_result_is_recorded(self):
+        loop = asyncio.get_running_loop()
+        for closing in (False, True):
+            with self.subTest(closing=closing):
+                self.mode.stop = threading.Event()
+                self.mode._tool_members.clear()
+                executing = asyncio.Event()
+                release = threading.Event()
+
+                def execute(*_, **kwargs):
+                    loop.call_soon_threadsafe(executing.set)
+                    if not release.wait(5):
+                        raise AssertionError('tool fixture was not released')
+                    return 'partial fixture result', True
+
+                with patch.object(work_read_tools.MemberTools, 'execute', execute):
+                    task = asyncio.create_task(self.run_seat(['【需要读文件：fixture.md】']))
+                    try:
+                        await asyncio.wait_for(executing.wait(), 5)
+                        step = next(s for s in self.mode.job['steps'] if s['id'] == 'tool-s1-1')
+                        self.assertEqual(step['state'], 'running')
+                        if closing:
+                            await self.mode.begin_close()
+                        else:
+                            self.mode.cancel('job')
+                    finally:
+                        release.set()
+                        job, row, seen = await asyncio.wait_for(task, 5)
+                final = next(s for s in job['steps'] if s['id'] == step['id'])
+                self.assertEqual(final['state'], 'failed')
+                self.assertIn('已取消', final['text'])
+                self.assertEqual((row['status'], len(seen)), ('cancelled', 1))
+                self.assertEqual(self.mode._tool_members['s1'].results, [])
+
     async def test_writes_and_reads_share_four_tool_steps(self):
         def write(index):
             return response([dict(path=f'fixture-{index}.md', text='fixture')], continue_tools=True)
@@ -246,6 +280,39 @@ class WritableToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row['status'], 'cancelled')
         self.assertFalse(job['changes'][0]['applied'])
         self.assertFalse((self.root / change['path']).exists())
+        self.assertTrue(start_blocked)
+        self.mode.idle()
+
+    async def test_final_auto_apply_skips_queued_write_on_cancel(self):
+        job, _, _ = await self.run_seat([response([dict(path='final.md', text='fixture')])])
+        self.assertFalse((self.root / 'final.md').exists())
+        dispatched = asyncio.Event()
+        release = asyncio.Event()
+        to_thread = asyncio.to_thread
+
+        async def dispatch(fn, *args):
+            dispatched.set()
+            await release.wait()
+            return await to_thread(fn, *args)
+
+        with (patch('server.work_mode.asyncio.to_thread', dispatch),
+              patch.object(self.mode.files, 'apply', wraps=self.mode.files.apply) as apply):
+            pending = asyncio.create_task(self.mode.auto_apply_changes(job))
+            start_blocked = False
+            try:
+                await asyncio.wait_for(dispatched.wait(), 5)
+                self.mode.cancel(job['id'])
+                try:
+                    self.mode.idle()
+                except Problem:
+                    start_blocked = True
+            finally:
+                release.set()
+                await asyncio.wait_for(pending, 5)
+            self.assertEqual(job['status'], 'cancelled')
+            self.assertFalse((self.root / 'final.md').exists())
+            apply.assert_not_called()
+        self.assertFalse(job['changes'][0]['applied'])
         self.assertTrue(start_blocked)
         self.mode.idle()
 

@@ -131,6 +131,23 @@ class ReadToolsTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(fresh.execute('需要读网页', discovered, **opts)[1])
             self.assertEqual(fetch.call_count, 2)
 
+    def test_web_read_cache_uses_exact_authorized_url(self):
+        upper = 'https://fixture.example/A'
+        lower = 'https://fixture.example/a'
+        unlisted = 'https://Fixture.example/a'
+        state = tools.MemberTools(f'{upper}\n{lower}', self.mode.files, web_enabled=True)
+        opts = dict(sensitive=lambda _: False, skip_dirs=(), service=None, redaction=None, stop=threading.Event())
+        pages = {
+            upper: dict(content_type='text/plain', text='uppercase page'),
+            lower: dict(content_type='text/plain', text='lowercase page'),
+        }
+        with patch.object(tools.web_research, 'safe_fetch', side_effect=lambda url, **_: pages[url]) as fetch:
+            self.assertEqual(state.execute('需要读网页', upper, **opts), ('uppercase page', True))
+            self.assertEqual(state.execute('需要读网页', lower, **opts), ('lowercase page', True))
+            self.assertEqual(state.execute('需要读网页', lower, **opts), ('复用上次结果\nlowercase page', True))
+            self.assertEqual(state.execute('需要读网页', unlisted, **opts), ('该网址不在允许范围，已跳过', False))
+        self.assertEqual([call.args[0] for call in fetch.call_args_list], [upper, lower])
+
     def test_search_and_github_sources(self):
         opts = dict(sensitive=lambda _: False, skip_dirs=(), service=None, redaction=None, stop=threading.Event())
         url = 'https://api.github.com/repos/test/synthetic'

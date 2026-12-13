@@ -77,8 +77,9 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             seat = account[-1]
             peer = 'peer_proposals' in json.loads(payload['messages'][1]['content'])
             text = 'merged' if peer else f'proposal {seat}'
-            result = json.dumps(dict(summary=text, changes=[dict(path='note.md', text=text),
-                                                              dict(path=f'{seat}.md', text=text)]))
+            changes = getattr(self, 'proposed_changes', [dict(path='note.md', text=text),
+                                                         dict(path=f'{seat}.md', text=text)])
+            result = json.dumps(dict(summary=text, changes=changes))
             if context.get('phase') == 'discussion':
                 result = json.dumps(dict(summary='Discussed peer ' + seat, changes=[], question=(
                     'Which finish?' if getattr(self, 'ask_once', False) and seat=='b' and len(context['user_decisions'])==1 else None)))
@@ -1176,6 +1177,44 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             await self.post('run', first, 409)
             self.assertEqual(len(self.requests), 2)
 
+    async def test_cancelled_tool_is_terminal_in_response_and_reopened_thread(self):
+        self.release.set()
+        entered = asyncio.Event()
+        release_tool = asyncio.Event()
+        finished = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        call = WorkMode.call
+
+        async def tracked_call(mode, *args):
+            try:
+                await call(mode, *args)
+            finally:
+                finished.set()
+
+        def execute(*_args, **_kwargs):
+            loop.call_soon_threadsafe(entered.set)
+            asyncio.run_coroutine_threadsafe(release_tool.wait(), loop).result(timeout=5)
+            return 'fixture result', True
+
+        def tool_step(job):
+            return next(step for step in job['steps'] if step['id'] == 'tool-s1-1')
+
+        with (patch('server.work_mode.work_read_tools.request', return_value=('需要读文件', 'note.md')),
+              patch('server.work_mode.work_read_tools.MemberTools.execute', execute),
+              patch.object(WorkMode, 'call', tracked_call)):
+            job = await self.post('run', dict(self.params, models=self.routes[:1]))
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                cancelled = await self.post(f"jobs/{job['id']}/cancel", {})
+                self.assertEqual(cancelled['status'], 'cancelled')
+                await self.post('new', dict(workspace_id=self.workspace))
+            finally:
+                release_tool.set()
+                await asyncio.wait_for(finished.wait(), 5)
+            reopened = await self.post('open', dict(workspace_id=self.workspace, thread_id=job['thread_id']))
+        self.assertEqual([tool_step(snapshot)['state'] for snapshot in (cancelled, reopened['job'])], ['failed', 'failed'])
+        self.assertIn('已取消', tool_step(reopened['job'])['text'])
+
     async def test_cancel_drains_and_does_not_replay(self):
         self.addAsyncCleanup(self.unblock_model_calls)
         jid = (await self.post('run', self.params))['id']
@@ -1404,6 +1443,43 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             mode.launch([seat], msgs)
             await asyncio.gather(*tuple(mode.runners))
         self.assertEqual(mode.inflight_calls, 0)
+
+    async def test_reapplied_delete_can_be_undone_after_reopening_thread(self):
+        original = b'\xef\xbb\xbfsynthetic note\r\n'
+        self.doc.write_bytes(original)
+        self.proposed_changes = [dict(path='note.md', text=None, delete=True)]
+        self.release.set()
+        job = await self.finish((await self.post('run', dict(self.params, models=self.routes[:1])))['id'])
+        self.assertEqual(job['status'], 'completed')
+        change, = job['changes']
+        self.assertTrue(change['delete'])
+        self.assertIs(change['applied'], False)
+        self.assertEqual(self.doc.read_bytes(), original)
+        request = dict(workspace_id=self.workspace, job_id=job['id'], change_id=change['id'])
+
+        applied = await self.post('apply', request)
+        self.assertIs(applied['changes'][0]['applied'], True)
+        self.assertFalse(self.doc.exists())
+
+        undone = await self.post('undo', request)
+        self.assertIs(undone['changes'][0]['applied'], False)
+        self.assertEqual(self.doc.read_bytes(), original)
+
+        reapplied = await self.post('apply', request)
+        self.assertIs(reapplied['changes'][0]['applied'], True)
+        self.assertFalse(self.doc.exists())
+
+        fresh = await self.post('new', dict(workspace_id=self.workspace))
+        self.assertIsNone(fresh['job'])
+        reopened = await self.post('open', dict(workspace_id=self.workspace, thread_id=job['thread_id']))
+        self.assertTrue(reopened['job']['restored'])
+        saved_change, = reopened['job']['changes']
+        self.assertEqual(saved_change['id'], change['id'])
+        self.assertIs(saved_change['applied'], True)
+
+        undone_again = await self.post('undo', request)
+        self.assertIs(undone_again['changes'][0]['applied'], False)
+        self.assertEqual(self.doc.read_bytes(), original)
 
     async def test_archive_and_delete_threads_keep_project_files_and_reject_running(self):
         self.release.set()
