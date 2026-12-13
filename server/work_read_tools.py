@@ -99,6 +99,11 @@ class MemberTools:
             accepted.append(url)
         return list(dict.fromkeys(accepted))
 
+    @staticmethod
+    def cache_key(kind, arg):
+        # Web reads use the same exact URL as the allowlist check.
+        return kind, arg if kind == '需要读网页' else arg.casefold()
+
     def execute(self, kind, arg, *, sensitive, skip_dirs, service, redaction, stop):
         if stop.is_set():
             return '', False
@@ -106,7 +111,7 @@ class MemberTools:
             return '联网未开启，已跳过', False
         if kind == '需要读网页' and arg not in self.links:
             return '该网址不在允许范围，已跳过', False
-        key = kind, arg.casefold()
+        key = self.cache_key(kind, arg)
         if key in self.cache:
             text, ok = self.cache[key]
             return '复用上次结果\n' + text, ok

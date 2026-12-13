@@ -77,8 +77,9 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             seat = account[-1]
             peer = 'peer_proposals' in json.loads(payload['messages'][1]['content'])
             text = 'merged' if peer else f'proposal {seat}'
-            result = json.dumps(dict(summary=text, changes=[dict(path='note.md', text=text),
-                                                              dict(path=f'{seat}.md', text=text)]))
+            changes = getattr(self, 'proposed_changes', [dict(path='note.md', text=text),
+                                                         dict(path=f'{seat}.md', text=text)])
+            result = json.dumps(dict(summary=text, changes=changes))
             if context.get('phase') == 'discussion':
                 result = json.dumps(dict(summary='Discussed peer ' + seat, changes=[], question=(
                     'Which finish?' if getattr(self, 'ask_once', False) and seat=='b' and len(context['user_decisions'])==1 else None)))
@@ -1404,6 +1405,43 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
             mode.launch([seat], msgs)
             await asyncio.gather(*tuple(mode.runners))
         self.assertEqual(mode.inflight_calls, 0)
+
+    async def test_reapplied_delete_can_be_undone_after_reopening_thread(self):
+        original = b'\xef\xbb\xbfsynthetic note\r\n'
+        self.doc.write_bytes(original)
+        self.proposed_changes = [dict(path='note.md', text=None, delete=True)]
+        self.release.set()
+        job = await self.finish((await self.post('run', dict(self.params, models=self.routes[:1])))['id'])
+        self.assertEqual(job['status'], 'completed')
+        change, = job['changes']
+        self.assertTrue(change['delete'])
+        self.assertIs(change['applied'], False)
+        self.assertEqual(self.doc.read_bytes(), original)
+        request = dict(workspace_id=self.workspace, job_id=job['id'], change_id=change['id'])
+
+        applied = await self.post('apply', request)
+        self.assertIs(applied['changes'][0]['applied'], True)
+        self.assertFalse(self.doc.exists())
+
+        undone = await self.post('undo', request)
+        self.assertIs(undone['changes'][0]['applied'], False)
+        self.assertEqual(self.doc.read_bytes(), original)
+
+        reapplied = await self.post('apply', request)
+        self.assertIs(reapplied['changes'][0]['applied'], True)
+        self.assertFalse(self.doc.exists())
+
+        fresh = await self.post('new', dict(workspace_id=self.workspace))
+        self.assertIsNone(fresh['job'])
+        reopened = await self.post('open', dict(workspace_id=self.workspace, thread_id=job['thread_id']))
+        self.assertTrue(reopened['job']['restored'])
+        saved_change, = reopened['job']['changes']
+        self.assertEqual(saved_change['id'], change['id'])
+        self.assertIs(saved_change['applied'], True)
+
+        undone_again = await self.post('undo', request)
+        self.assertIs(undone_again['changes'][0]['applied'], False)
+        self.assertEqual(self.doc.read_bytes(), original)
 
     async def test_archive_and_delete_threads_keep_project_files_and_reject_running(self):
         self.release.set()

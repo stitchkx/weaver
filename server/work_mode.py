@@ -1400,13 +1400,14 @@ class WorkMode:
                         name = Path(path).name.casefold()
                         return (name == _SENSITIVE_NAMES[0] or name.startswith(_SENSITIVE_NAMES[1:])
                                 or name.endswith(_SENSITIVE_EXTS))
-                    cached = (kind, arg.casefold()) in tool_state.cache
+                    cached = tool_state.cache_key(kind, arg) in tool_state.cache
                     result_text, ok = await loop.run_in_executor(
                         self.pool, lambda: tool_state.execute(kind, arg, sensitive=sensitive, skip_dirs=self.skip_dirs(),
                                                              service=self.service(), redaction=redaction if isinstance(redaction, dict) else None,
                                                              stop=stop))
                 row.pop('stream_reset', None)
                 if not self.active_pass(job, stop) or self.closing:
+                    self.record_step(job, tool_step, f'{label} · 已取消', 'failed', started_mono=tool_started)
                     break
                 tool_state.results.append(f'{label}\n{result_text}')
                 if done is None:
@@ -1871,6 +1872,7 @@ class WorkMode:
         return picked
 
     async def auto_apply_changes(self, job):
+        stop = self.stop
         if self.browser_preview or not self.files or job.get('status') == 'cancelled' or self.closing:
             return
         perm = job.get('permission')
@@ -1887,7 +1889,7 @@ class WorkMode:
         )
         changed = False
         for change in job.get('changes', []):
-            if job.get('status') == 'cancelled' or self.closing or self.job is not job:
+            if job.get('status') == 'cancelled' or self.closing or not self.active_pass(job, stop):
                 break
             if change.get('applied') or (change.get('phase') != 'synthesis' and change.get('conflict')):
                 continue
@@ -1902,13 +1904,15 @@ class WorkMode:
                 changed = True
                 continue
             try:
-                result = await asyncio.to_thread(self.files.apply, change['path'], change['text'], change['expected_sha256'])
+                result = await self.apply_tool_change(self.files, change, stop)
+                if result is None:
+                    break
                 change.update(applied=True, auto_applied=True, applied_sha256=result['sha256'])
                 changed = True
             except (ValueError, OSError) as exc:
                 change['auto_blocked_reason'] = str(exc)
                 changed = True
-            if job.get('status') == 'cancelled' or self.closing or self.job is not job:
+            if job.get('status') == 'cancelled' or self.closing or not self.active_pass(job, stop):
                 break
         if changed:
             applied_paths = [c['path'] for c in job.get('changes', []) if c.get('auto_applied')]
