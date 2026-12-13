@@ -736,6 +736,95 @@
     $('work-preview').hidden = true;
     showWorkspace(status); sidebar(false,$('work-task')); sizeDraft();
   }
+  let commandPanel = null;
+  const commandErrors = {
+    '命令工作目录必须是项目内的相对路径。':'work.commands.invalidDirectory',
+    '命令工作目录已更改。':'work.commands.invalidDirectory',
+    '命令标签无效（1–80 字符）。':'work.commands.invalidLabel',
+    '命令须为包含 1–20 个非空字符串的参数列表，每个参数最多 200 字符。':'work.commands.invalidArgs',
+    '请先选择要管理命令的项目。':'请先选择要管理命令的项目。',
+    '请先信任此项目。':'请先信任此项目。',
+    '未找到此命令。':'未找到此命令。',
+  };
+  const commandProject = () => !browserPreview && isTrusted(workspace?.project_id) ? workspace : null;
+  const commandPanelCurrent = panel => panel && panel === commandPanel && $('work-command-dialog').open && commandProject()?.project_id === panel.projectId;
+  const commandPath = (panel, id) => `${id ? `commands/${encodeURIComponent(id)}` : 'commands'}?${new URLSearchParams({project_id:panel.projectId})}`;
+
+  function showCommands(panel) {
+    if (!commandPanelCurrent(panel)) return;
+    const {commands, loading, saving, editor, notice} = panel;
+    const locked = loading || saving;
+    const list = $('work-command-list');
+    list.replaceChildren(...(commands || []).map(record => {
+      const {label, command, cwd} = record;
+      const row = element('div',undefined,'work-command-row');
+      const preview = element('div',undefined,'work-command-preview');
+      preview.append(element('strong',label),element('code',JSON.stringify(command)));
+      if (cwd) preview.append(element('small',uiText('work.commands.cwdPreview',{path:cwd})));
+      const edit = groupButton('编辑',() => editCommand(panel,record),uiText('work.commands.editNamed',{label}));
+      const remove = groupButton('删除',() => {
+        if (commandPanelCurrent(panel) && !panel.saving && window.confirm(uiText('work.commands.confirmDelete',{label}))) {
+          void changeCommand(panel,commandPath(panel,record.id),{},'DELETE','work.commands.deleteError');
+        }
+      },uiText('work.commands.deleteNamed',{label}));
+      edit.disabled = remove.disabled = locked || Boolean(editor);
+      row.append(preview,edit,remove);
+      return row;
+    }));
+    if (commands?.length === 0) list.append(element('p',uiText('work.commands.empty')));
+    $('work-command-status').textContent = loading ? uiText('work.commands.loading') : notice ? uiText(notice) : '';
+    $('work-command-retry').hidden = loading || commands !== null;
+    $('work-command-close').disabled = saving;
+    $('work-command-add').disabled = locked || commands === null || Boolean(editor);
+    $('work-command-editor').hidden = !editor;
+    $('work-command-fields').disabled = locked;
+    $('work-command-editor-title').textContent = uiText(editor?.id ? 'work.commands.edit' : 'work.commands.add');
+  }
+  async function loadCommands(panel) {
+    panel.loading = true;
+    panel.commands = null;
+    panel.notice = '';
+    showCommands(panel);
+    try {
+      const {commands} = await work(commandPath(panel));
+      panel.commands = commands;
+    } catch (error) {
+      panel.notice = Object.hasOwn(commandErrors,error.message) ? commandErrors[error.message] : 'work.commands.loadError';
+    } finally {
+      panel.loading = false;
+      showCommands(panel);
+    }
+  }
+  function editCommand(panel, record = {}) {
+    if (!commandPanelCurrent(panel)) return;
+    $('work-command-label').value = record.label ?? '';
+    $('work-command-args').value = record.command?.join('\n') ?? '';
+    $('work-command-cwd').value = record.cwd ?? '';
+    panel.editor = {id:record.id, command:record.command, displayedArgs:$('work-command-args').value};
+    panel.notice = '';
+    showCommands(panel);
+    $('work-command-label').focus();
+  }
+  async function changeCommand(panel, path, body, method, errorNotice) {
+    if (!commandPanelCurrent(panel) || panel.saving) return;
+    panel.saving = true;
+    panel.notice = '';
+    showCommands(panel);
+    try {
+      await json(`/api/work/${path}`,body,method);
+      panel.editor = null;
+      if (commandPanelCurrent(panel)) await loadCommands(panel);
+    } catch (error) {
+      panel.notice = Object.hasOwn(commandErrors,error.message) ? commandErrors[error.message] : errorNotice;
+    } finally {
+      panel.saving = false;
+      showCommands(panel);
+      if (commandPanelCurrent(panel)) {
+        const target = panel.editor ? 'work-command-submit' : panel.commands ? 'work-command-add' : 'work-command-retry';
+        $(target).focus();
+      }
+    }
+  }
   function controls() {
     $('work-pick').disabled = browserPreview || busy || active();
     $('work-weather-open').hidden = browserPreview;
@@ -746,6 +835,9 @@
       defaultButton.disabled = busy || active();
       defaultButton.textContent = uiText(savedDefault() ? '取消默认项目' : '设为默认项目');
     }
+    $('work-command-open').hidden = !commandProject();
+    $('work-command-open').disabled = busy || active();
+    if ($('work-command-dialog').open && !commandPanelCurrent(commandPanel)) $('work-command-dialog').close();
     for (const button of $('work-view').querySelectorAll('#work-projects button, #work-archived-projects button, #work-project-options button, #work-pinned button, #work-archived button, #work-folder, #work-browse')) button.disabled = busy || active();
     $('work-run').hidden = active();
     $('work-attach').textContent = files.size ? `${uiText('＋ 参考文件')} · ${files.size}` : uiText('＋ 参考文件');
@@ -802,6 +894,7 @@
     $('work-review').disabled = busy;
     $('work-apply').hidden = job?.permission === READ_ONLY || !job?.changes.length;
     $('work-apply').disabled = busy || active() || !picks.size;
+    for (const button of $('work-changes').querySelectorAll('.work-undo-btn')) button.disabled = busy || active();
     for (const button of $('work-results').querySelectorAll('[data-prior-write], [data-work-retry]')) {
       button.disabled = busy || active();
     }
@@ -1708,7 +1801,8 @@
     const summary = element('div');
     const full = element('details'); full.append(element('summary',uiText('完整原文与提案')));
     const diff = element('div',undefined,'work-diff');
-    for (const [title,text] of [['原文',change.original ?? uiText('（新建文件）')],['提案',change.text]]) {
+    const proposed = change.delete ? uiText('work.delete.preview') : change.text;
+    for (const [title,text] of [['原文',change.original ?? uiText('（新建文件）')],['提案',proposed]]) {
       const side = element('div'); side.append(element('strong',uiText(title)),element('pre',text)); diff.append(side);
     }
     full.append(diff); parent.append(summary,full);
@@ -1718,6 +1812,9 @@
       renderChangedLines(summary,change);
     }
     parent.addEventListener('toggle',show);
+  }
+  function canApplyChange(change, latest) {
+    return !change.applied && (!latest || (latest.intermediate && latest.applied_sha256 === change.expected_sha256));
   }
   function changesView() {
     const groups = new Map();
@@ -1734,11 +1831,13 @@
     for (const choices of groups.values()) {
       const path = choices[0].path;
       const group = element('section',undefined,'work-change'); group.append(element('h3',path));
-      const written = choices.find(c => c.applied);
-      group.toggleAttribute('data-pending-write',!written);
-      if (written || !choices.some(c => c.id === picks.get(path))) picks.delete(path);
+      const written = choices.findLast(c => c.applied);
+      const pending = choices.filter(c => canApplyChange(c,written));
+      group.toggleAttribute('data-pending-write',Boolean(pending.length));
+      if (!pending.some(c => c.id === picks.get(path))) picks.delete(path);
       if (written) {
-        const note = element('p', uiText(written.auto_applied ? '已自动写入 {project} / {path}' : '已写入 {project} / {path}', {project:workspace.name, path}));
+        const status = written.delete ? 'work.delete.applied' : written.auto_applied ? '已自动写入 {project} / {path}' : '已写入 {project} / {path}';
+        const note = element('p',uiText(status,{project:workspace.name,path}));
         group.append(note);
         if (!browserPreview && !written.undone) {
           const undoBtn = element('button', uiText('撤销'), 'work-undo-btn');
@@ -1747,25 +1846,31 @@
           undoBtn.onclick = () => void action(async () => {
             const next = await work('undo', {workspace_id: workspace.id, job_id: job.id, change_id: written.id});
             showJob(next);
-            message(uiText('已撤销「{path}」的写入。', {path}));
+            if (written.delete) await listFiles();
+            message(uiText(written.delete ? 'work.delete.restored' : '已撤销「{path}」的写入。',{path}));
           });
           group.append(undoBtn);
         }
-      } else if (choices.some(c => c.auto_blocked_reason || c.needs_manual_review)) {
-        const reason = choices.find(c => c.auto_blocked_reason)?.auto_blocked_reason || uiText('包含需要人工检查的内容，已退回逐项确认。');
+      }
+      if (pending.some(c => c.auto_blocked_reason || c.needs_manual_review)) {
+        const reason = uiText(pending.find(c => c.auto_blocked_reason)?.auto_blocked_reason || '包含需要人工检查的内容，已退回逐项确认。');
         group.append(element('p', `${uiText('需人工检查')}：${reason}`, 'work-fallback-note'));
-      } else if (choices.some(c => c.conflict)) group.append(element('p',uiText('内容冲突，请核对差异并选择一个版本。')));
+      } else if (pending.some(c => c.conflict)) group.append(element('p',uiText('内容冲突，请核对差异并选择一个版本。')));
       const options = [];
       const changeBadges = jobFamilyBadges(job);
       for (const c of choices) {
-        const label = checkbox([phaseLabel(c.phase),routeLabel(c.model),...(c.applied ? [uiText('已写入')] : [])].join(' · '),picks.get(path) === c.id,on => {
+        const operation = c.delete ? [uiText(c.applied ? 'work.delete.done' : 'work.delete.proposed')] : c.applied ? [uiText('已写入')] : [];
+        const label = checkbox([phaseLabel(c.phase),routeLabel(c.model),...operation].join(' · '),picks.get(path) === c.id,on => {
           if (on) picks.set(path,c.id); else picks.delete(path);
           for (const [input,id] of options) input.checked = picks.get(path) === id;
           controls();
         });
         const av = workAvatar(c.model, 28, changeBadges.get(c.seat) || changeBadges.get(c.model));
         if (av) label.insertBefore(av, label.querySelector('span'));
-        const input = label.querySelector('input'); input.value = c.id; input.disabled = !!written || active() || busy; options.push([input,c.id]);
+        const input = label.querySelector('input'); input.value = c.id;
+        input.toggleAttribute('data-pending-change',pending.includes(c));
+        input.disabled = !input.hasAttribute('data-pending-change') || active() || busy;
+        options.push([input,c.id]);
         const details = element('details'); details.append(element('summary',uiText('查看文件改动')));
         details.dataset.changeId = c.id;
         appendDiff(details,c);
@@ -1946,16 +2051,16 @@
       const single = turn.calls.filter(call => call.phase === 'proposal' && call.status === 'completed').length === 1;
       round.append(agentReply({model:turn.conclusion.model,phase:single ? '任务结果' : 'synthesis',status:'completed',summary:turn.conclusion.text}, false, null, turn));
     }
-    const writtenPaths = new Set((turn.changes || []).filter(change => change.applied).map(change => pathKey(change.path)));
+    const latestByPath = new Map((turn.changes || []).filter(change => change.applied).map(change => [pathKey(change.path),change]));
     for (const change of turn.changes || []) {
       const details = element('details',undefined,'work-change');
       details.dataset.priorChange = change.id;
-      const written = writtenPaths.has(pathKey(change.path));
-      const status = change.applied ? '已写入' : written ? '已选其他版本' : '未写入';
+      const pending = canApplyChange(change,latestByPath.get(pathKey(change.path)));
+      const status = change.delete ? (change.applied ? 'work.delete.done' : 'work.delete.proposed') : change.applied ? '已写入' : pending ? '未写入' : '已选其他版本';
       details.append(element('summary',`${change.path} · ${phaseLabel(change.phase)} · ${routeLabel(change.model)} · ${uiText(status)}`));
       appendDiff(details,change);
-      if (!written && turn.permission !== READ_ONLY) {
-        const button = element('button',uiText('写入此版本'),'work-primary'); button.type = 'button';
+      if (pending && turn.permission !== READ_ONLY) {
+        const button = element('button',uiText(change.delete ? 'work.delete.apply' : '写入此版本'),'work-primary'); button.type = 'button';
         button.dataset.priorWrite = '';
         button.onclick = () => applySelected(turn.id,[change.id]);
         details.append(button);
@@ -1979,7 +2084,42 @@
   }
   const workStepsCtrl = window.weaverStepTimeline?.createController($('work-step-timeline'));
   const preparationCtrl = window.weaverStepTimeline?.createController($('work-prep-timeline'));
+  function localizeToolStep(step) {
+    const command = /^运行命令：(.*)$/.exec(step.text);
+    if (command) {
+      if (step.state === 'running') {
+        return uiText('work.commandStep.running',{label:command[1].slice(0,-1)});
+      }
+      const result = /^(.*) · (.*)$/.exec(command[1]);
+      if (result) {
+        const exit = /^退出码 (-?\d+)$/.exec(result[2]);
+        return uiText('work.commandStep.result',{
+          label:result[2] === '未找到此命令' && result[1] === '未知命令' ? uiText(result[1]) : result[1],
+          result:exit ? uiText('work.commandStep.exit',{code:exit[1]}) : uiText(result[2]),
+        });
+      }
+    }
+    const write = /^提交文件改动：(.*)$/.exec(step.text);
+    if (write) {
+      if (step.state === 'running') return uiText('work.writeStep.running',{paths:write[1].slice(0,-1)});
+      const result = /^(.*?) · (.*)$/.exec(write[1]);
+      if (result) {
+        const details = result[2].split('；').map(detail => {
+          if (detail.startsWith('已写入 ')) return uiText('work.writeStep.written',{path:detail.slice('已写入 '.length)});
+          const pending = /^(.*) 已记录为待确认，尚未写入磁盘(?:（(.*)）)?$/.exec(detail);
+          if (!pending) return uiText(detail);
+          const text = uiText('work.writeStep.pending',{path:pending[1]});
+          return pending[2] ? `${text} (${uiText(pending[2])})` : text;
+        });
+        return uiText('work.writeStep.result',{paths:result[1],result:details.join('; ')});
+      }
+    }
+    return step.text;
+  }
   function localizeWorkStep(step) {
+    if (step.id?.startsWith('tool-') && window.weaverI18n.language === 'en') {
+      return {...step,text:localizeToolStep(step)};
+    }
     if (step.id !== 'split-task') return step;
     const generated = /^已为 (\d+) 位成员规划分工(?:，其中 (\d+) 位因上下文超限未应用分工)?$/.exec(step.text);
     if (generated) {
@@ -2073,7 +2213,7 @@
     finally {
       busy = false;
       for (const input of $('work-changes').querySelectorAll('input')) {
-        input.disabled = active() || !input.closest('[data-pending-write]');
+        input.disabled = active() || !input.hasAttribute('data-pending-change');
       }
       controls(); poll();
     }
@@ -2146,6 +2286,61 @@
     sidebar(false,$('work-task'));
   });
   $('work-browse').onclick = () => $('work-pick').click();
+  const commandDialog = $('work-command-dialog');
+  $('work-command-open').onclick = () => {
+    const project = commandProject();
+    if (!project || busy || active() || commandDialog.open) return;
+    closeWorkMenus();
+    commandPanel = {projectId:project.project_id,commands:null,editor:null};
+    $('work-command-project').textContent = project.name;
+    commandDialog.showModal();
+    void loadCommands(commandPanel);
+  };
+  $('work-command-close').onclick = () => commandDialog.close();
+  commandDialog.addEventListener('cancel',event => {
+    if (commandPanel?.saving) event.preventDefault();
+  });
+  commandDialog.addEventListener('close',() => {
+    if (commandDialog.open) return;
+    commandPanel = null;
+    if (visible()) $('work-folder').focus();
+  });
+  $('work-command-retry').onclick = () => {
+    if (commandPanelCurrent(commandPanel) && !commandPanel.loading) void loadCommands(commandPanel);
+  };
+  $('work-command-add').onclick = () => editCommand(commandPanel);
+  $('work-command-cancel').onclick = () => {
+    commandPanel.editor = null;
+    commandPanel.notice = '';
+    showCommands(commandPanel);
+    $('work-command-add').focus();
+  };
+  $('work-command-editor').onsubmit = event => {
+    event.preventDefault();
+    const panel = commandPanel;
+    if (!commandPanelCurrent(panel) || !panel.editor || panel.saving) return;
+    const labelInput = $('work-command-label');
+    const argsInput = $('work-command-args');
+    const label = labelInput.value.trim();
+    const {id,command:original,displayedArgs} = panel.editor;
+    const command = original && argsInput.value === displayedArgs ? original : argsInput.value.split('\n');
+    let invalid;
+    if (!label || !validRoleText(label,80)) {
+      panel.notice = 'work.commands.invalidLabel';
+      invalid = labelInput;
+    } else if (command.length > 20 || command.some(arg => !arg || !validRoleText(arg,200))) {
+      panel.notice = 'work.commands.invalidArgs';
+      invalid = argsInput;
+    }
+    if (invalid) {
+      showCommands(panel);
+      invalid.focus();
+      return;
+    }
+    const body = {project_id:panel.projectId,label,command,cwd:$('work-command-cwd').value};
+    const path = id ? `commands/${encodeURIComponent(id)}` : 'commands';
+    void changeCommand(panel,path,body,id ? 'PATCH' : 'POST','work.commands.saveError');
+  };
   $('work-default-project')?.addEventListener('click',() => action(async () => {
     const projectId = savedDefault() ? null : workspace.project_id;
     const result = await work('default-project',{project_id:projectId});
@@ -2234,7 +2429,7 @@
   ]) {
     $(id)?.addEventListener('click', () => {
       if (choice === AUTO_ALL && permission !== AUTO_ALL) {
-        if (!confirm('成员的修改会直接写入这个文件夹，不再逐项询问。删除和敏感文件仍需你确认。你可以在结果里逐项撤销。')) return;
+        if (!confirm(uiText('work.commands.autoAllConfirmation'))) return;
       }
       permission = choice;
       if (workspace?.project_id) {
@@ -2257,6 +2452,7 @@
   window.addEventListener('weaver:send-shortcut-change',controls);
   window.addEventListener('weaver:languagechange',() => {
     showProjects(); showRoutes(); showFiles(); showFolder(); showJob(job,true);
+    showCommands(commandPanel);
     if (!groupRequest) showGroups();
     showGroupEditor();
     showGroupStatus();
@@ -2362,10 +2558,11 @@
   function applySelected(jobId, selected) {
     const turn = job?.id === jobId ? job : job?.turns?.find(item => item.id === jobId);
     if (busy || active() || !turn || turn.permission === READ_ONLY || !selected.length) return;
-    const values = {count:selected.length,project:workspace.name};
-    if (!confirm(uiText('确认将 {count} 项改动写入「{project}」？',values))) return;
+    const changes = new Map(turn.changes.map(change => [change.id,change]));
+    const deletions = selected.filter(id => changes.get(id)?.delete).length;
+    const values = {count:selected.length,project:workspace.name,deletions};
+    if (!confirm(uiText(deletions ? 'work.delete.confirm' : '确认将 {count} 项改动写入「{project}」？',values))) return;
     void action(async () => {
-      const paths = new Map(turn.changes.map(change => [change.id,change.path]));
       const errors = new Map();
       let current;
       for (const id of selected) {
@@ -2389,16 +2586,16 @@
       const saved = current.id === jobId ? current : current.turns?.find(item => item.id === jobId);
       if (!saved) throw new Error('未能核实写入结果，请刷新后查看。');
       showJob(current);
-      const results = selected.map(id => ({path:paths.get(id),
+      const results = selected.map(id => ({path:changes.get(id)?.path,deleted:changes.get(id)?.delete,
         applied:saved.changes.some(change => change.id === id && change.applied),
         reason:writeFailure(errors.get(id)),
       }));
       ++previewVersion; $('work-preview').hidden = true;
       const applied = results.filter(result => result.applied).length;
       const failed = results.length - applied;
-      const summary = selected.length === 1 ? uiText('已将 {count} 项改动写入 {project}。',values) : [
+      const summary = selected.length === 1 ? uiText(deletions ? 'work.delete.applied' : '已将 {count} 项改动写入 {project}。',{...values,path:results[0].path}) : [
         uiText('写入成功 {applied} 项，失败 {failed} 项。',{applied,failed}),
-        ...results.map(result => uiText(result.applied ? '已写入：{path}。' : '写入失败：{path}。{reason}',result)),
+        ...results.map(result => uiText(result.applied ? (result.deleted ? 'work.delete.donePath' : '已写入：{path}。') : '写入失败：{path}。{reason}',result)),
       ].join(' ');
       try { await listFiles(); }
       catch {

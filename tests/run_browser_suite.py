@@ -1,4 +1,4 @@
-"""Run the 46 browser regression invocations across Windows (46/46) and Linux (44/46)."""
+"""Run the browser regression invocations across Windows and Linux."""
 import os
 from pathlib import Path
 import subprocess
@@ -56,6 +56,7 @@ CASES = (
     ('work_read_tools_browser.py', (), False),
     ('work_agent_groups_browser.py', (), False),
     ('work_coordinator_vote_browser.py', (), False),
+    ('work_commands_browser.py', (), False),
 )
 
 
