@@ -26,6 +26,7 @@ from .work_files import OFFICE, WorkspaceFiles, _parts
 from . import work_read_tools
 from .work_search import search_files
 from .work_history import WorkProjects, thread_record, workspace_binding
+from .work_commands import CommandProcesses, WorkCommands, command_cwd
 from .redaction import has_residual_placeholder
 from .agent_groups import AgentGroups, valid_role_prompt
 
@@ -181,6 +182,8 @@ def parse_reply(raw, *, read_only=False):
     data = json.loads(fence.group(1) if fence else raw)
     if not isinstance(data, dict) or not isinstance(data.get('summary'), str):
         raise ValueError()
+    if type(data.get('continue_tools', False)) is not bool:
+        raise ValueError()
     if read_only:
         data['changes'] = []
     if not isinstance(data.get('changes'), list) or len(data['changes']) > 12:
@@ -189,14 +192,19 @@ def parse_reply(raw, *, read_only=False):
     for change in data['changes']:
         if isinstance(change, dict) and change.keys() == {'path', 'replacement'}:
             change['text'] = change.pop('replacement')
-        if not isinstance(change, dict) or change.keys() != {'path', 'text'}:
+        if not isinstance(change, dict):
+            raise ValueError()
+        deleting = change.keys() == {'path', 'text', 'delete'} and change['delete'] is True and change['text'] is None
+        if not deleting and (change.keys() != {'path', 'text'}
+                             or not isinstance(change['text'], str) or '\x00' in change['text']):
             raise ValueError()
         path = change['path']
-        if not safe_path(path) or path.casefold() in paths or not isinstance(change['text'], str) or '\x00' in change['text']:
+        if not safe_path(path) or path.casefold() in paths:
             raise ValueError()
         _parts(path)
         paths.add(path.casefold())
-        change['text'].encode('utf8')
+        if not deleting:
+            change['text'].encode('utf8')
     question = data.get('question')
     if question is not None and (not isinstance(question, str) or len(question) > 1500):
         raise ValueError()
@@ -227,6 +235,9 @@ class WorkMode:
         self.history = None
         self.projects = None
         self.groups = None
+        self.commands = None
+        self.command_processes = CommandProcesses()
+        self.pending_tool_writes = 0
         self.receipts = {}
         self.pending_starts = {}
         self.split_preparations = {}
@@ -261,6 +272,8 @@ class WorkMode:
     def idle(self):
         if self.closing:
             raise self.problem(409, '工作服务正在关闭。')
+        if self.pending_tool_writes:
+            raise self.problem(409, '工作区写入仍在收尾，请稍后再试。')
         if self.job and self.job['status'] in ACTIVE:
             raise self.problem(409, '工作任务仍在进行。')
 
@@ -282,6 +295,31 @@ class WorkMode:
         if self.groups is None:
             self.groups = AgentGroups(self.service().store.path.parent)
         return self.groups
+
+    def command_registry(self):
+        if self.commands is None:
+            self.commands = WorkCommands(self.service().store.path.parent)
+        return self.commands
+
+    def trusted_project(self, project_id):
+        trusted = self._read_prefs().get('trustedWorkProjects')
+        return isinstance(trusted, dict) and trusted.get(project_id) is True
+
+    def active_command_project(self, project_id):
+        if self.browser_preview or not self.workspace or self.workspace['project_id'] != project_id:
+            raise self.problem(409, '请先选择要管理命令的项目。')
+        if not self.trusted_project(project_id):
+            raise self.problem(403, '请先信任此项目。')
+
+    def single_proposal(self, job, phase):
+        return phase == job.get('phase') == 'proposal' and len(job.get('models') or []) == 1
+
+    def tool_commands(self, job, phase):
+        if (self.browser_preview or job.get('permission') not in (AUTO_NEW, AUTO_ALL)
+                or not self.single_proposal(job, phase) or not self.workspace):
+            return {}
+        project_id = self.workspace['project_id']
+        return self.command_registry().records(project_id) if self.trusted_project(project_id) else {}
 
     def activate_project(self, files, project_id, project):
         if self.job:
@@ -414,11 +452,12 @@ class WorkMode:
                 self.project_registry().remove(project_id)
             except KeyError:
                 raise self.problem(404, '未找到此工作项目。') from None
-            await asyncio.to_thread(self._clean_project_preferences, project_id)
             if self.workspace and self.workspace['project_id'] == project_id:
                 self.files = self.workspace = self.history = self.job = None
                 self.base, self.context, self.seats = {}, {}, []
                 self.receipts.clear()
+            await asyncio.to_thread(self._clean_project_preferences, project_id)
+            await asyncio.to_thread(self.command_registry().remove_project, project_id)
             return dict(removed=project_id, **self.project_list(), status=self.status())
 
     async def start(self, data):
@@ -1082,6 +1121,130 @@ class WorkMode:
             role += f'\n\n{split_task}'
         return [dict(messages[0], content=messages[0]['content'] + role), *messages[1:]]
 
+    async def stage_changes(self, job, stop, seat, phase, changes, *, intermediate=False):
+        selected_paths = {os.path.normcase(p): p for p in self.base}
+        staged = []
+        superseded = set()
+        files = self.files
+        for change in changes:
+            path = selected_paths.get(os.path.normcase(change['path']), change['path'])
+            base = self.base.get(path)
+            text = change['text']
+            ext = Path(path).suffix.lower()
+            if ext == '.pdf' or (change.get('delete') and ext in OFFICE):
+                raise ValueError()
+            for previous in reversed(job['changes']):
+                if (not previous.get('intermediate') or previous['path'].casefold() != path.casefold()
+                        or previous['seat'] != seat.id or previous['phase'] != phase):
+                    continue
+                if previous.get('applied'):
+                    base = dict(text=previous['text'], sha256=previous['applied_sha256'])
+                    path = previous['path']
+                    break
+                if not previous.get('undone'):
+                    superseded.add(previous['id'])
+            encoding = None
+            if change.get('delete'):
+                try:
+                    preview = await asyncio.to_thread(files.preview_delete, path)
+                except FileNotFoundError:
+                    if base is not None:
+                        raise
+                    continue
+                if base is not None and base['sha256'] != preview['sha256']:
+                    raise ValueError('File changed since preview')
+                base = preview
+                encoding = preview['encoding']
+            elif base is None and intermediate and ext not in OFFICE:
+                try:
+                    base = await asyncio.to_thread(files.read, path)
+                except FileNotFoundError:
+                    pass
+            original = base['text'] if base else None
+            if base and ext in OFFICE and original != text:
+                raise ValueError()
+            if original != text:
+                staged.append(dict(change, path=path, original=original, expected_sha256=base['sha256'] if base else None,
+                                   id=secrets.token_hex(16), seat=seat.id, model=seat.model, phase=phase,
+                                   conflict=False, applied=False, intermediate=intermediate,
+                                   needs_manual_review=text is not None and has_residual_placeholder(text)))
+                if encoding is not None:
+                    staged[-1]['original_encoding'] = encoding
+        if not self.active_pass(job, stop) or self.closing:
+            return []
+        job['changes'][:] = [c for c in job['changes'] if c['id'] not in superseded]
+        job['changes'].extend(staged)
+        alternatives = {}
+        for change in job['changes']:
+            if not (change.get('intermediate') and change.get('applied')):
+                alternatives.setdefault(change['path'].casefold(), set()).add(change['text'])
+        for change in job['changes']:
+            change['conflict'] = len(alternatives.get(change['path'].casefold(), ())) > 1
+        return staged
+
+    async def use_write_tool(self, job, stop, seat, phase, result):
+        try:
+            changes = await self.stage_changes(job, stop, seat, phase, result['changes'], intermediate=True)
+        except (ValueError, OSError):
+            return '写入被拒绝：无法预览所选文件。', False
+        auto = (self.single_proposal(job, phase) and job['permission'] in (AUTO_NEW, AUTO_ALL)
+                and not self.browser_preview and job.get('decision') is None and not result.get('question')
+                and not any(c.get('question') for c in job.get('calls', [])))
+        details = []
+        for change in changes:
+            if not self.active_pass(job, stop) or self.closing:
+                break
+            reason = None
+            path = change['path']
+            if auto:
+                reason = auto_write_block_reason(change)
+                if reason:
+                    change.update(auto_blocked_reason=reason, needs_manual_review=True)
+                elif change['conflict']:
+                    reason = '存在冲突，需人工确认'
+                elif job['permission'] == AUTO_NEW and change['original'] is not None:
+                    reason = '当前权限仅自动新建文件'
+                else:
+                    try:
+                        saved = await self.apply_tool_change(self.files, change, stop)
+                        if saved is None:
+                            break
+                        change.update(applied=True, auto_applied=True, applied_sha256=saved['sha256'])
+                        details.append(f'已写入 {path}')
+                        continue
+                    except (ValueError, OSError) as exc:
+                        reason = str(exc)
+                        change['auto_blocked_reason'] = reason
+            details.append(f'{path} 已记录为待确认，尚未写入磁盘' + (f'（{reason}）' if reason else ''))
+        if changes and self.job is job:
+            self.checkpoint()
+        return '\n'.join(details) or '没有可应用的文件改动。', bool(changes)
+
+    async def apply_tool_change(self, files, change, stop):
+        def write():
+            if stop.is_set():
+                return None
+            return files.apply(change['path'], change['text'], change['expected_sha256'])
+
+        self.pending_tool_writes += 1
+        try:
+            return await asyncio.to_thread(write)
+        finally:
+            self.pending_tool_writes -= 1
+
+    @staticmethod
+    def command_result(executed):
+        if executed['timed_out']:
+            status = '超时已终止'
+        elif executed['cancelled']:
+            status = '已取消'
+        else:
+            status = f'退出码 {executed["returncode"]}'
+        result = '\n'.join((status, 'stdout:', executed['stdout'], 'stderr:', executed['stderr']))
+        if executed['truncated']:
+            result += '\n（命令输出已截断）'
+        return result, status, not (executed['timed_out'] or executed['cancelled']) and executed['returncode'] == 0
+
     async def call(self, job, stop, seat, row, messages, release_slot):
         stream_buf: list[str] = []
         think_buf: list[str] = []
@@ -1154,8 +1317,11 @@ class WorkMode:
                     tool_state.count = job.get('read_tool_counts', {}).get(seat.id, 0)
                     self._tool_members[seat.id] = tool_state
             outbound = messages
+            commands = {}
+            writing = job.get('permission') != READ_ONLY and not self.browser_preview
             if tool_state is not None:
-                guidance = work_read_tools.prompt(tool_state.web_enabled)
+                commands = self.tool_commands(job, phase)
+                guidance = work_read_tools.prompt(tool_state.web_enabled, writing=writing, commands=commands)
                 prepared = [dict(messages[0], content=messages[0]['content'] + guidance), *messages[1:]]
                 context_limit = self.max_input()
                 initial = work_read_tools.with_results(prepared, tool_state.results, context_limit,
@@ -1180,17 +1346,31 @@ class WorkMode:
                 if not self.active_pass(job, stop) or self.closing or tool_state is None:
                     break
                 req = work_read_tools.request(reply.text)
-                if req is None:
+                interim = None
+                if req is None and writing:
+                    parsed = parse_reply(reply.text)
+                    if parsed.get('continue_tools') is True:
+                        interim = parsed
+                if req is None and interim is None:
+                    break
+                if req is not None and req[0] == work_read_tools.RUN_COMMAND and not commands:
                     break
                 if tool_state.count >= work_read_tools.LIMIT:
                     # A model may ignore the final-answer instruction. Never run another tool.
                     reply = replace(reply, text=json.dumps({'summary': '工具调用次数已用完，模型未返回最终回答。', 'changes': []}, ensure_ascii=False))
                     break
-                kind, arg = req
+                kind, arg = req if req is not None else ('write', '')
                 tool_state.count += 1
                 job.setdefault('read_tool_counts', {})[seat.id] = tool_state.count
                 tool_step = f'tool-{seat.id}-{tool_state.count}'
-                label = f'{work_read_tools.LABELS[kind]}：{arg[:160]}'
+                command = commands.get(arg) if kind == work_read_tools.RUN_COMMAND else None
+                if interim is not None:
+                    paths = '、'.join(change['path'] for change in interim['changes'][:3])
+                    label = f'提交文件改动：{paths[:160]}'
+                elif kind == work_read_tools.RUN_COMMAND:
+                    label = '运行命令：' + (command['label'] if command else '未知命令')
+                else:
+                    label = f'{work_read_tools.LABELS[kind]}：{arg[:160]}'
                 tool_started = time.monotonic()
                 stream_buf.clear()
                 think_buf.clear()
@@ -1198,30 +1378,47 @@ class WorkMode:
                     row.pop(field, None)
                 row['stream_reset'] = label
                 self.record_step(job, tool_step, f'{label}…', 'running')
-                prefs = self._read_prefs()
-                redaction = prefs.get('redaction')
-                def sensitive(path):
-                    name = Path(path).name.casefold()
-                    return (name == _SENSITIVE_NAMES[0] or name.startswith(_SENSITIVE_NAMES[1:])
-                            or name.endswith(_SENSITIVE_EXTS))
-                cached = (kind, arg.casefold()) in tool_state.cache
-                result_text, ok = await loop.run_in_executor(
-                    self.pool, lambda: tool_state.execute(kind, arg, sensitive=sensitive, skip_dirs=self.skip_dirs(),
-                                                         service=self.service(), redaction=redaction if isinstance(redaction, dict) else None,
-                                                         stop=stop))
+                cached = False
+                done = None
+                if interim is not None:
+                    result_text, ok = await self.use_write_tool(job, stop, seat, phase, interim)
+                    done = '；'.join(result_text.splitlines()[:3])[:300]
+                elif kind == work_read_tools.RUN_COMMAND:
+                    if command is None or self.tool_commands(job, phase).get(arg) != command:
+                        result_text, done, ok = '未找到此命令', '未找到此命令', False
+                    else:
+                        try:
+                            executed = await loop.run_in_executor(self.pool, self.command_processes.run,
+                                                                  job['id'], self.files, command, stop)
+                            result_text, done, ok = self.command_result(executed)
+                        except (OSError, ValueError):
+                            result_text, done, ok = '无法启动命令，请检查项目中的登记设置。', '无法运行', False
+                else:
+                    prefs = self._read_prefs()
+                    redaction = prefs.get('redaction')
+                    def sensitive(path):
+                        name = Path(path).name.casefold()
+                        return (name == _SENSITIVE_NAMES[0] or name.startswith(_SENSITIVE_NAMES[1:])
+                                or name.endswith(_SENSITIVE_EXTS))
+                    cached = (kind, arg.casefold()) in tool_state.cache
+                    result_text, ok = await loop.run_in_executor(
+                        self.pool, lambda: tool_state.execute(kind, arg, sensitive=sensitive, skip_dirs=self.skip_dirs(),
+                                                             service=self.service(), redaction=redaction if isinstance(redaction, dict) else None,
+                                                             stop=stop))
                 row.pop('stream_reset', None)
                 if not self.active_pass(job, stop) or self.closing:
                     break
                 tool_state.results.append(f'{label}\n{result_text}')
-                if cached and result_text.startswith('复用上次结果\n'):
-                    done = '已复用上次结果' if ok else result_text.split('\n')[-1]
-                elif ok and kind == '需要查文件':
-                    matches = json.loads(result_text)
-                    done = f'找到 {len(matches["paths"])} 个文件'
-                    if matches['truncated']:
-                        done += '（仅显示部分结果）'
-                else:
-                    done = '完成' if ok else result_text
+                if done is None:
+                    if cached and result_text.startswith('复用上次结果\n'):
+                        done = '已复用上次结果' if ok else result_text.split('\n')[-1]
+                    elif ok and kind == '需要查文件':
+                        matches = json.loads(result_text)
+                        done = f'找到 {len(matches["paths"])} 个文件'
+                        if matches['truncated']:
+                            done += '（仅显示部分结果）'
+                    else:
+                        done = '完成' if ok else result_text
                 self.record_step(job, tool_step, f'{label} · {done}', 'done' if ok else 'failed', started_mono=tool_started)
                 final = tool_state.count >= work_read_tools.LIMIT
                 if final:
@@ -1242,25 +1439,9 @@ class WorkMode:
             result = parse_reply(reply.text, read_only=self.job.get('permission') == READ_ONLY)
             if row['phase'] == 'synthesis' and not result['summary'].strip():
                 raise ValueError()
-            changes = []
-            selected_paths = {os.path.normcase(p): p for p in self.base}
-            for change in result['changes']:
-                change['path'] = selected_paths.get(os.path.normcase(change['path']), change['path'])
-                base = self.base.get(change['path'])
-                original = base['text'] if base else None
-                if Path(change['path']).suffix.lower() == '.pdf' or (base and Path(change['path']).suffix.lower() in OFFICE and original != change['text']):
-                    raise ValueError()
-                if original != change['text']:
-                    changes.append(dict(**change, original=original, expected_sha256=base['sha256'] if base else None,
-                                        id=secrets.token_hex(16), seat=seat.id, model=seat.model, phase=row['phase'],
-                                        conflict=False, applied=False,
-                                        needs_manual_review=has_residual_placeholder(change['text'])))
-            self.job['changes'].extend(changes)
-            alternatives = {}
-            for change in self.job['changes']:
-                alternatives.setdefault(change['path'].casefold(), set()).add(change['text'])
-            for change in self.job['changes']:
-                change['conflict'] = len(alternatives[change['path'].casefold()]) > 1
+            await self.stage_changes(job, stop, seat, phase, result['changes'])
+            if not self.active_pass(job, stop):
+                return
             row.pop('stream_chars', None)
             row.pop('stream_summary', None)
             row.update(summary=result['summary'], status='completed', question=result.get('question'))
@@ -1379,6 +1560,7 @@ class WorkMode:
         job = self.current(jid)
         if job['status'] in ACTIVE or job.get('decision') or self.retryable_proposals(job):
             self.stop.set()
+            self.command_processes.terminate(jid)
             job.update(status='cancelled', decision=None)
             for row in job['calls']:
                 if row['status'] in ('running', 'queued'):
@@ -1405,13 +1587,23 @@ class WorkMode:
                 raise self.problem(404, '未找到变更。')
             if choice['applied']:
                 return job
-            if any(c['applied'] and c['path'].casefold() == choice['path'].casefold() for c in turn['changes']):
+            latest = next((c for c in reversed(turn['changes'])
+                           if c['applied'] and c['path'].casefold() == choice['path'].casefold()), None)
+            if latest and (not latest.get('intermediate') or latest['applied_sha256'] != choice['expected_sha256']):
                 raise self.problem(409, '此文件已有变更被应用。')
             try:
-                result = await asyncio.to_thread(self.files.apply, choice['path'], choice['text'], choice['expected_sha256'])
+                if choice.get('delete'):
+                    if not choice.get('original_encoding'):
+                        raise ValueError('Delete preview is missing the original file encoding')
+                    await asyncio.to_thread(self.files.delete_existing, choice['path'], choice['expected_sha256'])
+                    applied_sha256 = None
+                else:
+                    result = await asyncio.to_thread(self.files.apply, choice['path'], choice['text'], choice['expected_sha256'])
+                    applied_sha256 = result['sha256']
             except (ValueError, OSError) as exc:
                 raise self.problem(409, str(exc)) from None
-            choice.update(applied=True, applied_sha256=result['sha256'])
+            choice.update(applied=True, applied_sha256=applied_sha256)
+            choice.pop('undone', None)
             if turn is job:
                 job['decision'] = None
             self.checkpoint()
@@ -1746,7 +1938,13 @@ class WorkMode:
             if not choice.get('applied') or choice.get('undone'):
                 raise self.problem(409, '此变更不可撤销。')
             applied_sha = choice.get('applied_sha256')
-            if choice.get('original') is not None:
+            if choice.get('delete'):
+                try:
+                    await asyncio.to_thread(self.files.restore_deleted, choice['path'], choice['original'],
+                                            choice.get('original_encoding'))
+                except (ValueError, OSError) as exc:
+                    raise self.problem(409, f'撤销冲突：{exc}') from None
+            elif choice.get('original') is not None:
                 try:
                     await asyncio.to_thread(self.files.apply, choice['path'], choice['original'], applied_sha)
                 except (ValueError, OSError) as exc:
@@ -1941,6 +2139,8 @@ class WorkMode:
 
     async def begin_close(self):
         self.closing = True
+        self.stop.set()
+        self.command_processes.terminate()
         for task in tuple(self._auto_select_tasks):
             task.cancel()
         async with self.lock:
@@ -1999,6 +2199,41 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
     async def groups(request):
         async with mode.lock:
             return {'groups': await asyncio.to_thread(mode.group_registry().records)}
+
+    async def commands(request):
+        project_id = request.query.get('project_id')
+        async with mode.lock:
+            mode.active_command_project(project_id)
+            records = await asyncio.to_thread(mode.command_registry().records, project_id)
+        return {'commands': [dict(record, id=cid) for cid, record in records.items()]}
+
+    async def save_command(request):
+        data = await body(request, ('project_id', 'label', 'command', 'cwd'))
+        cid = request.match_info.get('id')
+        project_id = data.pop('project_id')
+        async with mode.lock:
+            mode.active_command_project(project_id)
+            await asyncio.to_thread(command_cwd, mode.files, data['cwd'])
+            registry = mode.command_registry()
+            try:
+                if cid is None:
+                    cid, record = await asyncio.to_thread(registry.register, project_id, **data)
+                else:
+                    record = await asyncio.to_thread(registry.update, project_id, cid, **data)
+            except KeyError:
+                raise problem(404, '未找到此命令。') from None
+        return {'command': dict(record, id=cid)}
+
+    async def remove_command(request):
+        project_id = request.query.get('project_id')
+        cid = request.match_info['id']
+        async with mode.lock:
+            mode.active_command_project(project_id)
+            try:
+                await asyncio.to_thread(mode.command_registry().remove, project_id, cid)
+            except KeyError:
+                raise problem(404, '未找到此命令。') from None
+        return {'id': cid}
 
     async def create_group(request):
         data = await body(request, ('name', 'members'))
@@ -2163,6 +2398,10 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
                            ('dir', list_dir), ('search', search), ('history/search', history_search), ('read', read), ('jobs/{id}', job)]:
         app.router.add_get('/api/work/' + route, endpoint(handler), allow_head=False)
     app.router.add_get('/api/work/export', export_work, allow_head=False)
+    app.router.add_get('/api/work/commands', endpoint(commands), allow_head=False)
+    app.router.add_post('/api/work/commands', endpoint(save_command))
+    app.router.add_patch('/api/work/commands/{id}', endpoint(save_command))
+    app.router.add_delete('/api/work/commands/{id}', endpoint(remove_command))
     for route, handler in [('pick', pick), ('project', project), ('default-project', default_project),
                            ('project/rename', rename_project), ('project/archive', archive_project), ('project/remove', remove_project),
                            ('group/create', create_group), ('group/update', update_group), ('group/remove', remove_group),

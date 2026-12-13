@@ -51,7 +51,7 @@
             <p id="work-web-hint" class="hint web-search-hint" hidden>本次会把搜索词发送给你设置的搜索服务</p>
           </form>
           <p id="work-context-hint">Enter 发送 · Shift + Enter 换行</p>
-          <section popover id="work-project-menu" class="work-popover" aria-labelledby="work-project-menu-title"><h2 id="work-project-menu-title">切换项目</h2><div id="work-project-options"></div><button id="work-browse" type="button">＋ 添加本机目录</button><button id="work-default-project" type="button" hidden>设为默认项目</button></section>
+          <section popover id="work-project-menu" class="work-popover" aria-labelledby="work-project-menu-title"><h2 id="work-project-menu-title">切换项目</h2><div id="work-project-options"></div><button id="work-browse" type="button">＋ 添加本机目录</button><button id="work-default-project" type="button" hidden>设为默认项目</button><button id="work-command-open" type="button" data-i18n="work.commands.title" hidden>项目命令</button></section>
           <section popover id="work-members-panel" class="work-popover" aria-labelledby="work-members-title">
             <h2 id="work-members-title">参与模型</h2>
             <section id="work-groups" aria-labelledby="work-groups-title">
@@ -83,7 +83,7 @@
             </div>
           </section>
           <section popover id="work-files-panel" class="work-popover" aria-labelledby="work-files-title"><h2 id="work-files-title">参考文件</h2><p>只有勾选的文件会发送正文。</p><div class="work-files-actions"><button type="button" id="work-weather-open">查天气并加到草稿</button><button type="button" id="work-reselect-files">重新选择参考文件</button></div><div id="work-files" role="group" aria-label="选择参考文件，最多十二个"></div><details id="work-preview" hidden><summary id="work-preview-title">文件预览</summary><pre id="work-preview-text"></pre></details><div id="work-local-search" hidden></div></section>
-          <section popover id="work-approval-panel" class="work-popover" aria-labelledby="work-approval-title"><h2 id="work-approval-title">工作权限</h2><p id="work-permission-note">选择成员提出改动时的写入审核档位。删除、敏感文件及超过 1 MB 的文件永远需要人工确认。</p><div class="work-permissions work-permissions-tiers"><button id="work-permission-read-only" type="button" aria-pressed="false"><strong>只读</strong><small>只提方案，不能写文件</small></button><button id="work-permission-confirm" type="button" aria-pressed="true"><strong>逐项确认</strong><small>每处修改都要你点确认（默认）</small></button><button id="work-permission-auto-new" type="button" aria-pressed="false"><strong>新文件自动</strong><small>新建文件自动写入；修改已有文件仍逐项确认</small></button><button id="work-permission-auto-all" type="button" aria-pressed="false"><strong>全部自动</strong><small>新建和修改自动写入，结果中可逐项撤销</small></button></div><button id="work-see-changes" type="button" hidden>查看待确认改动</button></section>
+          <section popover id="work-approval-panel" class="work-popover" aria-labelledby="work-approval-title"><h2 id="work-approval-title">工作权限</h2><p id="work-permission-note" data-i18n="work.commands.permissionNote">删除、敏感文件及超过 1 MB 的文件需要人工确认。使用自动写入权限时，单成员提案可以自动运行项目命令。</p><div class="work-permissions work-permissions-tiers"><button id="work-permission-read-only" type="button" aria-pressed="false"><strong>只读</strong><small>只提方案，不能写文件</small></button><button id="work-permission-confirm" type="button" aria-pressed="true"><strong>逐项确认</strong><small>每处修改都要你点确认（默认）</small></button><button id="work-permission-auto-new" type="button" aria-pressed="false"><strong>新文件自动</strong><small>新建文件自动写入；修改已有文件仍逐项确认</small></button><button id="work-permission-auto-all" type="button" aria-pressed="false"><strong>全部自动</strong><small>新建和修改自动写入，结果中可逐项撤销</small></button></div><button id="work-see-changes" type="button" hidden>查看待确认改动</button></section>
         </div>
       </div>
       <div id="work-explorer-backdrop" class="work-explorer-backdrop" hidden></div>
@@ -124,6 +124,25 @@
   </dialog>
   <dialog id="edit-message" aria-labelledby="edit-title"><form id="edit-form"><h2 id="edit-title">编辑并作为新消息发送</h2><textarea id="edit-text" aria-label="新消息内容" rows="5" required></textarea><p id="edit-status" role="status"></p><div class="actions"><button type="button" id="cancel-edit">取消</button><button type="submit">发送新消息</button></div></form></dialog>
   <dialog id="conversation-search" aria-labelledby="search-title"><form method="dialog" class="dialog-head"><h2 id="search-title">搜索当前对话</h2><button aria-label="关闭搜索">×</button></form><input id="search-query" type="search" aria-label="作者或消息内容" placeholder="作者或消息内容"><p id="search-status" role="status"></p><div id="search-results"></div></dialog>
+  <dialog id="work-command-dialog" aria-labelledby="work-command-title">
+    <div class="dialog-head"><h2 id="work-command-title" data-i18n="work.commands.title">项目命令</h2><button id="work-command-close" type="button" data-i18n-aria-label="关闭" aria-label="关闭">×</button></div>
+    <p id="work-command-project"></p>
+    <p class="muted" data-i18n="work.commands.scope">单成员提案使用自动写入权限时，可以运行这里登记的命令。</p>
+    <div id="work-command-list"></div>
+    <p id="work-command-status" role="status"></p>
+    <button id="work-command-retry" type="button" data-i18n="work.commands.retry" hidden>重新加载命令</button>
+    <button id="work-command-add" type="button" data-i18n="work.commands.add" disabled>新增命令</button>
+    <form id="work-command-editor" aria-labelledby="work-command-editor-title" aria-describedby="work-command-status" hidden>
+      <fieldset id="work-command-fields">
+        <legend id="work-command-editor-title"></legend>
+        <label class="work-member-field"><span data-i18n="work.commands.label">命令标签</span><input id="work-command-label" required></label>
+        <label class="work-member-field"><span data-i18n="work.commands.args">参数列表</span><textarea id="work-command-args" rows="4" required spellcheck="false" aria-describedby="work-command-hint"></textarea></label>
+        <p id="work-command-hint" class="muted" data-i18n="work.commands.hint">第一行填可执行文件，之后每行一个参数。空格是参数的一部分，输入不会按 shell 命令行拆分。</p>
+        <label class="work-member-field"><span data-i18n="work.commands.cwd">工作目录（相对于项目根目录，留空使用根目录）</span><input id="work-command-cwd" spellcheck="false"></label>
+        <div class="actions"><button id="work-command-submit" type="submit" data-i18n="work.commands.save">保存命令</button><button id="work-command-cancel" type="button" data-i18n="取消">取消</button></div>
+      </fieldset>
+    </form>
+  </dialog>
   <dialog id="work-trust-dialog" aria-labelledby="work-trust-title">
     <form method="dialog" class="dialog-head"><h2 id="work-trust-title">是否信任此文件夹？</h2><button type="submit" value="cancel" aria-label="取消">×</button></form>
     <p id="work-trust-project"></p>

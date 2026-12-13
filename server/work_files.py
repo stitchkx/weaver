@@ -135,6 +135,18 @@ class WorkspaceFiles:
                 parent, st = stack.enter_context(_directory(parent, part))
             yield parent, st
 
+    def verify_directory(self, parts, expected):
+        """Reopen a previously checked directory and compare its current identity."""
+        if len(parts) > MAX_DEPTH or not all(map(_name, parts)):
+            raise ValueError('Invalid workspace directory')
+        with self._parent(parts) as (handle, current):
+            if os.name == 'nt':
+                observed = handle.stat(follow_symlinks=False)
+                if not _safe(observed) or not os.path.samestat(observed, current):
+                    raise ValueError('Workspace directory changed')
+            if not os.path.samestat(expected, current):
+                raise ValueError('Workspace directory changed')
+
     def list_files(self):
         paths = []
         visited = 0
@@ -360,6 +372,159 @@ class WorkspaceFiles:
                     os.unlink(name, **kwargs)
                 finally:
                     fcntl.flock(parent, fcntl.LOCK_UN)
+
+
+    @contextlib.contextmanager
+    def _mutation_parent(self, parts):
+        if os.name != 'nt':
+            with self._parent(parts) as parent:
+                yield parent
+            return
+        with contextlib.ExitStack() as stack:
+            directory = Path(self._root.anchor)
+            st = stack.enter_context(_windows_pinned_directory(directory))
+            for part in self._root.parts[1:]:
+                directory /= part
+                st = stack.enter_context(_windows_pinned_directory(directory))
+            if not os.path.samestat(st, self._identity):
+                raise ValueError('Workspace directory changed')
+            for part in parts:
+                directory /= part
+                st = stack.enter_context(_windows_pinned_directory(directory))
+            yield directory, st
+
+    def preview_delete(self, path):
+        """Read an undoable text file with a digest and its on-disk encoding tag."""
+        parts = _manual_text_parts(path)
+        with self._parent(parts[:-1]) as (parent, _):
+            data, _ = _bytes(parent, parts[-1])
+        result = _result(path, data)
+        bom, encoding = _text_encoding(data)
+        return {'text': result['text'], 'sha256': result['sha256'],
+                'encoding': 'utf-8-sig' if bom == codecs.BOM_UTF8 else encoding}
+
+    def delete_existing(self, path, expected_sha256):
+        """Delete a regular text file after verifying its exact on-disk digest."""
+        parts = _manual_text_parts(path)
+        if not isinstance(expected_sha256, str) or not re.fullmatch('[0-9a-f]{64}', expected_sha256):
+            raise ValueError('Expected a valid SHA-256')
+        with _LOCK, self._mutation_parent(parts[:-1]) as (parent, parent_stat):
+            name, kwargs = _at(parent, parts[-1])
+            if os.name == 'nt':
+                fd = _windows_open_delete(name)
+            else:
+                import fcntl
+                # Closing the pinned parent also releases the writer lock.
+                fcntl.flock(parent, fcntl.LOCK_EX)
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, **kwargs)
+            with os.fdopen(fd, 'rb') as source:
+                st = os.fstat(fd)
+                if not _manual_file_stat(st):
+                    raise ValueError('Unsupported file or file exceeds limit')
+                data = source.read(MAX_TEXT + 1)
+                if len(data) > MAX_TEXT or hashlib.sha256(data).hexdigest() != expected_sha256:
+                    raise ValueError('File changed since preview')
+                _result(path, data)  # Require a lossless, supported text preview even for direct callers.
+                self.verify_directory(parts[:-1], parent_stat)
+                if os.name == 'nt':
+                    _windows_dispose_delete(fd)
+                else:
+                    current = os.stat(name, follow_symlinks=False, **kwargs)
+                    if (not _manual_file_stat(current) or not os.path.samestat(st, current) or
+                            (st.st_size, st.st_mtime_ns, st.st_ctime_ns) !=
+                            (current.st_size, current.st_mtime_ns, current.st_ctime_ns)):
+                        raise ValueError('File changed since preview')
+                    os.unlink(name, **kwargs)
+
+    def restore_deleted(self, path, original_text, original_encoding):
+        """Restore a preview's exact bytes, exclusively creating the destination."""
+        parts = _manual_text_parts(path)
+        if (not isinstance(original_text, str) or len(original_text) > MAX_TEXT or '\x00' in original_text):
+            raise ValueError('Invalid text')
+        if not isinstance(original_encoding, str) or original_encoding not in _MANUAL_BOMS:
+            raise ValueError('Invalid original encoding')
+        bom = _MANUAL_BOMS[original_encoding]
+        encoding = 'utf-8' if original_encoding == 'utf-8-sig' else original_encoding
+        data = bom + original_text.encode(encoding)
+        if len(data) > MAX_TEXT:
+            raise ValueError('Text exceeds limit in the original encoding')
+        if len(original_text.encode('utf-8')) > MAX_TEXT:
+            raise ValueError('Invalid or oversized extracted text')
+        with _LOCK, self._mutation_parent(parts[:-1]) as (parent, parent_stat):
+            name, kwargs = _at(parent, parts[-1])
+            tmp, _ = _at(parent, '.workspace-' + secrets.token_hex(16))
+            fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, 'O_BINARY', 0), 0o600, **kwargs)
+            try:
+                with os.fdopen(fd, 'wb') as output:
+                    output.write(data)
+                    output.flush()
+                    os.fsync(output.fileno())
+                self.verify_directory(parts[:-1], parent_stat)
+                if os.name == 'nt':
+                    os.rename(tmp, name)  # Win32 rename fails if the destination exists.
+                else:
+                    os.link(tmp, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+            finally:
+                try:
+                    os.unlink(tmp, **kwargs)
+                except FileNotFoundError:
+                    pass
+
+
+_MANUAL_BOMS = {'utf-8': b'', 'utf-8-sig': codecs.BOM_UTF8,
+                'utf-16-le': codecs.BOM_UTF16_LE, 'utf-16-be': codecs.BOM_UTF16_BE}
+
+
+def _manual_text_parts(path):
+    parts = _parts(path)
+    if Path(parts[-1]).suffix.lower() not in TEXT:
+        raise ValueError('Expected a text file')
+    return parts
+
+
+def _manual_file_stat(st):
+    return _safe(st) and stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_size <= MAX_TEXT
+
+
+def _windows_manual_fd(path, access, share, flags):
+    handle = _open(str(path), access, share, None, 3, flags, None)
+    if handle == W.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        _kernel.CloseHandle(W.HANDLE(handle))
+        raise
+
+
+@contextlib.contextmanager
+def _windows_pinned_directory(path):
+    # FILE_LIST_DIRECTORY participates in sharing checks. Share read/write, omit delete.
+    # OPEN_REPARSE_POINT makes us inspect the directory entry itself.
+    fd = _windows_manual_fd(path, 0x81, 0x3, 0x00200000 | 0x02000000)
+    try:
+        st = os.fstat(fd)
+        current = path.stat(follow_symlinks=False)
+        if (not _safe(st) or not stat.S_ISDIR(st.st_mode) or not _safe(current) or
+                not os.path.samestat(st, current)):
+            raise ValueError('Invalid workspace directory')
+        yield st
+    finally:
+        os.close(fd)
+
+
+def _windows_open_delete(name):
+    # Deny competing I/O and rename while checking and deleting this exact handle.
+    return _windows_manual_fd(name, 0x80000000 | 0x00010000, 0, 0x00200000)
+
+
+def _windows_dispose_delete(fd):
+    dispose = _kernel.SetFileInformationByHandle
+    dispose.argtypes = [W.HANDLE, ctypes.c_int, W.LPVOID, W.DWORD]
+    dispose.restype = W.BOOL
+    delete_file = ctypes.c_ubyte(1)  # FILE_DISPOSITION_INFO.DeleteFile (BOOLEAN)
+    if not dispose(msvcrt.get_osfhandle(fd), 4, ctypes.byref(delete_file), ctypes.sizeof(delete_file)):
+        raise ctypes.WinError(ctypes.get_last_error())
 
 
 def _windows_update(name, text, digest):

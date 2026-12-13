@@ -212,6 +212,15 @@ body.work-mode .topbar { position:absolute; inset:0 0 auto auto; padding:0 14px;
 #work-trust-dialog .actions button { padding:7px 14px; border:1px solid var(--line); }
 #work-trust-dialog .work-primary { background:var(--primary); color:var(--on-primary); border-color:transparent; }
 #work-trust-project { font-weight:600; margin:6px 0; }
+#work-command-project { font-weight:600; margin-block:6px; overflow-wrap:anywhere; }
+#work-command-list { display:grid; gap:6px; margin-block:12px; }
+.work-command-row { display:flex; flex-wrap:wrap; align-items:start; gap:6px; padding:6px 0; border-bottom:1px solid var(--line); }
+.work-command-preview { display:grid; gap:4px; flex:1 1 18ch; min-width:0; overflow-wrap:anywhere; }
+.work-command-preview code { white-space:pre-wrap; }
+#work-command-status:empty { display:none; }
+#work-command-fields { display:grid; gap:8px; min-width:0; margin:10px 0 0; padding:10px; border:1px solid var(--line); border-radius:7px; }
+#work-command-fields .actions { justify-content:flex-end; }
+#work-command-hint { margin:0; font-size:12px; }
 #work-sidebar-toggle, #work-close-sidebar, #work-heading-settings { display:none; }
 @media(max-width:900px) {
   #work-view { grid-template-columns:clamp(214px,19vw,270px) minmax(0,1fr); }
