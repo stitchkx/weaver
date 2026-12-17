@@ -2249,6 +2249,7 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
     async def create_group(request):
         data = await body(request, ('name', 'members'))
         async with mode.lock:
+            service().validate_group_routes(data['members'])
             group_id, group = await asyncio.to_thread(mode.group_registry().register, data['name'], data['members'])
         return {'group_id': group_id, 'group': group}
 
@@ -2263,6 +2264,8 @@ def register(app, service, object_body, problem, local_seat, catalog, *,
                 if remove:
                     await asyncio.to_thread(registry.remove, group_id)
                     return {'group_id': group_id}
+                if 'members' in fields:
+                    service().validate_group_routes(fields['members'])
                 group = await asyncio.to_thread(registry.update, group_id, **fields)
             except KeyError:
                 raise problem(404, '找不到群组。') from None

@@ -560,6 +560,18 @@ class Service:
         self._workers_closed = False
         self.intent_busy = set()
 
+    def validate_group_routes(self, members):
+        # Templates may outlive a gateway outage. Only execution needs its live catalog.
+        if not isinstance(members, list):
+            raise Problem(400, '群组需要 1–5 位成员。')
+        direct = set(self.providers.routes())
+        for member in members:
+            model = member.get('model') if isinstance(member, dict) else None
+            if not isinstance(model, str) or not (
+                model in direct if model.startswith('direct/') else MODEL.fullmatch(model)
+            ):
+                raise Problem(400, '群组成员的模型无效。')
+
     def gateway_catalog(self):
         port, _ = self.magpie.selection()
         return catalog(port)

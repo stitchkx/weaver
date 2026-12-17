@@ -163,6 +163,33 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         if hasattr(self, 'followup_release'):
             self.followup_release.set()
 
+    async def test_group_save_offline_templates(self):
+        direct = dict(model=self.routes[0])
+        offline = dict(model='future/lab/unlisted@1m')
+        with patch('server.local.Service.gateway_catalog', side_effect=AssertionError('offline')) as catalog:
+            created = await self.post('group/create', dict(name='Offline', members=[direct, offline]))
+            gid = created['group_id']
+            await self.post('group/update', dict(group_id=gid, members=[offline, direct]))
+            saved = (await self.get('groups'))['groups'][gid]
+            self.assertEqual([m['model'] for m in saved['members']], [offline['model'], direct['model']])
+            catalog.assert_not_called()
+        self.assertFalse(self.requests)
+
+    async def test_group_save_rejects_invalid_routes_atomically(self):
+        valid = dict(model=self.routes[0])
+        created = await self.post('group/create', dict(name='Original', members=[valid]))
+        before = await self.get('groups')
+        for model in ('direct/missing/example', 'claude/example', 'CLAUDE-CLI/example',
+                      'claude-code/example', 'p/../m', 'p/x\ny', 'p/' + 'a' * 254,
+                      self.routes[0] + '-missing', 'DIRECT/missing/m', None, []):
+            fields = dict(name='Changed', members=[valid, dict(model=model)])
+            with self.subTest(model=model, operation='create'):
+                await self.post('group/create', fields, status=400)
+                self.assertEqual(await self.get('groups'), before)
+            with self.subTest(model=model, operation='update'):
+                await self.post('group/update', dict(fields, group_id=created['group_id']), status=400)
+                self.assertEqual(await self.get('groups'), before)
+
     async def test_group_management_routes_validate_and_apply_atomic_updates(self):
         self.assertEqual(await self.get('groups'), {'groups': {}})
         members = [{'model': self.routes[0], 'role_label': '设计', 'role_prompt': '核对设计。'},
