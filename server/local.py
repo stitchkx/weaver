@@ -55,7 +55,13 @@ OWNER = 'owner'
 COOKIE = 'roundtable_session'
 SESSION_USER = web.RequestKey('session_user', str)
 GATEWAY = (LOOPBACK, DEFAULT_PORT)
-MODEL = re.compile(r'(?:codex/gpt-|google/(?:models/)?gemini-|deepseek/deepseek-|qwen-cn/qwen)[a-zA-Z0-9._-]{1,100}', re.ASCII)
+# Magpie owns the catalog. Reserve Weaver's direct routes and the unaudited
+# Claude CLI namespace. Nested model paths and context suffixes stay intact.
+MODEL = re.compile(
+    r'(?=.{1,255}\Z)(?!(?i:direct|claude|claude-cli|claude-code)/)'
+    r'[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/(?!\.{1,2}(?:/|\Z))[A-Za-z0-9_.:@+-]+)+',
+    re.ASCII,
+)
 ROOM_ID = re.compile(r'[0-9a-f]{32}', re.ASCII)
 MAX_ROOM = 1_000_000
 MAX_GATEWAY_BODY = 2 * 1024 * 1024

@@ -40,7 +40,8 @@ class MagpieGatewayTests(unittest.IsolatedAsyncioTestCase):
             calls.append((request.path, request.headers.get('Authorization'), None))
             if redirect_catalog:
                 raise web.HTTPFound('/redirected')
-            return web.json_response({'data': [{'id': MODEL}, {'id': CLAUDE}, {'id': 'auto'}]})
+            ids = getattr(self, 'catalog_ids', [MODEL, CLAUDE, 'auto'])
+            return web.json_response({'data': [{'id': model} for model in ids]})
 
         async def completion(request):
             calls.append((request.path, request.headers.get('Authorization'), await request.json()))
@@ -84,6 +85,36 @@ class MagpieGatewayTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(.02)
 
         return await asyncio.wait_for(wait_for_reply(), timeout=5)
+
+    async def test_dynamic_catalog_refresh_and_chat(self):
+        expected = ['auto/claude-example', 'api/claude-example', 'cursor/model@300k',
+                    'gemini/example', 'qwen-cn/vendor/model', 'next.cloud/team/v2:fast+']
+        self.catalog_ids = expected + [None, 3, CLAUDE, 'CLAUDE/unsafe', 'direct/id/name',
+                                       'auto', 'p/', '/model', 'p//m', 'p/../m', 'p/./m', 'p/bad name',
+                                       'p/<tag>', 'p/a\n', 'https://example.org', 'p/' + 'x' * 254,
+                                       expected[0]]
+        gateway, calls = await self.fake_gateway()
+        client = await self.weaver(str(gateway.port))
+        await self.authorize(client)
+        self.assertEqual((await self.gateway(client))['models'], sorted(expected))
+        new = 'future-provider/lab/model@1m'
+        self.assertEqual((await self.create_room(client, new)).status, 400)
+        self.catalog_ids.append(new)
+        self.assertEqual((await (await client.get('/api/models')).json())['models'], sorted(expected + [new]))
+        response = await self.create_room(client, new)
+        self.assertEqual(response.status, 200, await response.text())
+        room = (await response.json())['id']
+        self.assertEqual(await self.reply(client, room), ['Mock Magpie reply'])
+        await client.close()
+        client = await self.weaver(str(gateway.port))
+        await self.authorize(client)
+        self.assertEqual(await self.reply(client, room), ['Mock Magpie reply'] * 2)
+        payload = calls[-1][2]
+        self.assertEqual(payload['model'], new)
+        self.assertNotIn('tools', payload)
+        self.assertEqual(payload['tool_choice'], 'none')
+        self.catalog_ids.remove(new)
+        self.assertEqual((await self.create_room(client, new)).status, 400)
 
     async def test_default_loopback_discovers_only_approved_models(self):
         gateway, calls = await self.fake_gateway()

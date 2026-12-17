@@ -98,7 +98,7 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         fake = web.Application()
         async def catalog(request):
             self.catalog_requests.append(request.path)
-            return web.json_response({'data': [{'id': 'codex/gpt-work-test'}]})
+            return web.json_response({'data': [{'id': 'codex/gpt-work-test'}, {'id': 'future/lab/model@1m'}]})
         fake.router.add_get('/v1/models', catalog)
         fake.router.add_post('/v1/chat/completions', model)
         fake.router.add_post('/inference/go/openai/v1/chat/completions', model)
@@ -1161,6 +1161,22 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         await self.post('run', dict(self.params,task='different'),409)
         await self.post('run', self.params)
         self.assertEqual(len(self.requests), 2)
+
+    async def test_dynamic_gateway_group_and_work(self):
+        with patch('server.local.GATEWAY', self.gateway):
+            self.release.set()
+            model = 'future/lab/model@1m'
+            group = await self.post('group/create', dict(name='Future', members=[dict(model=model)]))
+            saved = (await self.get('groups'))['groups'][group['group_id']]
+            models = [member['model'] for member in saved['members']]
+            self.assertEqual(models, [model])
+            await self.post('run', dict(self.params, models=['future/lab/missing']), 400)
+            job = await self.finish((await self.post('run', dict(self.params, models=models)))['id'])
+            self.assertEqual(job['calls'][0]['status'], 'completed')
+            payload = self.requests[0][1]
+            self.assertEqual(payload['model'], model)
+            self.assertEqual(payload['tool_choice'], 'none')
+            self.assertNotIn('tools', payload)
 
     async def test_gateway_catalog_tools_and_replaced_job_replay(self):
         with patch('server.local.GATEWAY', self.gateway):

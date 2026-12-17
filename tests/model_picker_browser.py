@@ -210,8 +210,10 @@ async def main():
 
                 # Gateway adds a new model; click "刷新模型" -> new model appears in-place, BrokenProv group shows error
                 gw_models.append({'id': 'codex/gpt-5-fresh'})
+                gw_models.append({'id': 'future-provider/lab/model@1m'})
                 await pop_r4.locator('[data-mp-action="refresh"]').click()
                 await expect(pop_r4.locator('.mp-item[data-route="codex/gpt-5-fresh"]')).to_be_visible(timeout=8000)
+                await expect(pop_r4.locator('.mp-item[data-route="future-provider/lab/model@1m"]')).to_be_visible()
                 broken_header = pop_r4.locator(f'.mp-group-title[data-group-id="provider:{broken_id}"] .mp-group-err')
                 await expect(broken_header).to_contain_text('刷新失败')
                 assert await pop_r4.locator('.mp-group-title[data-group-id="magpie"] .mp-group-err').count() == 0
