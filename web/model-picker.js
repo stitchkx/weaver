@@ -1,6 +1,9 @@
 /* Unified Model Picker component with search, provider groups, favorites, keyboard nav, and animations (Requirement 10). */
 (function () {
   let activePopover = null;
+  // Share dimensions between pickers in this window, never screen coordinates.
+  let pickerSize = null;
+  const clamp = (n, low, high) => Math.max(low, Math.min(n, high));
   let activeCleanup = null;
   let lastRefreshAt = 0;
 
@@ -170,30 +173,53 @@
     activePopover = pop;
 
     // Position inside viewport without overflowing 380px narrow screen
+    let drag = null;
     function position() {
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const width = Math.min(440, vw - 16);
-      pop.style.width = `${width}px`;
-      if (anchor) {
-        const rect = anchor.getBoundingClientRect();
-        let left = Math.min(rect.left, vw - width - 8);
-        left = Math.max(8, left);
-        let top = rect.bottom + 6;
-        const estH = Math.min(380, vh - 24);
-        if (top + estH > vh - 8 && rect.top - estH - 6 > 8) {
-          top = rect.top - estH - 6;
-        }
-        top = Math.max(8, Math.min(top, vh - Math.min(260, vh - 16)));
-        pop.style.left = `${left}px`;
-        pop.style.top = `${top}px`;
-      } else {
-        pop.style.left = `${Math.max(8, (vw - width) / 2)}px`;
-        pop.style.top = `${Math.max(16, vh * 0.14)}px`;
+      drag = null;
+      const width = Math.min(pickerSize?.width ?? 440, innerWidth - 16);
+      const height = Math.min(pickerSize?.height ?? 380, innerHeight - 16);
+      const rect = anchor?.getBoundingClientRect();
+      const left = rect ? rect.left : (innerWidth - width) / 2;
+      let top = rect ? rect.bottom + 6 : innerHeight * 0.14;
+      if (rect && top + height > innerHeight - 8 && rect.top > innerHeight - rect.bottom) {
+        top = rect.top - height - 6;
       }
+      Object.assign(pop.style, {
+        width: `${width}px`, height: pickerSize ? `${height}px` : '',
+        left: `${clamp(left, 8, innerWidth - width - 8)}px`,
+        top: `${clamp(top, 8, innerHeight - height - 8)}px`,
+      });
     }
     position();
 
+    for (const edge of ['n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se']) {
+      const grip = document.createElement('div');
+      grip.className = `mp-grip mp-${edge}`;
+      grip.title = t('拖动调整大小，双击恢复默认', 'Drag to resize, double-click to reset');
+      grip.onpointerdown = e => {
+        if (drag || e.button !== 0 || !e.isPrimary) return;
+        e.preventDefault();
+        grip.setPointerCapture(e.pointerId);
+        drag = {id: e.pointerId, x: e.clientX, y: e.clientY, box: pop.getBoundingClientRect()};
+      };
+      grip.onpointermove = e => {
+        if (drag?.id !== e.pointerId) return;
+        const {box, x, y} = drag;
+        const dx = e.clientX - x, dy = e.clientY - y;
+        // Pin the opposite edge, including when the menu opens above its anchor.
+        const left = edge.includes('w') ? clamp(box.left + dx, 8, box.right - 340) : box.left;
+        const right = edge.includes('e') ? clamp(box.right + dx, box.left + Math.min(340, box.width), innerWidth - 8) : box.right;
+        const top = edge.includes('n') ? clamp(box.top + dy, 8, box.bottom - 240) : box.top;
+        const bottom = edge.includes('s') ? clamp(box.bottom + dy, box.top + Math.min(240, box.height), innerHeight - 8) : box.bottom;
+        Object.assign(pop.style, {
+          left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px`,
+        });
+        pickerSize = {width: right - left, height: bottom - top};
+      };
+      grip.onlostpointercapture = e => { if (drag?.id === e.pointerId) drag = null; };
+      grip.ondblclick = () => { pickerSize = null; position(); };
+      pop.append(grip);
+    }
     let currentRoutes = [...routes];
     let currentProviderMap = providerMap ? new Map(providerMap) : null;
     let groupErrors = new Map();
@@ -442,6 +468,7 @@
           const nameEl = document.createElement('span');
           nameEl.className = 'mp-item-name';
           nameEl.textContent = item.name;
+          nameEl.title = item.name;
           top.append(nameEl);
           if (item.badge) {
             const badge = document.createElement('span');

@@ -15,6 +15,34 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from server.local import create_app
 
 
+async def check_resize(page, pop):
+    await pop.evaluate('p => Promise.all(p.getAnimations().map(a => a.finished))')
+    start = await pop.bounding_box()
+    left = start['x'] > 240
+    top = start['y'] > 100
+    sign = -1 if left else 1
+    vertical = -1 if top else 1
+
+    async def drag(dx, dy):
+        box = await pop.bounding_box()
+        x = box['x'] + (3 if left else box['width'] - 3)
+        y = box['y'] + ((3 if top else box['height'] - 3) if dy else box['height'] / 2)
+        await page.mouse.move(x, y)
+        await page.mouse.down()
+        await page.mouse.move(x + dx * sign, y + dy * vertical, steps=6)
+        await page.mouse.up()
+        return await pop.bounding_box()
+
+    wide = await drag(200, 0)
+    assert wide and abs(wide['width'] - start['width'] - 200) <= 1, (start, wide)
+    tall = await drag(40, 60)
+    assert abs(tall['height'] - wide['height'] - 60) <= 1
+    smaller = await drag(-60, -40)
+    assert abs(smaller['width'] - wide['width'] + 20) <= 1
+    assert abs(smaller['height'] - tall['height'] + 40) <= 1
+    print('PASS resize', start, wide, tall, smaller)
+
+
 async def main():
     gw_models = [
         {'id': 'deepseek/deepseek-chat'},
@@ -78,6 +106,15 @@ async def main():
                 await page.locator('[data-seat-picker="0"]').click()
                 pop = page.locator('.mp-popover')
                 await expect(pop).to_be_visible()
+
+                await check_resize(page, pop)
+                await page.keyboard.press('Escape')
+                await page.locator('[data-seat-picker="0"]').click()
+                await expect(pop).to_be_visible()
+                await pop.evaluate('p => Promise.all(p.getAnimations().map(a => a.finished))')
+                assert (await pop.bounding_box())['width'] >= 600
+                await pop.locator('.mp-w').dblclick()
+                assert (await pop.bounding_box())['width'] == 440
 
                 # Search filter
                 await pop.locator('.mp-search').fill('qwen')
@@ -211,9 +248,15 @@ async def main():
                 # Gateway adds a new model; click "刷新模型" -> new model appears in-place, BrokenProv group shows error
                 gw_models.append({'id': 'codex/gpt-5-fresh'})
                 gw_models.append({'id': 'future-provider/lab/model@1m'})
+                long_id = 'cursor/claude-opus-example@300k'
+                gw_models.append({'id': long_id})
                 await pop_r4.locator('[data-mp-action="refresh"]').click()
                 await expect(pop_r4.locator('.mp-item[data-route="codex/gpt-5-fresh"]')).to_be_visible(timeout=8000)
                 await expect(pop_r4.locator('.mp-item[data-route="future-provider/lab/model@1m"]')).to_be_visible()
+                label = pop_r4.locator(f'.mp-item[data-route="{long_id}"] .mp-item-name')
+                await expect(label).to_have_attribute('title', long_id)
+                await check_resize(page, pop_r4)
+                assert await label.evaluate('el => el.scrollWidth <= el.clientWidth')
                 broken_header = pop_r4.locator(f'.mp-group-title[data-group-id="provider:{broken_id}"] .mp-group-err')
                 await expect(broken_header).to_contain_text('刷新失败')
                 assert await pop_r4.locator('.mp-group-title[data-group-id="magpie"] .mp-group-err').count() == 0
