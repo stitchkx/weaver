@@ -98,7 +98,7 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         fake = web.Application()
         async def catalog(request):
             self.catalog_requests.append(request.path)
-            return web.json_response({'data': [{'id': 'codex/gpt-work-test'}]})
+            return web.json_response({'data': [{'id': 'codex/gpt-work-test'}, {'id': 'future/lab/model@1m'}]})
         fake.router.add_get('/v1/models', catalog)
         fake.router.add_post('/v1/chat/completions', model)
         fake.router.add_post('/inference/go/openai/v1/chat/completions', model)
@@ -162,6 +162,33 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         self.release.set()
         if hasattr(self, 'followup_release'):
             self.followup_release.set()
+
+    async def test_group_save_offline_templates(self):
+        direct = dict(model=self.routes[0])
+        offline = dict(model='future/lab/unlisted@1m')
+        with patch('server.local.Service.gateway_catalog', side_effect=AssertionError('offline')) as catalog:
+            created = await self.post('group/create', dict(name='Offline', members=[direct, offline]))
+            gid = created['group_id']
+            await self.post('group/update', dict(group_id=gid, members=[offline, direct]))
+            saved = (await self.get('groups'))['groups'][gid]
+            self.assertEqual([m['model'] for m in saved['members']], [offline['model'], direct['model']])
+            catalog.assert_not_called()
+        self.assertFalse(self.requests)
+
+    async def test_group_save_rejects_invalid_routes_atomically(self):
+        valid = dict(model=self.routes[0])
+        created = await self.post('group/create', dict(name='Original', members=[valid]))
+        before = await self.get('groups')
+        for model in ('direct/missing/example', 'claude/example', 'CLAUDE-CLI/example',
+                      'claude-code/example', 'p/../m', 'p/x\ny', 'p/' + 'a' * 254,
+                      self.routes[0] + '-missing', 'DIRECT/missing/m', None, []):
+            fields = dict(name='Changed', members=[valid, dict(model=model)])
+            with self.subTest(model=model, operation='create'):
+                await self.post('group/create', fields, status=400)
+                self.assertEqual(await self.get('groups'), before)
+            with self.subTest(model=model, operation='update'):
+                await self.post('group/update', dict(fields, group_id=created['group_id']), status=400)
+                self.assertEqual(await self.get('groups'), before)
 
     async def test_group_management_routes_validate_and_apply_atomic_updates(self):
         self.assertEqual(await self.get('groups'), {'groups': {}})
@@ -1161,6 +1188,22 @@ class WorkModeTests(unittest.IsolatedAsyncioTestCase):
         await self.post('run', dict(self.params,task='different'),409)
         await self.post('run', self.params)
         self.assertEqual(len(self.requests), 2)
+
+    async def test_dynamic_gateway_group_and_work(self):
+        with patch('server.local.GATEWAY', self.gateway):
+            self.release.set()
+            model = 'future/lab/model@1m'
+            group = await self.post('group/create', dict(name='Future', members=[dict(model=model)]))
+            saved = (await self.get('groups'))['groups'][group['group_id']]
+            models = [member['model'] for member in saved['members']]
+            self.assertEqual(models, [model])
+            await self.post('run', dict(self.params, models=['future/lab/missing']), 400)
+            job = await self.finish((await self.post('run', dict(self.params, models=models)))['id'])
+            self.assertEqual(job['calls'][0]['status'], 'completed')
+            payload = self.requests[0][1]
+            self.assertEqual(payload['model'], model)
+            self.assertEqual(payload['tool_choice'], 'none')
+            self.assertNotIn('tools', payload)
 
     async def test_gateway_catalog_tools_and_replaced_job_replay(self):
         with patch('server.local.GATEWAY', self.gateway):

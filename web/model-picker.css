@@ -1,11 +1,23 @@
 /* Unified Model Picker & Member Row Layout (Requirement 10). */
+.mp-grip { position: absolute; z-index: 2; touch-action: none; user-select: none; }
+.mp-grip:hover, .mp-grip:active { background: color-mix(in srgb, var(--ink) 16%, transparent); }
+.mp-n, .mp-s { left: 14px; right: 14px; height: 6px; cursor: ns-resize; }
+.mp-e, .mp-w { top: 14px; bottom: 14px; width: 5px; cursor: ew-resize; }
+.mp-nw, .mp-se, .mp-ne, .mp-sw { width: 14px; height: 14px; cursor: nwse-resize; }
+.mp-ne, .mp-sw { cursor: nesw-resize; }
+.mp-n, .mp-nw, .mp-ne { top: 0; }
+.mp-s, .mp-sw, .mp-se { bottom: 0; }
+.mp-w, .mp-nw, .mp-sw { left: 0; }
+.mp-e, .mp-ne, .mp-se { right: 0; }
 .mp-popover {
   position: fixed;
   z-index: 60;
   display: flex;
   flex-direction: column;
   max-width: calc(100vw - 16px);
-  max-height: min(380px, calc(100dvh - 24px));
+  max-height: calc(100dvh - 16px);
+  height: 380px;
+  box-sizing: border-box;
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--line);

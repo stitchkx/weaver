@@ -55,7 +55,13 @@ OWNER = 'owner'
 COOKIE = 'roundtable_session'
 SESSION_USER = web.RequestKey('session_user', str)
 GATEWAY = (LOOPBACK, DEFAULT_PORT)
-MODEL = re.compile(r'(?:codex/gpt-|google/(?:models/)?gemini-|deepseek/deepseek-|qwen-cn/qwen)[a-zA-Z0-9._-]{1,100}', re.ASCII)
+# Magpie owns the catalog. Reserve Weaver's direct routes and the unaudited
+# Claude CLI namespace. Nested model paths and context suffixes stay intact.
+MODEL = re.compile(
+    r'(?=.{1,255}\Z)(?!(?i:direct|claude|claude-cli|claude-code)/)'
+    r'[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/(?!\.{1,2}(?:/|\Z))[A-Za-z0-9_.:@+-]+)+',
+    re.ASCII,
+)
 ROOM_ID = re.compile(r'[0-9a-f]{32}', re.ASCII)
 MAX_ROOM = 1_000_000
 MAX_GATEWAY_BODY = 2 * 1024 * 1024
@@ -553,6 +559,18 @@ class Service:
         self.stopping = False
         self._workers_closed = False
         self.intent_busy = set()
+
+    def validate_group_routes(self, members):
+        # Templates may outlive a gateway outage. Only execution needs its live catalog.
+        if not isinstance(members, list):
+            raise Problem(400, '群组需要 1–5 位成员。')
+        direct = set(self.providers.routes())
+        for member in members:
+            model = member.get('model') if isinstance(member, dict) else None
+            if not isinstance(model, str) or not (
+                model in direct if model.startswith('direct/') else MODEL.fullmatch(model)
+            ):
+                raise Problem(400, '群组成员的模型无效。')
 
     def gateway_catalog(self):
         port, _ = self.magpie.selection()
